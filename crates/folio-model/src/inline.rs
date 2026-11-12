@@ -1,0 +1,187 @@
+//! Inline content of a block: text and atoms, each carrying a set of marks.
+
+use std::collections::BTreeMap;
+
+/// The value of a mark. Most marks are plain switches, links carry attributes.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MarkValue {
+    On,
+    Attrs(BTreeMap<String, String>),
+}
+
+/// Marks by name. A name appears at most once, so a character cannot be
+/// inside two different links.
+pub type Marks = BTreeMap<String, MarkValue>;
+
+pub mod mark {
+    pub const STRONG: &str = "strong";
+    pub const EM: &str = "em";
+    pub const STRIKE: &str = "strike";
+    pub const CODE: &str = "code";
+    pub const LINK: &str = "link";
+}
+
+/// An inline node that counts as one unit, such as a wikilink or an image.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Atom {
+    pub kind: String,
+    pub attrs: BTreeMap<String, String>,
+}
+
+impl Atom {
+    pub fn new(kind: impl Into<String>) -> Self {
+        Atom { kind: kind.into(), attrs: BTreeMap::new() }
+    }
+
+    pub fn with(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.attrs.insert(key.into(), value.into());
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Span {
+    Text { text: String, marks: Marks },
+    Atom { atom: Atom, marks: Marks },
+}
+
+impl Span {
+    pub fn marks(&self) -> &Marks {
+        match self {
+            Span::Text { marks, .. } | Span::Atom { marks, .. } => marks,
+        }
+    }
+
+    /// Length in offset units: UTF-8 bytes for text, one for an atom.
+    pub fn len(&self) -> u32 {
+        match self {
+            Span::Text { text, .. } => text.len() as u32,
+            Span::Atom { .. } => 1,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// One character or one atom, borrowed from an [`Inline`].
+#[derive(Clone, Copy, Debug)]
+pub struct Unit<'a> {
+    pub kind: UnitKind<'a>,
+    pub marks: &'a Marks,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnitKind<'a> {
+    Char(char),
+    Atom(&'a Atom),
+}
+
+impl UnitKind<'_> {
+    /// Length in offset units. A unit is never empty.
+    #[allow(clippy::len_without_is_empty)]
+    pub fn len(&self) -> u32 {
+        match self {
+            UnitKind::Char(c) => c.len_utf8() as u32,
+            UnitKind::Atom(_) => 1,
+        }
+    }
+}
+
+/// A block's inline content. Adjacent text with equal marks is always one
+/// span and no span is empty, so two values are equal exactly when they
+/// describe the same content.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Inline {
+    spans: Vec<Span>,
+}
+
+impl Inline {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn plain(text: &str) -> Self {
+        let mut inline = Self::new();
+        inline.push_text(text, &Marks::new());
+        inline
+    }
+
+    pub fn spans(&self) -> &[Span] {
+        &self.spans
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.spans.is_empty()
+    }
+
+    pub fn len(&self) -> u32 {
+        self.spans.iter().map(Span::len).sum()
+    }
+
+    pub fn push_text(&mut self, text: &str, marks: &Marks) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(Span::Text { text: last, marks: last_marks }) = self.spans.last_mut()
+            && last_marks == marks
+        {
+            last.push_str(text);
+            return;
+        }
+        self.spans.push(Span::Text { text: text.to_owned(), marks: marks.clone() });
+    }
+
+    pub fn push_char(&mut self, c: char, marks: &Marks) {
+        self.push_text(c.encode_utf8(&mut [0; 4]), marks);
+    }
+
+    pub fn push_atom(&mut self, atom: Atom, marks: &Marks) {
+        self.spans.push(Span::Atom { atom, marks: marks.clone() });
+    }
+
+    pub fn push_unit(&mut self, unit: Unit<'_>) {
+        match unit.kind {
+            UnitKind::Char(c) => self.push_char(c, unit.marks),
+            UnitKind::Atom(atom) => self.push_atom(atom.clone(), unit.marks),
+        }
+    }
+
+    pub fn units(&self) -> Vec<Unit<'_>> {
+        let mut units = Vec::new();
+        for span in &self.spans {
+            match span {
+                Span::Text { text, marks } => {
+                    units.extend(text.chars().map(|c| Unit { kind: UnitKind::Char(c), marks }));
+                }
+                Span::Atom { atom, marks } => {
+                    units.push(Unit { kind: UnitKind::Atom(atom), marks });
+                }
+            }
+        }
+        units
+    }
+
+    /// The text with every atom replaced by U+FFFC.
+    pub fn plain_text(&self) -> String {
+        let mut out = String::new();
+        for span in &self.spans {
+            match span {
+                Span::Text { text, .. } => out.push_str(text),
+                Span::Atom { .. } => out.push('\u{FFFC}'),
+            }
+        }
+        out
+    }
+
+    /// The same characters and atoms with all marks removed.
+    pub fn without_marks(&self) -> Inline {
+        let empty = Marks::new();
+        let mut out = Inline::new();
+        for unit in self.units() {
+            out.push_unit(Unit { kind: unit.kind, marks: &empty });
+        }
+        out
+    }
+}
