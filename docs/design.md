@@ -22,22 +22,39 @@ The document is a tree of blocks. Syntax markers such as `**` or `#` are not sto
 
 While the cursor is inside a block, the editor keeps that block's inline content as a local Markdown string, the buffer. A keystroke edits the buffer. The inline parser runs over the whole buffer and the result is diffed into the block's Yrs text.
 
-Two rules follow from this.
+One rule holds at every moment. The Yrs text equals `parse(buffer)`.
 
-After every local edit, the Yrs text equals `parse(buffer)`. Half-typed syntax such as an unclosed `**` is literal text in Yrs until it parses as a mark. Peers see literal characters, never half-open marks.
+After a local edit it holds because the editor writes `parse(buffer)` into Yrs. Half-typed syntax such as an unclosed `**` is literal text in Yrs until it parses as a mark. Peers see literal characters, never half-open marks.
 
-When a remote change touches the block being edited, the editor rebuilds the buffer from Yrs and maps the selection through Yrs sticky indexes. The remote text wins. The user's unparsed markers survive because they are literal text in Yrs. The one visible cost is spelling. If the user wrote `__bold__`, the rebuilt buffer says `**bold**`. A block no remote change touched keeps its buffer.
+When anything else changes the block, a remote update or a command such as a mark toggle, the editor rebuilds the buffer as `serialize(text)` and maps the selection through Yrs sticky indexes. The rule then holds because the serializer is exact, see below. The user's unparsed markers survive a rebuild because they are literal text in Yrs. The one visible cost is spelling. If the user wrote `__bold__`, the rebuilt buffer says `**bold**`. A block nothing else touched keeps its buffer.
 
-The serializer and the parser must agree, or opening a block would change it. These properties hold and are tested.
+### The exact codec
 
-1. `parse` and `serialize` are total.
-2. `parse(serialize(c))` has the same characters and atoms as `c`. Marks that Markdown cannot express, such as bold that ends between a closing parenthesis and a letter, are dropped. Marker characters never leak into the text.
-3. Serializing settles after one pass. What a block shows when opened is what it shows every time after.
-4. Ordinary Markdown survives the round trip exactly, so opening a block does not change it.
+`parse` and `serialize` are total, and for every content `c` a document can hold, `parse(serialize(c)) == c`. Nothing is dropped and nothing is added, marks included. Opening a block therefore never changes it, and a merge cannot leave content the buffer fails to show.
 
-Rule 4 has exceptions. The parser accepts a few marks whose flanking depends on a neighboring marker that the serializer merges away, for example `_*a*~~*b~~*_`. Rule 2 still covers them: the mark drops and no character changes.
+Markdown markers alone cannot do this. Emphasis cannot start or end at a space, a closing `**` between a parenthesis and a letter does not close, and marks cannot cross. So the inline syntax has a second spelling for every mark and atom, and the parser reads both.
 
-The serializer enforces rule 2 by parsing its own output. A run the parser did not recognize first lets go of the whitespace at its edges and is dropped if that does not help.
+| Content | Markers | Tag |
+| --- | --- | --- |
+| strong | `**a**` | `<strong>a</strong>` |
+| em | `*a*` | `<em>a</em>` |
+| strike | `~~a~~` | `<del>a</del>` |
+| code | `` `a` `` | `<code>a</code>` |
+| link | `[a](href "title")` | `<span data-mark="link" data-href="…">a</span>` |
+| any other mark | | `<span data-mark="name" data-key="value">a</span>` |
+| any atom without syntax | | `<span data-atom="kind" data-key="value"></span>` |
+
+`<b>`, `<i>` and `<s>` are read as well. Obsidian and GitHub render the named tags as the same formatting and show the content of a span unstyled. This rests on their documented HTML support and still needs a check in both, see the open checks in the plan.
+
+The serializer never guesses whether markers will work. It writes markers, parses its own output and compares. A mark the parser did not read back at its markers becomes a tag, outermost first, until the output parses to the content. Tags pair by name with the nearest opening tag, whatever stands around them. With every mark a tag and every special character escaped, no marker is left that could be read differently, so this search always ends at a spelling that works. Escapes are then removed one at a time where the result still parses the same.
+
+Tags show up in files only where markers fail. Crossing marks after a merge are the usual case. Bold over `ab` and emphasis over `bc` come out as `<strong>a*b*</strong>*c*`.
+
+Two things follow for extensions. A mark or atom kind this build does not know passes through the buffer and the file as a span, unchanged. And no kind can exist without a spelling, since the span covers all of them. The syntax registry in slice 8 lets a kind add a nicer one.
+
+### One entry point
+
+The `Editor` owns the document and the buffer. A document only changes through `&mut`, so typing, commands and remote updates all pass through the editor, and it brings the buffer up to date before it returns. No caller can leave the two out of step.
 
 ### Positions
 
@@ -61,6 +78,10 @@ root: Y.Array<block id>
 Blocks live in one flat map and parents hold arrays of child ids. A move rewrites two id arrays and leaves the block untouched, so text typed on another device during the move survives. Every block has `text` and `children`, even when its kind uses neither. Changing a paragraph into a list item is then one write to `kind`.
 
 Marks are Yrs format attributes. `strong`, `em`, `strike` and `code` hold `true`. `link` holds a map with `href` and `title`.
+
+Names of marks, atom kinds and attributes are an ASCII letter followed by letters, digits, `-` or `_`. Attribute values are any string. The span spelling depends on this, so `set_inline` refuses other names and reading a document leaves them out.
+
+Each change to a block's text is its own Yrs call: remove, insert with attributes, or format. `Text::apply_delta` would do it in one, but in Yrs 0.28 a deletion inside a delta records formats that lie behind it as already in effect, and the next insert in the same delta gets the wrong marks.
 
 Wikilinks, mentions, images and inline math are embeds in the Y text. An atom is one unit and cannot be half-selected. Two people who change the same atom at once get last writer wins. Links with free text labels are a mark over real text.
 
@@ -94,7 +115,8 @@ The Yrs `UndoManager` tracks transactions with the local origin. Typing bursts a
 Saving normalizes to one output style. A file may change once when first saved.
 
 - Empty paragraphs are real blocks. Export writes a line that holds `<br>` and import reads it back as an empty block. This needs a check against Obsidian and GitHub.
-- Raw HTML and syntax Folio does not model become opaque blocks or inline atoms that keep their source.
+- Raw HTML and syntax Folio does not model become opaque blocks or inline atoms that keep their source. The tags of the exact codec are the exception, they are marks.
+- Blocks follow the same rule as inline content: export followed by import gives the same tree. Before a save replaces a file, Folio reads its own output back and compares. If the two differ it keeps the old file and reports the block.
 - Frontmatter is its own node kind.
 - Tables are GFM tables with inline content in cells.
 - Math is stored as LaTeX. `mitex` converts it to Typst for rendering. A formula that fails to convert shows its source and an error.
@@ -137,7 +159,7 @@ Wasm plugins are a host concern. A native mindstream client would connect its pl
 | --- | --- |
 | `folio-model` | Yrs document, schema, repair, inline content, positions |
 | `folio-markdown` | Inline parser and serializer, block import and export |
-| `folio-editor` | Block buffer, selection, commands, input rules, undo, menu state |
+| `folio-editor` | Editing session, block buffer, selection, commands, input rules, undo, menu state |
 | `folio-view` | Layout, hit testing, painting, reveal decorations |
 | `folio-masonry` | Masonry widget, input and IME, AccessKit tree, default popovers |
 | `folio-extensions` | Wikilinks, mentions, diagnostics, find and replace, tasks, auto-pairing |
@@ -148,12 +170,13 @@ Wasm plugins are a host concern. A native mindstream client would connect its pl
 
 - Scenario tests drive the headless editor with a document, a selection and key events. The mindstream-notes plugin tests get ported to this form.
 - The CommonMark and GFM spec examples run through import. Export followed by import must give the same tree, checked over a corpus of real notes.
-- Property tests apply random edits on several replicas and require that they converge, that repair yields a valid tree and that the buffer rules hold.
+- Property tests generate arbitrary inline content, marks without syntax and crossing marks included, and require `parse(serialize(c)) == c`.
+- Property tests let two replicas type, format and sync in random order. They require that the replicas converge, that repair yields a valid tree and that each document equals `parse(buffer)` after every step.
 
 ## Known limits
 
-- Marks that cross in ways Markdown cannot nest lose one side when the block is next edited or exported. A merge can create such marks. Until someone edits the block they show in the rendered text but not in the buffer.
-- Rebuilding the buffer after a remote change normalizes the spelling of that block's syntax.
-- Marks and atoms without inline syntax do not survive the buffer. The syntax registry in slice 7 lets extensions add theirs.
-- `Doc::tree` and block moves read the whole document. Slice 6 adds an index.
+- Rebuilding the buffer normalizes the spelling of that block's syntax. This happens when a remote change, a command or an undo touches the block being edited.
+- The serializer parses its output once per mark it moves to a tag and once per escape it tries to remove, with a cap on both. A block with hundreds of special characters costs hundreds of parses when it is opened. Slice 7 measures this.
+- `&` is literal in text. Slice 3 adds entities, and `&` then joins the characters that may need an escape.
+- `Doc::tree` and block moves read the whole document. Slice 7 adds an index.
 - The inline parser does not yet use the CommonMark `openers_bottom` bound, so a paragraph made of thousands of unmatched delimiters parses in quadratic time.
