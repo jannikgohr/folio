@@ -11,9 +11,8 @@ pub enum EditorError {
     Model(ModelError),
     /// The range is out of bounds or splits a character.
     InvalidRange(Range<usize>),
-    /// The block changed underneath the buffer. Call
-    /// [`BlockBuffer::refresh`] and compute the edit again.
-    Stale,
+    /// No block has the caret, so there is no buffer to edit.
+    NoFocus,
 }
 
 impl fmt::Display for EditorError {
@@ -21,7 +20,7 @@ impl fmt::Display for EditorError {
         match self {
             EditorError::Model(error) => error.fmt(f),
             EditorError::InvalidRange(range) => write!(f, "invalid buffer range {range:?}"),
-            EditorError::Stale => f.write_str("the block changed since the buffer last looked"),
+            EditorError::NoFocus => f.write_str("no block has the caret"),
         }
     }
 }
@@ -34,14 +33,14 @@ impl From<ModelError> for EditorError {
     }
 }
 
-/// What [`BlockBuffer::refresh`] found.
+/// What a change to the document did to the buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refresh {
-    /// The block is as the buffer last saw it.
+    /// The block is as the buffer last saw it, or no buffer is open.
     Unchanged,
     /// The block changed. The buffer and the selection were rebuilt.
     Rebuilt,
-    /// The block no longer exists. The buffer is dead.
+    /// The block no longer exists. The buffer was closed.
     Gone,
 }
 
@@ -67,9 +66,10 @@ impl BufferSelection {
 /// document.
 ///
 /// Local edits change the text, which is parsed and written to the document
-/// right away, so the document always holds `parse(text)`. After a remote
-/// update the host calls [`refresh`](Self::refresh), which rebuilds the
-/// text when the block changed.
+/// right away. When anything else changes the block, the buffer is rebuilt
+/// from the document. Either way the document holds `parse(text)`. The
+/// [`Editor`](crate::Editor) owns the buffer and keeps it in step, so the
+/// methods that change it are not public.
 pub struct BlockBuffer {
     block: BlockId,
     text: String,
@@ -84,7 +84,7 @@ pub struct BlockBuffer {
 impl BlockBuffer {
     /// Open a buffer on a block with the caret at `caret`, a position in
     /// the same block.
-    pub fn open(doc: &Doc, caret: &Position) -> Result<Self, EditorError> {
+    pub(crate) fn open(doc: &Doc, caret: &Position) -> Result<Self, EditorError> {
         let block = caret.block.clone();
         let seen = doc.inline(&block).ok_or_else(|| ModelError::UnknownBlock(block.clone()))?;
         let text = serialize_inline(&seen);
@@ -118,7 +118,7 @@ impl BlockBuffer {
         Position::new(self.block.clone(), content, affinity)
     }
 
-    pub fn set_selection(&mut self, doc: &Doc, selection: BufferSelection) -> Result<(), EditorError> {
+    pub(crate) fn set_selection(&mut self, doc: &Doc, selection: BufferSelection) -> Result<(), EditorError> {
         self.check_range(&selection.range())?;
         self.sticky = stick(doc, &self.block, &self.parsed, selection)?;
         self.selection = selection;
@@ -127,11 +127,14 @@ impl BlockBuffer {
 
     /// Replace a range of the text and leave the caret behind the inserted
     /// text. This is the one way local typing reaches the document.
-    pub fn replace(&mut self, doc: &Doc, range: Range<usize>, insert: &str) -> Result<(), EditorError> {
+    pub(crate) fn replace(
+        &mut self,
+        doc: &mut Doc,
+        range: Range<usize>,
+        insert: &str,
+    ) -> Result<(), EditorError> {
         self.check_range(&range)?;
-        if doc.inline(&self.block).as_ref() != Some(&self.seen) {
-            return Err(EditorError::Stale);
-        }
+        debug_assert_eq!(doc.inline(&self.block).as_ref(), Some(&self.seen), "the buffer is in step");
         let mut text = String::with_capacity(self.text.len() - range.len() + insert.len());
         text.push_str(&self.text[..range.start]);
         text.push_str(insert);
@@ -147,13 +150,8 @@ impl BlockBuffer {
         Ok(())
     }
 
-    /// Type text over the selection.
-    pub fn insert(&mut self, doc: &Doc, text: &str) -> Result<(), EditorError> {
-        self.replace(doc, self.selection.range(), text)
-    }
-
     /// Delete the selection, or the character before the caret.
-    pub fn backspace(&mut self, doc: &Doc) -> Result<(), EditorError> {
+    pub(crate) fn backspace(&mut self, doc: &mut Doc) -> Result<(), EditorError> {
         let mut range = self.selection.range();
         if range.is_empty() {
             // Grapheme clusters arrive with the text input slice.
@@ -163,8 +161,9 @@ impl BlockBuffer {
         self.replace(doc, range, "")
     }
 
-    /// Catch up with the document after a remote update.
-    pub fn refresh(&mut self, doc: &Doc) -> Refresh {
+    /// Catch up with the document after something other than this buffer
+    /// changed it.
+    pub(crate) fn refresh(&mut self, doc: &Doc) -> Refresh {
         let Some(now) = doc.inline(&self.block) else { return Refresh::Gone };
         if now == self.seen {
             return Refresh::Unchanged;

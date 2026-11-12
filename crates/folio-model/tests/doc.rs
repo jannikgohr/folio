@@ -25,7 +25,7 @@ fn link(href: &str) -> Marks {
 }
 
 /// Send everything each side is missing to the other.
-fn sync(a: &Doc, b: &Doc) {
+fn sync(a: &mut Doc, b: &mut Doc) {
     let to_b = a.encode_update(Some(&b.state_vector())).unwrap();
     let to_a = b.encode_update(Some(&a.state_vector())).unwrap();
     b.apply_update(&to_b).unwrap();
@@ -38,7 +38,7 @@ fn texts(doc: &Doc) -> Vec<String> {
 
 #[test]
 fn blocks_insert_move_and_remove() {
-    let doc = doc(1);
+    let mut doc = doc(1);
     let (a, b, c) = doc.edit(Origin::Local, |edit| {
         let a = edit.insert_block(Parent::Root, 0, paragraph("a")).unwrap();
         let b = edit
@@ -63,7 +63,7 @@ fn blocks_insert_move_and_remove() {
 
 #[test]
 fn attributes_and_kind_change_in_place() {
-    let doc = doc(1);
+    let mut doc = doc(1);
     let id = doc.edit(Origin::Local, |edit| {
         edit.insert_block(
             Parent::Root,
@@ -87,7 +87,7 @@ fn attributes_and_kind_change_in_place() {
 
 #[test]
 fn inline_content_round_trips_through_yrs() {
-    let doc = doc(1);
+    let mut doc = doc(1);
     let mut content = Inline::new();
     content.push_text("plain ", &Marks::new());
     content.push_text("bold ", &marks(&[mark::STRONG]));
@@ -104,10 +104,10 @@ fn inline_content_round_trips_through_yrs() {
 
 #[test]
 fn set_inline_keeps_untouched_text_mergeable() {
-    let (a, b) = (doc(1), doc(2));
+    let (mut a, mut b) = (doc(1), doc(2));
     let id =
         a.edit(Origin::Local, |edit| edit.insert_block(Parent::Root, 0, paragraph("**bold* tail")).unwrap());
-    sync(&a, &b);
+    sync(&mut a, &mut b);
 
     // A closes the marker, which removes three asterisks and formats "bold".
     let mut target = Inline::new();
@@ -121,7 +121,7 @@ fn set_inline_keeps_untouched_text_mergeable() {
     theirs = b.inline(&id).unwrap();
     assert_eq!(theirs.plain_text(), "**boXld* tail!");
 
-    sync(&a, &b);
+    sync(&mut a, &mut b);
     assert_eq!(a.inline(&id), b.inline(&id));
     assert_eq!(a.inline(&id).unwrap().plain_text(), "boXld tail!");
 }
@@ -131,7 +131,7 @@ fn set_inline_keeps_untouched_text_mergeable() {
 /// pick up the link.
 #[test]
 fn an_insert_behind_a_deletion_gets_its_own_marks() {
-    let doc = doc(1);
+    let mut doc = doc(1);
     let mut start = Inline::plain(" é");
     start.push_text("👋👋", &link("https://example.com/0"));
     let id = doc.edit(Origin::Local, |edit| {
@@ -144,7 +144,7 @@ fn an_insert_behind_a_deletion_gets_its_own_marks() {
 
 #[test]
 fn content_a_document_cannot_hold_is_refused() {
-    let doc = doc(1);
+    let mut doc = doc(1);
     let id = doc.edit(Origin::Local, |edit| edit.insert_block(Parent::Root, 0, paragraph("a")).unwrap());
     let cases = [
         {
@@ -174,18 +174,18 @@ fn content_a_document_cannot_hold_is_refused() {
 
 #[test]
 fn concurrent_moves_of_one_block_leave_one_copy() {
-    let (a, b) = (doc(1), doc(2));
+    let (mut a, mut b) = (doc(1), doc(2));
     let (x, left, right) = a.edit(Origin::Local, |edit| {
         let x = edit.insert_block(Parent::Root, 0, paragraph("x")).unwrap();
         let left = edit.insert_block(Parent::Root, 1, NewBlock::new(kind::QUOTE)).unwrap();
         let right = edit.insert_block(Parent::Root, 2, NewBlock::new(kind::QUOTE)).unwrap();
         (x, left, right)
     });
-    sync(&a, &b);
+    sync(&mut a, &mut b);
 
     a.edit(Origin::Local, |edit| edit.move_block(&x, Parent::Block(&left), 0)).unwrap();
     b.edit(Origin::Local, |edit| edit.move_block(&x, Parent::Block(&right), 0)).unwrap();
-    sync(&a, &b);
+    sync(&mut a, &mut b);
 
     let tree = a.tree();
     assert_eq!(tree, b.tree());
@@ -196,14 +196,14 @@ fn concurrent_moves_of_one_block_leave_one_copy() {
 
 #[test]
 fn delete_beats_a_concurrent_move_and_text_survives_a_move() {
-    let (a, b) = (doc(1), doc(2));
+    let (mut a, mut b) = (doc(1), doc(2));
     let (x, y, quote) = a.edit(Origin::Local, |edit| {
         let x = edit.insert_block(Parent::Root, 0, paragraph("x")).unwrap();
         let y = edit.insert_block(Parent::Root, 1, paragraph("y")).unwrap();
         let quote = edit.insert_block(Parent::Root, 2, NewBlock::new(kind::QUOTE)).unwrap();
         (x, y, quote)
     });
-    sync(&a, &b);
+    sync(&mut a, &mut b);
 
     a.edit(Origin::Local, |edit| {
         edit.remove_block(&x).unwrap();
@@ -213,7 +213,7 @@ fn delete_beats_a_concurrent_move_and_text_survives_a_move() {
         edit.move_block(&x, Parent::Block(&quote), 0).unwrap();
         edit.set_inline(&y, &Inline::plain("y edited")).unwrap();
     });
-    sync(&a, &b);
+    sync(&mut a, &mut b);
 
     assert_eq!(a.tree(), b.tree());
     assert_eq!(texts(&a), ["", "y edited"]);
@@ -221,10 +221,10 @@ fn delete_beats_a_concurrent_move_and_text_survives_a_move() {
 
 #[test]
 fn sticky_positions_follow_remote_edits() {
-    let (a, b) = (doc(1), doc(2));
+    let (mut a, mut b) = (doc(1), doc(2));
     let id =
         a.edit(Origin::Local, |edit| edit.insert_block(Parent::Root, 0, paragraph("hello world")).unwrap());
-    sync(&a, &b);
+    sync(&mut a, &mut b);
 
     let position = |offset, affinity| Position::new(id.clone(), offset, affinity);
     let before = a.stick(&position(5, Affinity::Before)).unwrap();
@@ -232,7 +232,7 @@ fn sticky_positions_follow_remote_edits() {
     let end = a.stick(&position(11, Affinity::After)).unwrap();
 
     b.edit(Origin::Local, |edit| edit.set_inline(&id, &Inline::plain("why, hello, world"))).unwrap();
-    sync(&a, &b);
+    sync(&mut a, &mut b);
 
     // "why, " moved everything right by five. The comma landed exactly at
     // the position, where the affinity decides.
@@ -241,7 +241,7 @@ fn sticky_positions_follow_remote_edits() {
     assert_eq!(a.resolve(&end).unwrap().offset, 17);
 
     b.edit(Origin::Local, |edit| edit.remove_block(&id)).unwrap();
-    sync(&a, &b);
+    sync(&mut a, &mut b);
     assert_eq!(a.resolve(&before), None);
 }
 
@@ -286,7 +286,7 @@ fn arb_inline() -> impl Strategy<Value = Inline> {
 proptest! {
     #[test]
     fn set_inline_reaches_any_target_from_any_start(start in arb_inline(), target in arb_inline()) {
-        let doc = doc(1);
+        let mut doc = doc(1);
         let id: BlockId = doc.edit(Origin::Local, |edit| {
             edit.insert_block(Parent::Root, 0, NewBlock::new(kind::PARAGRAPH).text(start.clone())).unwrap()
         });
@@ -298,7 +298,7 @@ proptest! {
     /// What a document hands out, it also takes back.
     #[test]
     fn stored_content_is_valid(content in arb_inline()) {
-        let doc = doc(1);
+        let mut doc = doc(1);
         let id = doc.edit(Origin::Local, |edit| {
             edit.insert_block(Parent::Root, 0, NewBlock::new(kind::PARAGRAPH).text(content)).unwrap()
         });
@@ -309,14 +309,14 @@ proptest! {
     fn concurrent_set_inline_converges(
         start in arb_inline(), ours in arb_inline(), theirs in arb_inline(),
     ) {
-        let (a, b) = (doc(1), doc(2));
+        let (mut a, mut b) = (doc(1), doc(2));
         let id = a.edit(Origin::Local, |edit| {
             edit.insert_block(Parent::Root, 0, NewBlock::new(kind::PARAGRAPH).text(start)).unwrap()
         });
-        sync(&a, &b);
+        sync(&mut a, &mut b);
         a.edit(Origin::Local, |edit| edit.set_inline(&id, &ours)).unwrap();
         b.edit(Origin::Local, |edit| edit.set_inline(&id, &theirs)).unwrap();
-        sync(&a, &b);
+        sync(&mut a, &mut b);
         prop_assert_eq!(a.inline(&id), b.inline(&id));
         prop_assert_eq!(a.tree(), b.tree());
     }

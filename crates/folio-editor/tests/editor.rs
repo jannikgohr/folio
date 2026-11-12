@@ -1,0 +1,359 @@
+use std::sync::Arc;
+
+use folio_editor::{BufferSelection, Editor, EditorError, Refresh};
+use folio_markdown::parse_inline;
+use folio_model::{
+    Affinity, BlockId, Doc, Inline, MarkValue, Marks, NewBlock, Origin, Parent, Position, Schema, UnitKind,
+    kind, mark,
+};
+use proptest::prelude::*;
+
+fn editor(client: u64) -> Editor {
+    Editor::new(Doc::with_client_id(Arc::new(Schema::core()), client))
+}
+
+fn paragraph(editor: &mut Editor, text: &str) -> BlockId {
+    let content = parse_inline(text).content;
+    editor.edit(Origin::Local, |edit| {
+        edit.insert_block(Parent::Root, u32::MAX, NewBlock::new(kind::PARAGRAPH).text(content)).unwrap()
+    })
+}
+
+fn focus_end(editor: &mut Editor, block: &BlockId) {
+    editor.focus(&Position::new(block.clone(), u32::MAX, Affinity::After)).unwrap();
+}
+
+fn sync(a: &mut Editor, b: &mut Editor) {
+    let to_b = a.doc().encode_update(Some(&b.doc().state_vector())).unwrap();
+    let to_a = b.doc().encode_update(Some(&a.doc().state_vector())).unwrap();
+    b.apply_update(&to_b).unwrap();
+    a.apply_update(&to_a).unwrap();
+}
+
+fn text(editor: &Editor) -> &str {
+    editor.buffer().expect("a block has the caret").text()
+}
+
+fn selection(editor: &Editor) -> BufferSelection {
+    editor.buffer().expect("a block has the caret").selection()
+}
+
+fn marks(names: &[&str]) -> Marks {
+    names.iter().map(|name| ((*name).to_owned(), MarkValue::On)).collect()
+}
+
+fn strong(text: &str) -> Inline {
+    let mut inline = Inline::new();
+    inline.push_text(text, &marks(&[mark::STRONG]));
+    inline
+}
+
+/// Put a mark on the units `from..to` of a block, the way a toolbar command
+/// would.
+fn add_mark(editor: &mut Editor, block: &BlockId, from: usize, to: usize, name: &str) {
+    let current = editor.doc().inline(block).unwrap();
+    let mut target = Inline::new();
+    for (index, unit) in current.units().into_iter().enumerate() {
+        let mut marks = unit.marks.clone();
+        if (from..to).contains(&index) {
+            marks.insert(name.to_owned(), MarkValue::On);
+        }
+        match unit.kind {
+            UnitKind::Char(c) => target.push_char(c, &marks),
+            UnitKind::Atom(atom) => target.push_atom(atom.clone(), &marks),
+        }
+    }
+    editor.edit(Origin::Local, |edit| edit.set_inline(block, &target)).unwrap();
+}
+
+#[test]
+fn typing_markers_turns_literal_text_into_a_mark() {
+    let mut editor = editor(1);
+    let block = paragraph(&mut editor, "");
+    focus_end(&mut editor, &block);
+
+    for (typed, stored) in [("*", "*"), ("*", "**"), ("b", "**b"), ("o", "**bo")] {
+        editor.insert(typed).unwrap();
+        assert_eq!(
+            editor.doc().inline(&block),
+            Some(Inline::plain(stored)),
+            "peers see literal text until it parses"
+        );
+    }
+    editor.insert("**").unwrap();
+    assert_eq!(text(&editor), "**bo**");
+    assert_eq!(editor.doc().inline(&block), Some(strong("bo")));
+    assert_eq!(selection(&editor), BufferSelection::caret(6));
+
+    // Deleting one closing star leaves an emphasis and a literal star.
+    editor.backspace().unwrap();
+    assert_eq!(text(&editor), "**bo*");
+    let mut expected = Inline::plain("*");
+    expected.push_text("bo", &marks(&[mark::EM]));
+    assert_eq!(editor.doc().inline(&block), Some(expected));
+}
+
+#[test]
+fn opening_a_block_does_not_change_it() {
+    let mut editor = editor(1);
+    let block = paragraph(&mut editor, "a **b** `c` [d](u) [[Note]] \\*e*");
+    let before = editor.doc().state_vector();
+    focus_end(&mut editor, &block);
+    assert_eq!(text(&editor), "a **b** `c` [d](u) [[Note]] \\*e*");
+    assert_eq!(editor.doc().state_vector(), before);
+}
+
+#[test]
+fn the_caret_opens_on_the_side_its_affinity_names() {
+    let mut editor = editor(1);
+    let block = paragraph(&mut editor, "a **b** c");
+    let mut open = |offset, affinity| {
+        editor.focus(&Position::new(block.clone(), offset, affinity)).unwrap();
+        selection(&editor).head
+    };
+    assert_eq!(open(2, Affinity::Before), 2, "outside the bold");
+    assert_eq!(open(2, Affinity::After), 4, "inside the bold");
+    assert_eq!(open(3, Affinity::Before), 5);
+    assert_eq!(open(3, Affinity::After), 7);
+}
+
+#[test]
+fn typing_needs_a_caret() {
+    let mut editor = editor(1);
+    let block = paragraph(&mut editor, "text");
+    assert_eq!(editor.insert("x"), Err(EditorError::NoFocus));
+    focus_end(&mut editor, &block);
+    editor.blur();
+    assert_eq!(editor.backspace(), Err(EditorError::NoFocus));
+}
+
+#[test]
+fn a_remote_edit_rebuilds_the_buffer_and_keeps_unparsed_markers() {
+    let (mut ours, mut theirs) = (editor(1), editor(2));
+    let block = paragraph(&mut ours, "see ");
+    sync(&mut ours, &mut theirs);
+
+    focus_end(&mut ours, &block);
+    ours.insert("**bol").unwrap();
+
+    theirs.focus(&Position::new(block.clone(), 0, Affinity::After)).unwrap();
+    theirs.insert("Now ").unwrap();
+    sync(&mut ours, &mut theirs);
+
+    assert_eq!(text(&ours), "Now see **bol");
+    assert_eq!(selection(&ours), BufferSelection::caret(13), "the caret stays behind what was typed");
+    assert_eq!(text(&theirs), "Now see **bol");
+    assert_eq!(selection(&theirs), BufferSelection::caret(4));
+
+    ours.insert("d**").unwrap();
+    sync(&mut ours, &mut theirs);
+    assert_eq!(text(&theirs), "Now see **bold**");
+    assert_eq!(ours.doc().inline(&block), theirs.doc().inline(&block));
+}
+
+#[test]
+fn a_buffer_nothing_touched_keeps_its_spelling() {
+    let (mut ours, mut theirs) = (editor(1), editor(2));
+    let block = paragraph(&mut ours, "");
+    let other = paragraph(&mut ours, "other");
+    sync(&mut ours, &mut theirs);
+
+    focus_end(&mut ours, &block);
+    ours.insert("__bold__ and \\_").unwrap();
+    theirs.edit(Origin::Local, |edit| edit.set_inline(&other, &Inline::plain("changed"))).unwrap();
+    let update = theirs.doc().encode_update(Some(&ours.doc().state_vector())).unwrap();
+
+    assert_eq!(ours.apply_update(&update), Ok(Refresh::Unchanged));
+    assert_eq!(text(&ours), "__bold__ and \\_");
+}
+
+#[test]
+fn a_command_on_the_open_block_reaches_the_buffer_before_the_next_key() {
+    let mut editor = editor(1);
+    let block = paragraph(&mut editor, "text");
+    focus_end(&mut editor, &block);
+
+    add_mark(&mut editor, &block, 0, 2, mark::STRONG);
+    assert_eq!(text(&editor), "**te**xt");
+    assert_eq!(selection(&editor), BufferSelection::caret(8));
+    editor.insert("!").unwrap();
+    assert_eq!(text(&editor), "**te**xt!");
+}
+
+#[test]
+fn a_deleted_block_closes_the_buffer() {
+    let (mut ours, mut theirs) = (editor(1), editor(2));
+    let block = paragraph(&mut ours, "text");
+    sync(&mut ours, &mut theirs);
+    focus_end(&mut ours, &block);
+
+    theirs.edit(Origin::Local, |edit| edit.remove_block(&block)).unwrap();
+    let update = theirs.doc().encode_update(Some(&ours.doc().state_vector())).unwrap();
+    assert_eq!(ours.apply_update(&update), Ok(Refresh::Gone));
+    assert!(ours.buffer().is_none());
+    assert_eq!(ours.insert("x"), Err(EditorError::NoFocus));
+}
+
+/// Two people format overlapping stretches at once. Markdown markers cannot
+/// cross, so the buffer spells one mark as a tag, and the next keystroke
+/// keeps both.
+#[test]
+fn marks_that_cross_after_a_merge_survive_the_buffer() {
+    let (mut ours, mut theirs) = (editor(1), editor(2));
+    let block = paragraph(&mut ours, "abc");
+    sync(&mut ours, &mut theirs);
+
+    add_mark(&mut ours, &block, 0, 2, mark::STRONG);
+    add_mark(&mut theirs, &block, 1, 3, mark::EM);
+    sync(&mut ours, &mut theirs);
+
+    let mut crossed = Inline::new();
+    crossed.push_text("a", &marks(&[mark::STRONG]));
+    crossed.push_text("b", &marks(&[mark::STRONG, mark::EM]));
+    crossed.push_text("c", &marks(&[mark::EM]));
+    assert_eq!(ours.doc().inline(&block), Some(crossed.clone()));
+
+    focus_end(&mut ours, &block);
+    assert_eq!(text(&ours), "<strong>a*b*</strong>*c*");
+    ours.insert("!").unwrap();
+    crossed.push_text("!", &Marks::new());
+    assert_eq!(ours.doc().inline(&block), Some(crossed));
+}
+
+#[test]
+fn ranges_that_split_a_character_are_rejected() {
+    let mut editor = editor(1);
+    let block = paragraph(&mut editor, "é");
+    focus_end(&mut editor, &block);
+    assert_eq!(editor.replace(1..2, ""), Err(EditorError::InvalidRange(1..2)));
+    assert_eq!(editor.replace(0..9, ""), Err(EditorError::InvalidRange(0..9)));
+}
+
+/// One edit: where, how many characters to delete, what to type.
+#[derive(Clone, Debug)]
+struct Stroke {
+    at: prop::sample::Index,
+    delete: usize,
+    text: String,
+}
+
+/// A formatting command on a stretch of the block.
+#[derive(Clone, Debug)]
+struct Format {
+    at: prop::sample::Index,
+    len: usize,
+    name: &'static str,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Who {
+    Ours,
+    Theirs,
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Type(Who, Stroke),
+    Format(Who, Format),
+    Sync,
+}
+
+fn arb_who() -> impl Strategy<Value = Who> {
+    prop_oneof![Just(Who::Ours), Just(Who::Theirs)]
+}
+
+fn arb_steps(alphabet: &'static str, max_delete: usize, formats: u32) -> impl Strategy<Value = Vec<Step>> {
+    let stroke = (any::<prop::sample::Index>(), 0..=max_delete, alphabet)
+        .prop_map(|(at, delete, text)| Stroke { at, delete, text });
+    let name = prop::sample::select(vec![mark::STRONG, mark::EM, mark::STRIKE, mark::CODE, "note"]);
+    let format =
+        (any::<prop::sample::Index>(), 1..4usize, name).prop_map(|(at, len, name)| Format { at, len, name });
+    let step = prop_oneof![
+        6 => (arb_who(), stroke).prop_map(|(who, stroke)| Step::Type(who, stroke)),
+        formats => (arb_who(), format).prop_map(|(who, format)| Step::Format(who, format)),
+        1 => Just(Step::Sync),
+    ];
+    prop::collection::vec(step, 0..24)
+}
+
+fn apply(editor: &mut Editor, block: &BlockId, step: &Step) {
+    match step {
+        Step::Type(_, stroke) => {
+            let text = text(editor);
+            let boundaries: Vec<usize> =
+                (0..=text.len()).filter(|offset| text.is_char_boundary(*offset)).collect();
+            let start = stroke.at.index(boundaries.len());
+            let end = (start + stroke.delete).min(boundaries.len() - 1);
+            editor.replace(boundaries[start]..boundaries[end], &stroke.text).unwrap();
+        }
+        Step::Format(_, format) => {
+            let units = editor.doc().inline(block).unwrap().units().len();
+            if units > 0 {
+                let from = format.at.index(units);
+                add_mark(editor, block, from, from + format.len, format.name);
+            }
+        }
+        Step::Sync => unreachable!("a sync takes both editors"),
+    }
+}
+
+/// The one rule: the document holds exactly what the buffer parses to. It
+/// holds after typing, after a command and after a merge.
+fn check(editor: &Editor) -> Result<(), TestCaseError> {
+    let buffer = editor.buffer().expect("a block has the caret");
+    let stored = editor.doc().inline(buffer.block()).unwrap();
+    prop_assert_eq!(&parse_inline(buffer.text()).content, &stored, "the document holds parse(buffer)");
+    let selection = buffer.selection();
+    prop_assert!(buffer.text().is_char_boundary(selection.anchor));
+    prop_assert!(buffer.text().is_char_boundary(selection.head));
+    Ok(())
+}
+
+fn run(steps: &[Step], start: &str) -> Result<(Editor, BlockId), TestCaseError> {
+    let (mut ours, mut theirs) = (editor(1), editor(2));
+    let block = paragraph(&mut ours, start);
+    sync(&mut ours, &mut theirs);
+    focus_end(&mut ours, &block);
+    focus_end(&mut theirs, &block);
+    for step in steps.iter().chain([&Step::Sync]) {
+        match step {
+            Step::Type(Who::Ours, _) | Step::Format(Who::Ours, _) => apply(&mut ours, &block, step),
+            Step::Type(Who::Theirs, _) | Step::Format(Who::Theirs, _) => apply(&mut theirs, &block, step),
+            Step::Sync => sync(&mut ours, &mut theirs),
+        }
+        check(&ours)?;
+        check(&theirs)?;
+    }
+    prop_assert_eq!(ours.doc().tree(), theirs.doc().tree());
+    Ok((ours, block))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+
+    /// Two people type Markdown, markers and tags included, into one block,
+    /// format stretches of it and sync at random moments. Both end with the
+    /// same document, and each buffer agrees with its document after every
+    /// step.
+    #[test]
+    fn two_replicas_editing_one_block_converge(
+        start in "[ab *_`\\[\\]~é<]{0,8}",
+        steps in arb_steps("([ab *_`\\[\\]()~\\\\é<>/]|<em>|</em>){0,3}", 2, 2),
+    ) {
+        run(&steps, &start)?;
+    }
+
+    /// Plain typing never loses a character to a concurrent edit.
+    #[test]
+    fn concurrent_plain_typing_keeps_every_character(
+        start in "[a-z ]{0,8}",
+        steps in arb_steps("[a-z]{0,3}", 0, 0),
+    ) {
+        let typed: usize = steps.iter().map(|step| match step {
+            Step::Type(_, stroke) => stroke.text.len(),
+            _ => 0,
+        }).sum();
+        let (editor, block) = run(&steps, &start)?;
+        prop_assert_eq!(editor.doc().inline(&block).unwrap().plain_text().len(), start.len() + typed);
+    }
+}

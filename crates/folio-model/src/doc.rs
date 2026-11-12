@@ -134,7 +134,7 @@ impl Doc {
     }
 
     /// Run a group of changes as one transaction.
-    pub fn edit<R>(&self, origin: Origin, f: impl FnOnce(&mut Edit<'_>) -> R) -> R {
+    pub fn edit<R>(&mut self, origin: Origin, f: impl FnOnce(&mut Edit<'_>) -> R) -> R {
         let mut edit = Edit { txn: self.ydoc.transact_mut_with(origin.as_str()), doc: self };
         f(&mut edit)
     }
@@ -183,7 +183,7 @@ impl Doc {
         Ok(self.ydoc.transact().encode_state_as_update_v1(&state))
     }
 
-    pub fn apply_update(&self, update: &[u8]) -> Result<()> {
+    pub fn apply_update(&mut self, update: &[u8]) -> Result<()> {
         let update = Update::decode_v1(update).map_err(invalid)?;
         let mut txn = self.ydoc.transact_mut_with(Origin::Remote.as_str());
         txn.apply_update(update).map_err(invalid)
@@ -637,7 +637,7 @@ mod tests {
     /// the Markdown spelling cannot carry never reach a reader.
     #[test]
     fn reading_leaves_out_what_no_document_may_hold() {
-        let doc = Doc::new(Arc::new(Schema::core()));
+        let mut doc = Doc::new(Arc::new(Schema::core()));
         let id = doc.edit(Origin::Local, |edit| {
             edit.insert_block(Parent::Root, 0, NewBlock::new(kind::PARAGRAPH).text(Inline::plain("ab")))
                 .unwrap()
