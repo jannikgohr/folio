@@ -1,0 +1,100 @@
+# Implementation plan
+
+This is a side project, so each slice is a few weeks at most and ends in something that runs. A slice is done when its exit test passes in CI.
+
+The design is in [design.md](design.md).
+
+## Milestone one: a usable desktop editor
+
+### Slice 1: model and block buffer, headless
+
+The riskiest idea in the design is the block buffer, so it goes first and without a window.
+
+- `folio-model`: Yrs document with the flat block map, schema registry, repair, inline content, positions and sticky positions, sync by state vector and update
+- `folio-markdown`: inline parser and serializer for emphasis, strong, strikethrough, code spans, links, images, wikilinks and escapes, with an offset map between buffer and content
+- `folio-editor`: block buffer with local edits and rebuild after remote changes
+
+Exit test: two replicas type into the same block, including half-typed markers, exchange updates in random order and converge. After every step each replica's Yrs text equals `parse(buffer)`.
+
+Status: done. `crates/folio-editor/tests/buffer.rs` holds the exit test. Two things came out of it. Yrs loses track of formats when a delta mixes deletions and inserts, so `set_inline` checks its result and repairs marks with explicit format calls. And exact round trips cannot be promised for every input, see the buffer rules in the design.
+
+### Slice 2: Markdown files
+
+- Block import with `pulldown-cmark` for structure and the Folio inline parser for content
+- Block export with the normalized style
+- Paragraphs, headings, list items with nesting, tasks, quotes, code blocks, dividers, empty paragraphs, opaque blocks, frontmatter
+- Inline HTML, entities and autolinks in the inline parser
+- Reference links resolved to inline links on import
+
+Exit test: the CommonMark spec examples that Folio models import to the expected tree. Export then import is the identity over the mindstream-notes docs folder and a sample of real notes.
+
+### Slice 3: editing commands
+
+- Selection across blocks as a pair of positions
+- Enter, Backspace and Delete at block boundaries, split and join
+- Indent, outdent and block moves
+- Input rules for headings, lists, quotes, code fences and dividers
+- Mark toggles that only produce content Markdown can express
+- Undo and redo with selection restore and typing groups
+- A scenario test format such as `a **b|c** d` plus key events
+
+Exit test: a scenario suite covers each command at the start, middle and end of a block, and with a selection that spans blocks.
+
+### Slice 4: first window
+
+- `folio-view`: Parley layout per block, caret and selection geometry, hit testing, reveal decorations from buffer constructs
+- `folio-masonry`: one widget with keyboard and pointer input, scrolling, clipboard
+- A demo binary that opens and saves a Markdown file
+
+Exit test: the demo edits a real note with mouse and keyboard on Linux, Windows and macOS.
+
+### Slice 5: text input and accessibility
+
+- IME composition, dead keys and candidate window placement through winit
+- Grapheme-aware caret movement, word and line movement, bidi caret behavior
+- AccessKit tree for blocks, text runs, caret and selection
+
+Exit test: Japanese and German dead-key input work on all three desktops. Orca or NVDA reads the document and follows the caret.
+
+### Slice 6: scale
+
+- Viewport-only layout and paint, estimated heights, per-block layout cache
+- An in-memory index of block parents so moves and lookups stop scanning
+- `openers_bottom` in the inline parser
+- Benchmarks in CI for keystroke latency and file open
+
+Exit test: a 1 MB note opens in under a second and a keystroke costs under 8 ms on a mid-range laptop.
+
+### Slice 7: first extensions
+
+- Inline syntax registry, so wikilinks stop being built into the parser
+- Wikilinks and mentions with completion popups and host lookup traits
+- Diagnostics from the host, drawn as underlines that follow edits, with fixes
+- Find and replace
+- Task items and auto-pairing
+- Tables with inline cells
+- Code highlighting behind a host trait
+
+Exit test: the ported mindstream-notes plugin tests pass as scenarios.
+
+## Milestone two: block interface and Android
+
+- Slash menu, selection toolbar, block handles with drag to reorder, link popover
+- Images and other assets through the host trait
+- Math with `mitex` and Typst
+- External file changes diffed into the tree
+- Android `InputConnection` bridge, soft keyboard, touch selection handles
+- A sync example with two processes
+
+## Later
+
+- Remote cursors and presence
+- Mermaid through a host renderer
+- A native mindstream client and its Wasm plugin host
+- License and public release
+
+## Open checks
+
+- `<br>` as the empty paragraph marker, tested in Obsidian and on GitHub
+- `mitex` coverage over the math in real notes
+- Masonry on Android, tested on a device before slice 4 commits to widget APIs
