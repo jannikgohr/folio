@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc fccbe0a015c5bb30fdcec1cf9ee87faaa1cfb215b1404cacd055a73592c5ecf1 # shrinks to content = Inline { spans: [Text { text: "é", marks: {"strike": On} }, Text { text: "(", marks: {"em": On, "strike": On} }, Text { text: " a", marks: {"code": On, "em": On} }] }
+cc d40086d2b4581736fd1622579a2ce0771dba9aa06ab85395525c482da26c8255 # shrinks to src = "_` `_("
+cc 65e5f57385b154705a96184cf3197482476938e0bf3d46502b1bfc84e883bc37 # shrinks to content = Inline { spans: [Text { text: "a", marks: {"strike": On} }, Text { text: "[ ", marks: {"em": On, "link": Attrs({"href": ""}), "strike": On} }, Text { text: "[", marks: {"em": On} }] }
+cc 252dedf0b78f5913c62540fe344549a0c25184f53e66b5e63939d2df15572c19 # shrinks to content = Inline { spans: [Text { text: "[] ", marks: {"link": Attrs({"href": ""}), "strong": On} }] }

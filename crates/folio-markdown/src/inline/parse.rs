@@ -1,0 +1,595 @@
+//! The inline parser. It follows the CommonMark delimiter algorithm for
+//! emphasis and links, and never fails: text that forms no construct is
+//! literal.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use folio_model::{Atom, Inline, MarkValue, Marks, mark};
+
+use super::atom;
+use super::map::{OffsetMap, UnitSpan};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConstructKind {
+    /// A mark with an opening and a closing marker.
+    Mark(String),
+    /// An atom. Its whole source is one marker.
+    Atom(String),
+    /// A backslash escape. The backslash is the marker.
+    Escape,
+}
+
+/// A piece of syntax in the buffer. The view shows a construct's markers
+/// while the cursor is within its range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Construct {
+    pub kind: ConstructKind,
+    pub range: Range<usize>,
+    pub markers: Vec<Range<usize>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedInline {
+    pub content: Inline,
+    pub map: OffsetMap,
+    /// Sorted by start, outer constructs first.
+    pub constructs: Vec<Construct>,
+}
+
+pub fn parse_inline(src: &str) -> ParsedInline {
+    let mut parser = Parser { src, items: Vec::new(), escapes: Vec::new() };
+    parser.scan();
+    let nodes = process_emphasis(src, parser.items);
+
+    let mut flat = Flattener::default();
+    flat.walk(&nodes, &Marks::new());
+    flat.constructs.extend(parser.escapes.into_iter().map(|range| Construct {
+        kind: ConstructKind::Escape,
+        markers: std::iter::once(range.start..range.start + 1).collect(),
+        range,
+    }));
+    flat.constructs.sort_by_key(|construct| (construct.range.start, std::cmp::Reverse(construct.range.end)));
+    ParsedInline {
+        content: flat.content,
+        map: OffsetMap { units: flat.units, buffer_len: src.len() },
+        constructs: flat.constructs,
+    }
+}
+
+/// A character of content and the buffer bytes it came from.
+struct SrcUnit {
+    ch: char,
+    src: Range<usize>,
+}
+
+enum Node {
+    Units(Vec<SrcUnit>),
+    Marked {
+        name: &'static str,
+        value: MarkValue,
+        open: Range<usize>,
+        close: Range<usize>,
+        children: Vec<Node>,
+    },
+    Atom {
+        atom: Atom,
+        src: Range<usize>,
+    },
+}
+
+/// A run of `*`, `_` or `~` that may open or close emphasis.
+struct Delim {
+    ch: u8,
+    /// The part of the run not yet used as a marker.
+    range: Range<usize>,
+    /// The run's length when scanned, for the rule of three.
+    orig: usize,
+    can_open: bool,
+    can_close: bool,
+}
+
+/// A `[` or `![` that may start a link or an image.
+struct Bracket {
+    range: Range<usize>,
+    image: bool,
+    /// Cleared once a link forms around the bracket, since links do not nest.
+    active: bool,
+}
+
+enum Item {
+    Node(Node),
+    Delim(Delim),
+    Bracket(Bracket),
+}
+
+fn literal(src: &str, range: Range<usize>) -> Vec<SrcUnit> {
+    src[range.clone()]
+        .char_indices()
+        .map(|(offset, ch)| {
+            let start = range.start + offset;
+            SrcUnit { ch, src: start..start + ch.len_utf8() }
+        })
+        .collect()
+}
+
+fn into_node(src: &str, item: Item) -> Node {
+    match item {
+        Item::Node(node) => node,
+        Item::Delim(delim) => Node::Units(literal(src, delim.range)),
+        Item::Bracket(bracket) => Node::Units(literal(src, bracket.range)),
+    }
+}
+
+fn is_punctuation(c: char) -> bool {
+    // Without Unicode tables, everything outside ASCII that is neither a
+    // letter, a digit nor whitespace counts as punctuation. That matches
+    // CommonMark for symbols and emoji.
+    c.is_ascii_punctuation() || (!c.is_ascii() && !c.is_alphanumeric() && !c.is_whitespace())
+}
+
+struct Parser<'a> {
+    src: &'a str,
+    items: Vec<Item>,
+    escapes: Vec<Range<usize>>,
+}
+
+impl Parser<'_> {
+    fn byte(&self, index: usize) -> Option<u8> {
+        self.src.as_bytes().get(index).copied()
+    }
+
+    fn char_at(&self, index: usize) -> Option<char> {
+        self.src.get(index..)?.chars().next()
+    }
+
+    fn run_len(&self, start: usize, byte: u8) -> usize {
+        self.src.as_bytes()[start..].iter().take_while(|b| **b == byte).count()
+    }
+
+    fn push_unit(&mut self, ch: char, src: Range<usize>) {
+        if let Some(Item::Node(Node::Units(units))) = self.items.last_mut() {
+            units.push(SrcUnit { ch, src });
+        } else {
+            self.items.push(Item::Node(Node::Units(vec![SrcUnit { ch, src }])));
+        }
+    }
+
+    fn push_literal(&mut self, range: Range<usize>) {
+        for unit in literal(self.src, range) {
+            self.push_unit(unit.ch, unit.src);
+        }
+    }
+
+    /// An escapable character at `index`, if a backslash there would form
+    /// an escape.
+    fn escaped(&self, index: usize) -> Option<char> {
+        match (self.byte(index), self.byte(index + 1)) {
+            (Some(b'\\'), Some(next)) if next.is_ascii_punctuation() => Some(next as char),
+            _ => None,
+        }
+    }
+
+    fn scan(&mut self) {
+        let mut i = 0;
+        while let Some(byte) = self.byte(i) {
+            match byte {
+                b'\\' if self.escaped(i).is_some() => {
+                    self.push_unit(self.escaped(i).unwrap(), i..i + 2);
+                    self.escapes.push(i..i + 2);
+                    i += 2;
+                }
+                b'`' => i = self.code_span(i),
+                b'*' | b'_' | b'~' => {
+                    let len = self.run_len(i, byte);
+                    if byte == b'~' && len != 2 {
+                        self.push_literal(i..i + len);
+                    } else {
+                        let delim = self.delimiter(i, len);
+                        self.items.push(Item::Delim(delim));
+                    }
+                    i += len;
+                }
+                b'[' => match self.wikilink(i) {
+                    Some((atom, end)) => {
+                        self.items.push(Item::Node(Node::Atom { atom, src: i..end }));
+                        i = end;
+                    }
+                    None => {
+                        self.items.push(Item::Bracket(Bracket {
+                            range: i..i + 1,
+                            image: false,
+                            active: true,
+                        }));
+                        i += 1;
+                    }
+                },
+                b'!' if self.byte(i + 1) == Some(b'[') && self.wikilink(i + 1).is_none() => {
+                    self.items.push(Item::Bracket(Bracket { range: i..i + 2, image: true, active: true }));
+                    i += 2;
+                }
+                b']' => i = self.close_bracket(i),
+                _ => {
+                    let ch = self.char_at(i).expect("the scanner stays on character boundaries");
+                    self.push_unit(ch, i..i + ch.len_utf8());
+                    i += ch.len_utf8();
+                }
+            }
+        }
+    }
+
+    /// Parse a code span that opens at `start`. Returns where to continue.
+    fn code_span(&mut self, start: usize) -> usize {
+        let fence = self.run_len(start, b'`');
+        let mut search = start + fence;
+        let close = loop {
+            let Some(found) = self.src[search..].find('`') else { break None };
+            let at = search + found;
+            let len = self.run_len(at, b'`');
+            if len == fence {
+                break Some(at);
+            }
+            search = at + len;
+        };
+        let Some(close) = close else {
+            self.push_literal(start..start + fence);
+            return start + fence;
+        };
+        let (mut from, mut to) = (start + fence, close);
+        let content = &self.src[from..to];
+        // One space of padding on each side is not content, unless the span
+        // holds nothing but spaces.
+        if content.len() >= 2
+            && content.starts_with(' ')
+            && content.ends_with(' ')
+            && content.bytes().any(|b| b != b' ')
+        {
+            from += 1;
+            to -= 1;
+        }
+        self.items.push(Item::Node(Node::Marked {
+            name: mark::CODE,
+            value: MarkValue::On,
+            open: start..from,
+            close: to..close + fence,
+            children: vec![Node::Units(literal(self.src, from..to))],
+        }));
+        close + fence
+    }
+
+    fn delimiter(&self, start: usize, len: usize) -> Delim {
+        let before = self.src[..start].chars().next_back();
+        let after = self.char_at(start + len);
+        let before_space = before.is_none_or(char::is_whitespace);
+        let after_space = after.is_none_or(char::is_whitespace);
+        let before_punct = before.is_some_and(is_punctuation);
+        let after_punct = after.is_some_and(is_punctuation);
+        let left = !after_space && (!after_punct || before_space || before_punct);
+        let right = !before_space && (!before_punct || after_space || after_punct);
+        let ch = self.src.as_bytes()[start];
+        // Underscores do not form emphasis inside a word.
+        let (can_open, can_close) = match ch {
+            b'_' => (left && (!right || before_punct), right && (!left || after_punct)),
+            _ => (left, right),
+        };
+        Delim { ch, range: start..start + len, orig: len, can_open, can_close }
+    }
+
+    /// Parse `[[target]]` or `[[target|label]]` at `start`.
+    fn wikilink(&self, start: usize) -> Option<(Atom, usize)> {
+        let body = self.src.get(start..)?.strip_prefix("[[")?;
+        // The target, then the label once a pipe has been seen.
+        let (mut target, mut label) = (String::new(), None::<String>);
+        let mut chars = body.char_indices().peekable();
+        while let Some((offset, c)) = chars.next() {
+            let in_label = label.is_some();
+            let part = label.as_mut().unwrap_or(&mut target);
+            match c {
+                '\\' => match chars.peek() {
+                    Some(&(_, next)) if matches!(next, '\\' | '[' | ']' | '|') => {
+                        part.push(next);
+                        chars.next();
+                    }
+                    _ => part.push('\\'),
+                },
+                ']' => {
+                    if !matches!(chars.peek(), Some(&(_, ']'))) || target.is_empty() {
+                        return None;
+                    }
+                    let mut atom = Atom::new(atom::WIKILINK).with("target", target);
+                    if let Some(label) = label.filter(|label| !label.is_empty()) {
+                        atom = atom.with("label", label);
+                    }
+                    return Some((atom, start + 2 + offset + 2));
+                }
+                '[' | '\n' => return None,
+                '|' if !in_label => label = Some(String::new()),
+                c => part.push(c),
+            }
+        }
+        None
+    }
+
+    /// Handle a `]` at `at`. Returns where to continue.
+    fn close_bracket(&mut self, at: usize) -> usize {
+        let literal_close = |parser: &mut Self| {
+            parser.push_unit(']', at..at + 1);
+            at + 1
+        };
+        let Some(index) = self.items.iter().rposition(|item| matches!(item, Item::Bracket(_))) else {
+            return literal_close(self);
+        };
+        let Item::Bracket(bracket) = &self.items[index] else { unreachable!() };
+        let (range, image, active) = (bracket.range.clone(), bracket.image, bracket.active);
+        // A link needs text. An image may have an empty description.
+        let has_content = image || index + 1 < self.items.len();
+        let tail = if active && has_content { self.link_tail(at + 1) } else { None };
+        let Some((href, title, end)) = tail else {
+            // The bracket did not become a link, so it is text.
+            self.items[index] = Item::Node(Node::Units(literal(self.src, range)));
+            return literal_close(self);
+        };
+
+        let inner = self.items.split_off(index + 1);
+        self.items.pop();
+        let children = process_emphasis(self.src, inner);
+        if image {
+            let mut alt = String::new();
+            plain_text(&children, &mut alt);
+            let mut atom = Atom::new(atom::IMAGE).with("src", href);
+            if !alt.is_empty() {
+                atom = atom.with("alt", alt);
+            }
+            if let Some(title) = title {
+                atom = atom.with("title", title);
+            }
+            self.items.push(Item::Node(Node::Atom { atom, src: range.start..end }));
+        } else {
+            let mut attrs = BTreeMap::from([("href".to_owned(), href)]);
+            if let Some(title) = title {
+                attrs.insert("title".to_owned(), title);
+            }
+            self.items.push(Item::Node(Node::Marked {
+                name: mark::LINK,
+                value: MarkValue::Attrs(attrs),
+                open: range,
+                close: at..end,
+                children,
+            }));
+            // Links do not nest, so no earlier bracket may open one around
+            // this link.
+            for item in &mut self.items {
+                if let Item::Bracket(bracket) = item
+                    && !bracket.image
+                {
+                    bracket.active = false;
+                }
+            }
+        }
+        end
+    }
+
+    /// Parse `(destination "title")` at `at`. Returns the destination, the
+    /// title and the offset after the closing parenthesis.
+    fn link_tail(&self, at: usize) -> Option<(String, Option<String>, usize)> {
+        if self.byte(at) != Some(b'(') {
+            return None;
+        }
+        let skip_spaces = |mut i: usize| {
+            while matches!(self.byte(i), Some(b' ' | b'\t')) {
+                i += 1;
+            }
+            i
+        };
+        let mut i = skip_spaces(at + 1);
+        let mut href = String::new();
+        if self.byte(i) == Some(b'<') {
+            i += 1;
+            loop {
+                let c = self.char_at(i)?;
+                match c {
+                    '>' => break,
+                    '<' | '\n' => return None,
+                    '\\' if self.escaped(i).is_some() => {
+                        href.push(self.escaped(i)?);
+                        i += 2;
+                    }
+                    c => {
+                        href.push(c);
+                        i += c.len_utf8();
+                    }
+                }
+            }
+            i += 1;
+        } else {
+            let mut depth = 0;
+            loop {
+                let c = self.char_at(i)?;
+                match c {
+                    '\\' if self.escaped(i).is_some() => {
+                        href.push(self.escaped(i)?);
+                        i += 2;
+                        continue;
+                    }
+                    '(' => depth += 1,
+                    ')' if depth == 0 => break,
+                    ')' => depth -= 1,
+                    c if c.is_whitespace() || c.is_control() => break,
+                    _ => {}
+                }
+                href.push(c);
+                i += c.len_utf8();
+            }
+            if depth != 0 {
+                return None;
+            }
+        }
+
+        let after_dest = i;
+        i = skip_spaces(i);
+        let mut title = None;
+        if i > after_dest
+            && let Some(quote @ (b'"' | b'\'')) = self.byte(i)
+        {
+            let mut text = String::new();
+            i += 1;
+            loop {
+                let c = self.char_at(i)?;
+                if c == quote as char {
+                    break;
+                }
+                if c == '\\' && self.escaped(i).is_some() {
+                    text.push(self.escaped(i)?);
+                    i += 2;
+                } else {
+                    text.push(c);
+                    i += c.len_utf8();
+                }
+            }
+            title = Some(text);
+            i = skip_spaces(i + 1);
+        }
+        (self.byte(i) == Some(b')')).then_some((href, title, i + 1))
+    }
+}
+
+fn plain_text(nodes: &[Node], out: &mut String) {
+    for node in nodes {
+        match node {
+            Node::Units(units) => out.extend(units.iter().map(|unit| unit.ch)),
+            Node::Marked { children, .. } => plain_text(children, out),
+            Node::Atom { atom, .. } => {
+                let text = atom.attrs.get("label").or_else(|| atom.attrs.get("target"));
+                out.push_str(text.or_else(|| atom.attrs.get("alt")).map_or("", String::as_str));
+            }
+        }
+    }
+}
+
+/// Pair up delimiter runs into emphasis, strong and strikethrough. This is
+/// the CommonMark "process emphasis" procedure. Runs that find no partner
+/// become text.
+fn process_emphasis(src: &str, mut items: Vec<Item>) -> Vec<Node> {
+    for item in &mut items {
+        if let Item::Bracket(bracket) = item {
+            *item = Item::Node(Node::Units(literal(src, bracket.range.clone())));
+        }
+    }
+
+    let mut closer = 0;
+    while closer < items.len() {
+        let Item::Delim(closing) = &items[closer] else {
+            closer += 1;
+            continue;
+        };
+        if !closing.can_close {
+            closer += 1;
+            continue;
+        }
+        let opener = (0..closer).rev().find(|&index| match &items[index] {
+            Item::Delim(opening) => {
+                opening.ch == closing.ch && opening.can_open && !breaks_rule_of_three(opening, closing)
+            }
+            _ => false,
+        });
+        let Some(opener) = opener else {
+            if !closing.can_open {
+                // It can neither close anything nor open anything later.
+                let range = closing.range.clone();
+                items[closer] = Item::Node(Node::Units(literal(src, range)));
+            }
+            closer += 1;
+            continue;
+        };
+
+        let ch = closing.ch;
+        let closing_len = closing.range.len();
+        let Item::Delim(opening) = &mut items[opener] else { unreachable!() };
+        let used = if ch == b'~' || (opening.range.len() >= 2 && closing_len >= 2) { 2 } else { 1 };
+        // Markers come from the inner ends of both runs.
+        let open = opening.range.end - used..opening.range.end;
+        opening.range.end -= used;
+        let opener_spent = opening.range.is_empty();
+        let Item::Delim(closing) = &mut items[closer] else { unreachable!() };
+        let close = closing.range.start..closing.range.start + used;
+        closing.range.start += used;
+        let closer_spent = closing.range.is_empty();
+
+        let children = items.drain(opener + 1..closer).map(|item| into_node(src, item)).collect();
+        let name = match (ch, used) {
+            (b'~', _) => mark::STRIKE,
+            (_, 2) => mark::STRONG,
+            _ => mark::EM,
+        };
+        items.insert(
+            opener + 1,
+            Item::Node(Node::Marked { name, value: MarkValue::On, open, close, children }),
+        );
+        // The closing run now sits right behind the new node. If it has
+        // characters left, it gets another turn.
+        closer = opener + 2;
+        if opener_spent {
+            items.remove(opener);
+            closer -= 1;
+        }
+        if closer_spent {
+            items.remove(closer);
+        }
+    }
+    items.into_iter().map(|item| into_node(src, item)).collect()
+}
+
+/// A run that can both open and close must not pair with another when their
+/// lengths add up to a multiple of three, unless both are multiples of
+/// three. This is what makes `*a**b*` one emphasis with literal stars.
+fn breaks_rule_of_three(opening: &Delim, closing: &Delim) -> bool {
+    closing.ch != b'~'
+        && (opening.can_close || closing.can_open)
+        && (opening.orig + closing.orig).is_multiple_of(3)
+        && !(opening.orig.is_multiple_of(3) && closing.orig.is_multiple_of(3))
+}
+
+#[derive(Default)]
+struct Flattener {
+    content: Inline,
+    units: Vec<UnitSpan>,
+    constructs: Vec<Construct>,
+    offset: u32,
+}
+
+impl Flattener {
+    fn walk(&mut self, nodes: &[Node], marks: &Marks) {
+        for node in nodes {
+            match node {
+                Node::Units(units) => {
+                    for unit in units {
+                        let len = unit.ch.len_utf8() as u32;
+                        self.content.push_char(unit.ch, marks);
+                        self.units.push(UnitSpan { content: self.offset, len, src: unit.src.clone() });
+                        self.offset += len;
+                    }
+                }
+                Node::Marked { name, value, open, close, children } => {
+                    self.constructs.push(Construct {
+                        kind: ConstructKind::Mark((*name).to_owned()),
+                        range: open.start..close.end,
+                        markers: vec![open.clone(), close.clone()],
+                    });
+                    let mut inner = marks.clone();
+                    inner.insert((*name).to_owned(), value.clone());
+                    self.walk(children, &inner);
+                }
+                Node::Atom { atom, src } => {
+                    self.constructs.push(Construct {
+                        kind: ConstructKind::Atom(atom.kind.clone()),
+                        range: src.clone(),
+                        markers: vec![src.clone()],
+                    });
+                    self.content.push_atom(atom.clone(), marks);
+                    self.units.push(UnitSpan { content: self.offset, len: 1, src: src.clone() });
+                    self.offset += 1;
+                }
+            }
+        }
+    }
+}
