@@ -1,11 +1,18 @@
 //! The inline parser. It follows the CommonMark delimiter algorithm for
 //! emphasis and links, and never fails: text that forms no construct is
 //! literal.
+//!
+//! Next to the Markdown markers it reads a few HTML tags as marks:
+//! `<strong>`, `<em>`, `<del>` and `<code>`, their short forms `<b>`, `<i>`
+//! and `<s>`, and `<span data-mark="name">` for any other mark. An atom
+//! without syntax of its own is `<span data-atom="kind"></span>`. The
+//! serializer falls back to these where the markers cannot say what it
+//! needs, so every content has a spelling.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use folio_model::{Atom, Inline, MarkValue, Marks, mark};
+use folio_model::{Atom, Inline, MarkValue, Marks, is_name, mark};
 
 use super::atom;
 use super::map::{OffsetMap, UnitSpan};
@@ -65,17 +72,8 @@ struct SrcUnit {
 
 enum Node {
     Units(Vec<SrcUnit>),
-    Marked {
-        name: &'static str,
-        value: MarkValue,
-        open: Range<usize>,
-        close: Range<usize>,
-        children: Vec<Node>,
-    },
-    Atom {
-        atom: Atom,
-        src: Range<usize>,
-    },
+    Marked { name: String, value: MarkValue, open: Range<usize>, close: Range<usize>, children: Vec<Node> },
+    Atom { atom: Atom, src: Range<usize> },
 }
 
 /// A run of `*`, `_` or `~` that may open or close emphasis.
@@ -97,10 +95,41 @@ struct Bracket {
     active: bool,
 }
 
+/// An opening tag that may start a mark.
+struct Tag {
+    range: Range<usize>,
+    /// The closing tag it waits for.
+    slot: &'static str,
+    name: String,
+    value: MarkValue,
+}
+
+/// What a `<` turned out to start.
+enum TagToken {
+    Open { slot: &'static str, name: String, value: MarkValue },
+    Close(&'static str),
+    Atom(Atom),
+}
+
+/// The closing slot of a generic `<span>`.
+const SPAN: &str = "span";
+
+/// The mark a tag name stands for.
+fn tag_mark(name: &str) -> Option<&'static str> {
+    match name {
+        "strong" | "b" => Some(mark::STRONG),
+        "em" | "i" => Some(mark::EM),
+        "del" | "s" => Some(mark::STRIKE),
+        "code" => Some(mark::CODE),
+        _ => None,
+    }
+}
+
 enum Item {
     Node(Node),
     Delim(Delim),
     Bracket(Bracket),
+    Tag(Tag),
 }
 
 fn literal(src: &str, range: Range<usize>) -> Vec<SrcUnit> {
@@ -118,6 +147,7 @@ fn into_node(src: &str, item: Item) -> Node {
         Item::Node(node) => node,
         Item::Delim(delim) => Node::Units(literal(src, delim.range)),
         Item::Bracket(bracket) => Node::Units(literal(src, bracket.range)),
+        Item::Tag(tag) => Node::Units(literal(src, tag.range)),
     }
 }
 
@@ -209,6 +239,24 @@ impl Parser<'_> {
                     i += 2;
                 }
                 b']' => i = self.close_bracket(i),
+                b'<' => match self.tag(i) {
+                    Some((TagToken::Open { slot, name, value }, end)) => {
+                        self.items.push(Item::Tag(Tag { range: i..end, slot, name, value }));
+                        i = end;
+                    }
+                    Some((TagToken::Close(slot), end)) => {
+                        self.close_tag(i..end, slot);
+                        i = end;
+                    }
+                    Some((TagToken::Atom(atom), end)) => {
+                        self.items.push(Item::Node(Node::Atom { atom, src: i..end }));
+                        i = end;
+                    }
+                    None => {
+                        self.push_unit('<', i..i + 1);
+                        i += 1;
+                    }
+                },
                 _ => {
                     let ch = self.char_at(i).expect("the scanner stays on character boundaries");
                     self.push_unit(ch, i..i + ch.len_utf8());
@@ -248,7 +296,7 @@ impl Parser<'_> {
             to -= 1;
         }
         self.items.push(Item::Node(Node::Marked {
-            name: mark::CODE,
+            name: mark::CODE.to_owned(),
             value: MarkValue::On,
             open: start..from,
             close: to..close + fence,
@@ -273,6 +321,94 @@ impl Parser<'_> {
             _ => (left, right),
         };
         Delim { ch, range: start..start + len, orig: len, can_open, can_close }
+    }
+
+    /// Read the tag at `start`, where a `<` stands. Returns what it is and
+    /// the offset behind it.
+    fn tag(&self, start: usize) -> Option<(TagToken, usize)> {
+        let closing = self.byte(start + 1) == Some(b'/');
+        let name_start = start + 1 + usize::from(closing);
+        let name_len =
+            self.src.as_bytes()[name_start..].iter().take_while(|b| b.is_ascii_alphabetic()).count();
+        let name = &self.src[name_start..name_start + name_len];
+        let after = name_start + name_len;
+        let slot = if name == SPAN { SPAN } else { tag_mark(name)? };
+        if closing {
+            return (self.byte(after) == Some(b'>')).then_some((TagToken::Close(slot), after + 1));
+        }
+        if slot == SPAN {
+            return self.span_tag(after);
+        }
+        let open = TagToken::Open { slot, name: slot.to_owned(), value: MarkValue::On };
+        (self.byte(after) == Some(b'>')).then_some((open, after + 1))
+    }
+
+    /// Read the attributes of a `<span` that end at `>`. The first names a
+    /// mark or an atom, the others are its attributes.
+    fn span_tag(&self, mut i: usize) -> Option<(TagToken, usize)> {
+        let mut pairs = Vec::new();
+        loop {
+            let spaces = self.src.as_bytes()[i..].iter().take_while(|b| matches!(b, b' ' | b'\t')).count();
+            i += spaces;
+            if self.byte(i) == Some(b'>') {
+                i += 1;
+                break;
+            }
+            if spaces == 0 {
+                return None;
+            }
+            let rest = self.src[i..].strip_prefix("data-")?;
+            let key_len = rest.find('=')?;
+            let key = &rest[..key_len];
+            let value = rest[key_len + 1..].strip_prefix('"')?;
+            let value_len = value.find('"')?;
+            if !is_name(key) {
+                return None;
+            }
+            pairs.push((key.to_owned(), decode_entities(&value[..value_len])));
+            i += "data-".len() + key_len + 2 + value_len + 1;
+        }
+        let mut pairs = pairs.into_iter();
+        let (role, name) = pairs.next().filter(|(_, name)| is_name(name))?;
+        let mut attrs = BTreeMap::new();
+        for (key, value) in pairs {
+            // A repeated attribute has no single meaning.
+            if attrs.insert(key, value).is_some() {
+                return None;
+            }
+        }
+        match role.as_str() {
+            "mark" => {
+                let value = if attrs.is_empty() { MarkValue::On } else { MarkValue::Attrs(attrs) };
+                Some((TagToken::Open { slot: SPAN, name, value }, i))
+            }
+            // An atom has no content, so its closing tag follows at once.
+            "atom" => {
+                self.src[i..].strip_prefix("</span>")?;
+                Some((TagToken::Atom(Atom { kind: name, attrs }), i + "</span>".len()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Handle the closing tag at `range`. It pairs with the nearest opening
+    /// tag of its slot. Like a link, the pair needs content.
+    fn close_tag(&mut self, range: Range<usize>, slot: &'static str) {
+        let open = self.items.iter().rposition(|item| matches!(item, Item::Tag(tag) if tag.slot == slot));
+        let Some(index) = open.filter(|index| index + 1 < self.items.len()) else {
+            self.push_literal(range);
+            return;
+        };
+        let inner = self.items.split_off(index + 1);
+        let Some(Item::Tag(tag)) = self.items.pop() else { unreachable!() };
+        let children = process_emphasis(self.src, inner);
+        self.items.push(Item::Node(Node::Marked {
+            name: tag.name,
+            value: tag.value,
+            open: tag.range,
+            close: range,
+            children,
+        }));
     }
 
     /// Parse `[[target]]` or `[[target|label]]` at `start`.
@@ -350,7 +486,7 @@ impl Parser<'_> {
                 attrs.insert("title".to_owned(), title);
             }
             self.items.push(Item::Node(Node::Marked {
-                name: mark::LINK,
+                name: mark::LINK.to_owned(),
                 value: MarkValue::Attrs(attrs),
                 open: range,
                 close: at..end,
@@ -453,6 +589,39 @@ impl Parser<'_> {
     }
 }
 
+/// Undo the entity escapes the serializer writes in attribute values.
+/// Anything else that starts with `&` is literal.
+fn decode_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let entity = rest.find(';').and_then(|end| {
+            let decoded = match &rest[1..end] {
+                "amp" => '&',
+                "quot" => '"',
+                "lt" => '<',
+                "gt" => '>',
+                name => char::from_u32(name.strip_prefix('#')?.parse().ok()?)?,
+            };
+            Some((decoded, end + 1))
+        });
+        match entity {
+            Some((decoded, len)) => {
+                out.push(decoded);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn plain_text(nodes: &[Node], out: &mut String) {
     for node in nodes {
         match node {
@@ -470,10 +639,14 @@ fn plain_text(nodes: &[Node], out: &mut String) {
 /// the CommonMark "process emphasis" procedure. Runs that find no partner
 /// become text.
 fn process_emphasis(src: &str, mut items: Vec<Item>) -> Vec<Node> {
+    // Brackets and tags that found no partner are text.
     for item in &mut items {
-        if let Item::Bracket(bracket) = item {
-            *item = Item::Node(Node::Units(literal(src, bracket.range.clone())));
-        }
+        let range = match item {
+            Item::Bracket(bracket) => bracket.range.clone(),
+            Item::Tag(tag) => tag.range.clone(),
+            _ => continue,
+        };
+        *item = Item::Node(Node::Units(literal(src, range)));
     }
 
     let mut closer = 0;
@@ -520,7 +693,8 @@ fn process_emphasis(src: &str, mut items: Vec<Item>) -> Vec<Node> {
             (b'~', _) => mark::STRIKE,
             (_, 2) => mark::STRONG,
             _ => mark::EM,
-        };
+        }
+        .to_owned();
         items.insert(
             opener + 1,
             Item::Node(Node::Marked { name, value: MarkValue::On, open, close, children }),
@@ -571,12 +745,12 @@ impl Flattener {
                 }
                 Node::Marked { name, value, open, close, children } => {
                     self.constructs.push(Construct {
-                        kind: ConstructKind::Mark((*name).to_owned()),
+                        kind: ConstructKind::Mark(name.clone()),
                         range: open.start..close.end,
                         markers: vec![open.clone(), close.clone()],
                     });
                     let mut inner = marks.clone();
-                    inner.insert((*name).to_owned(), value.clone());
+                    inner.insert(name.clone(), value.clone());
                     self.walk(children, &inner);
                 }
                 Node::Atom { atom, src } => {

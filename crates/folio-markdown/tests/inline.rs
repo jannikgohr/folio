@@ -104,6 +104,43 @@ fn code_spans_escapes_links_and_atoms() {
 }
 
 #[test]
+fn tags_are_marks_and_spans_carry_the_rest() {
+    let cases = [
+        ("<strong>a</strong> <b>b</b>", "a{strong}| |b{strong}"),
+        ("<em>a</em><i>b</i>", "ab{em}"),
+        ("<del>a</del> <s>b</s>", "a{strike}| |b{strike}"),
+        ("<code>a *b*</code>", "a {code}|b{code,em}"),
+        ("<em> a </em>", " a {em}"),
+        ("<strong>(a)</strong>b", "(a){strong}|b"),
+        ("<strong>a<em>b</em></strong><em>c</em>", "a{strong}|b{em,strong}|c{em}"),
+        ("*a <strong>b</strong> c*", "a {em}|b{em,strong}| c{em}"),
+        (r#"<span data-mark="highlight">a</span>"#, "a{highlight}"),
+        (
+            r#"<span data-mark="highlight" data-color="red &amp; &quot;blue&quot;">a</span>"#,
+            r#"a{highlight(color=red & "blue")}"#,
+        ),
+        (r#"<span data-mark="link" data-href="a&#10;b">t</span>"#, "t{link(href=a\nb)}"),
+        (r#"x<span data-atom="math" data-src="a&lt;b"></span>y"#, "x|<math src=a<b>|y"),
+        // What does not pair up, or is not one of these tags, stays text.
+        ("<em>unclosed", "<em>unclosed"),
+        ("closed</em>", "closed</em>"),
+        ("<em></em>", "<em></em>"),
+        ("<strong>a<em>b</strong>c</em>", "a<em>b{strong}|c</em>"),
+        ("a < b > c <div>", "a < b > c <div>"),
+        ("<em class=\"x\">a</em>", "<em class=\"x\">a</em>"),
+        (r"\<em>a</em>", "<em>a</em>"),
+        ("`<em>a</em>`", "<em>a</em>{code}"),
+        (r#"<span data-mark="1x">a</span>"#, r#"<span data-mark="1x">a</span>"#),
+        (r#"<span data-atom="math">x</span>"#, r#"<span data-atom="math">x</span>"#),
+        // An opening tag inside a link cannot close outside it.
+        ("[a<em>b](u)c</em>", "a<em>b{link(href=u)}|c</em>"),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(parsed(src), expected.replace("\\n", "\n"), "parsing {src:?}");
+    }
+}
+
+#[test]
 fn constructs_name_their_markers() {
     let parsed = parse_inline(r"a **b** \* [[N]]");
     let summary: Vec<(String, Vec<&str>)> = parsed
@@ -171,7 +208,7 @@ fn inline(parts: &[(&str, &[&str])]) -> Inline {
 #[test]
 fn serializer_writes_the_plain_form() {
     #[allow(clippy::type_complexity)]
-    let cases: [(&[(&str, &[&str])], &str); 9] = [
+    let cases: [(&[(&str, &[&str])], &str); 8] = [
         (&[("a ", &[]), ("b", &[mark::STRONG]), (" c", &[])], "a **b** c"),
         (&[("x", &[mark::EM, mark::STRONG])], "***x***"),
         (&[("a", &[mark::STRONG]), ("b", &[mark::STRONG, mark::EM])], "**a*b***"),
@@ -179,9 +216,7 @@ fn serializer_writes_the_plain_form() {
         (&[("a`b", &[mark::CODE])], "``a`b``"),
         (&[("`", &[mark::CODE])], "`` ` ``"),
         (&[(" x ", &[mark::CODE])], "`  x  `"),
-        // Emphasis lets go of the spaces at its edges.
-        (&[("a", &[]), (" b ", &[mark::EM]), ("c", &[])], "a *b* c"),
-        (&[("snake_case 2 * 3 a]b", &[])], "snake_case 2 * 3 a]b"),
+        (&[("snake_case 2 * 3 a]b a < b", &[])], "snake_case 2 * 3 a]b a < b"),
     ];
     for (parts, expected) in cases {
         assert_eq!(serialize_inline(&inline(parts)), expected);
@@ -195,23 +230,35 @@ fn serializer_escapes_only_what_would_parse() {
     assert_eq!(serialize_inline(&Inline::plain("`code`")), r"\`code`");
     assert_eq!(serialize_inline(&Inline::plain(r"a\*b")), r"a\\*b");
     assert_eq!(serialize_inline(&Inline::plain("a_b *c")), "a_b *c");
+    assert_eq!(serialize_inline(&Inline::plain("<em>not em</em>")), r"\<em>not em</em>");
 }
 
+/// Where the markers cannot say it, a tag does. Nothing is dropped.
 #[test]
-fn serializer_drops_marks_markdown_cannot_express() {
-    // A closing marker between a parenthesis and a letter does not close.
-    let content = inline(&[("(a)", &[mark::STRONG]), ("b", &[])]);
-    let out = serialize_inline(&content);
-    assert_eq!(parse_inline(&out).content, Inline::plain("(a)b"));
-
-    // Marks that cross cannot nest. One side goes.
-    let content = inline(&[("a", &[mark::STRONG]), ("b", &[mark::STRONG, mark::EM]), ("c", &[mark::EM])]);
-    let out = serialize_inline(&content);
-    assert_eq!(parse_inline(&out).content.plain_text(), "abc");
-
-    // A mark this syntax does not know is left out too.
-    let content = inline(&[("a", &["highlight"])]);
-    assert_eq!(serialize_inline(&content), "a");
+fn marks_the_markers_cannot_express_become_tags() {
+    #[allow(clippy::type_complexity)]
+    let cases: [(&[(&str, &[&str])], &str); 6] = [
+        // Emphasis markers cannot touch whitespace on the inside.
+        (&[("a", &[]), (" b ", &[mark::EM]), ("c", &[])], "a<em> b </em>c"),
+        // A closing marker between a parenthesis and a letter does not close.
+        (&[("(a)", &[mark::STRONG]), ("b", &[])], "<strong>(a)</strong>b"),
+        // Marks that cross cannot nest.
+        (
+            &[("a", &[mark::STRONG]), ("b", &[mark::STRONG, mark::EM]), ("c", &[mark::EM])],
+            "<strong>a*b*</strong>*c*",
+        ),
+        // The strikethrough only opens here because a star stands before it.
+        (&[("a", &[mark::EM]), ("*b", &[mark::EM, mark::STRIKE]), ("*", &[mark::EM])], r"*a<del>*b</del>\**"),
+        // A mark without Markdown syntax.
+        (&[("a", &["highlight"])], r#"<span data-mark="highlight">a</span>"#),
+        (&[("a", &[mark::CODE, mark::EM]), ("b", &[mark::CODE])], "*`a`*`b`"),
+    ];
+    for (parts, expected) in cases {
+        let content = inline(parts);
+        let out = serialize_inline(&content);
+        assert_eq!(parse_inline(&out).content, content, "via {out:?}");
+        assert_eq!(out, expected);
+    }
 }
 
 #[test]
@@ -237,61 +284,100 @@ fn links_and_atoms_serialize() {
         r#"[site](<a b> "say \"hi\"")"#
     );
     assert_eq!(serialize_inline(&text("site", &link("", None))), "[site](<>)");
+    // A destination cannot hold a line break, so the span takes over.
+    assert_eq!(
+        serialize_inline(&text("site", &link("a\nb", None))),
+        r#"<span data-mark="link" data-href="a&#10;b">site</span>"#
+    );
 
     let mut atoms = Inline::new();
     atoms.push_atom(Atom::new("wikilink").with("target", "A|B").with("label", "see [1]"), &Marks::new());
     atoms.push_atom(Atom::new("image").with("src", "i.png").with("alt", "a *b*"), &Marks::new());
+    atoms.push_atom(Atom::new("math").with("src", "a<b"), &Marks::new());
+    atoms.push_atom(Atom::new("wikilink").with("target", ""), &marks(&[mark::CODE]));
     let out = serialize_inline(&atoms);
-    assert_eq!(out, r"[[A\|B|see \[1\]]]![a \*b\*](i.png)");
+    assert_eq!(
+        out,
+        concat!(
+            r"[[A\|B|see \[1\]]]![a \*b\*](i.png)",
+            r#"<span data-atom="math" data-src="a&lt;b"></span>"#,
+            r#"<code><span data-atom="wikilink" data-target=""></span></code>"#,
+        )
+    );
     assert_eq!(parse_inline(&out).content, atoms);
 }
 
+/// The serializer stops testing spellings one by one on a block with very
+/// many marks or special characters. What it writes then is longer and
+/// still exact.
 #[test]
-fn ordinary_markdown_round_trips_exactly() {
+fn a_block_past_the_trial_limits_is_still_exact() {
+    let mut awkward = Inline::new();
+    for _ in 0..100 {
+        awkward.push_text(" a ", &marks(&[mark::EM]));
+        awkward.push_text("x", &Marks::new());
+    }
+    let out = serialize_inline(&awkward);
+    assert!(out.starts_with("<em> a </em>x"));
+    assert_eq!(parse_inline(&out).content, awkward);
+
+    let literal = Inline::plain(&"*a* [b] ".repeat(100));
+    let out = serialize_inline(&literal);
+    assert!(out.starts_with(r"\*a\* \[b\] "));
+    assert_eq!(parse_inline(&out).content, literal);
+}
+
+/// Content a document cannot hold has no exact spelling. The serializer
+/// leaves the invalid parts out and keeps the text.
+#[test]
+fn invalid_names_are_left_out() {
+    let mut content = Inline::new();
+    content.push_text("a", &marks(&["not a name"]));
+    content.push_atom(Atom::new("no/kind"), &Marks::new());
+    assert!(!content.is_valid());
+    assert_eq!(serialize_inline(&content), "a\u{FFFC}");
+}
+
+#[test]
+fn ordinary_markdown_keeps_its_spelling() {
     let sources = [
         "plain text, with punctuation.",
         "a **b** c *d* e ~~f~~ `g`",
         "***both*** and **bold with *emphasis* inside**",
         "*foo**bar**baz*",
         "snake_case_name and 2 * 3 * 4",
-        "an \\*escaped\\* star and a \\[bracket]",
         "[link](https://x.dev \"title\") and [**bold** link](<a b>)",
         "[[Note]] and [[Note|label]] and ![alt](i.png)",
         "**unclosed and `unclosed",
-        "`` a`b `` and ` `",
+        "``a`b`` and ` `",
         "(*x*) and *(y)*, \"**z**\"",
+        "a < b and 1 <em 2",
     ];
     for src in sources {
-        let content = parse_inline(src).content;
-        let out = serialize_inline(&content);
-        assert_eq!(parse_inline(&out).content, content, "{src:?} via {out:?}");
+        assert_eq!(serialize_inline(&parse_inline(src).content), src);
     }
 }
 
-/// The parser can read a few things the serializer cannot write back. Here
-/// the strikethrough only opens because a closing star stands before it,
-/// and that star is gone once the two emphasis runs merge. Such marks drop
-/// when the block is next opened and edited.
-#[test]
-fn some_flanking_cases_do_not_round_trip() {
-    let src = "_*a*~~*b~~*_";
-    let content = parse_inline(src).content;
-    assert_eq!(show(&content), "a{em}|*b{em,strike}|*{em}");
-    let reopened = parse_inline(&serialize_inline(&content)).content;
-    assert_eq!(show(&reopened), "a*b*{em}");
+fn arb_value() -> impl Strategy<Value = MarkValue> {
+    prop_oneof![
+        3 => Just(MarkValue::On),
+        1 => prop::collection::btree_map("(href|title|k)", "[a-b()<>&; \\\\\"\n]{0,4}", 1..3)
+            .prop_map(MarkValue::Attrs),
+    ]
 }
 
 fn arb_marks() -> impl Strategy<Value = Marks> {
-    let flags = prop::collection::vec(any::<bool>(), 4);
-    (flags, prop::option::of("[a-b()<> \\\\\"]{0,4}")).prop_map(|(flags, href)| {
-        let mut marks = Marks::new();
-        for (name, on) in [mark::STRONG, mark::EM, mark::STRIKE, mark::CODE].iter().zip(flags) {
-            if on {
-                marks.insert((*name).to_owned(), MarkValue::On);
+    let name =
+        prop::sample::select(vec![mark::STRONG, mark::EM, mark::STRIKE, mark::CODE, mark::LINK, "note"]);
+    let link = prop::option::of(("[a-b()<> \\\\\"]{0,4}", prop::option::of("[a-b\" \\\\]{0,3}")));
+    (prop::collection::btree_map(name, arb_value(), 0..4), link).prop_map(|(marks, link)| {
+        let mut marks: Marks = marks.into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
+        // A well-formed link, more often than chance would give one.
+        if let Some((href, title)) = link {
+            let mut attrs = std::collections::BTreeMap::from([("href".to_owned(), href)]);
+            if let Some(title) = title {
+                attrs.insert("title".to_owned(), title);
             }
-        }
-        if let Some(href) = href {
-            let attrs = std::collections::BTreeMap::from([("href".to_owned(), href)]);
             marks.insert(mark::LINK.to_owned(), MarkValue::Attrs(attrs));
         }
         marks
@@ -299,22 +385,30 @@ fn arb_marks() -> impl Strategy<Value = Marks> {
 }
 
 fn arb_atom() -> impl Strategy<Value = Atom> {
-    let wikilink =
-        ("[a-b |\\[\\]\\\\]{1,4}", prop::option::of("[a-b |\\[\\]\\\\]{1,4}")).prop_map(|(target, label)| {
+    let wikilink = ("[a-b |\\[\\]\\\\\n]{0,4}", prop::option::of("[a-b |\\[\\]\\\\]{0,4}")).prop_map(
+        |(target, label)| {
             let atom = Atom::new("wikilink").with("target", target);
             match label {
                 Some(label) => atom.with("label", label),
                 None => atom,
             }
-        });
-    let image = ("[a-b()<> ]{0,4}", "[a-b*\\[\\]!\\\\`]{1,4}")
-        .prop_map(|(src, alt)| Atom::new("image").with("src", src).with("alt", alt));
-    prop_oneof![wikilink, image]
+        },
+    );
+    let image = ("[a-b()<> ]{0,4}", prop::option::of("[a-b*\\[\\]!\\\\`<]{0,4}")).prop_map(|(src, alt)| {
+        let atom = Atom::new("image").with("src", src);
+        match alt {
+            Some(alt) => atom.with("alt", alt),
+            None => atom,
+        }
+    });
+    let other = ("(math|wikilink|image)", prop::collection::btree_map("[a-c]", "[a-b<>&\"]{0,3}", 0..3))
+        .prop_map(|(kind, attrs)| Atom { kind, attrs });
+    prop_oneof![wikilink, image, other]
 }
 
 fn arb_inline() -> impl Strategy<Value = Inline> {
     let piece = prop_oneof![
-        5 => "[ab *_~`\\[\\]()!\\\\é]{1,5}".prop_map(Ok),
+        5 => "[ab *_~`\\[\\]()!<>/&\\\\é\n]{1,5}".prop_map(Ok),
         1 => arb_atom().prop_map(Err),
     ];
     prop::collection::vec((piece, arb_marks()), 0..6).prop_map(|pieces| {
@@ -329,37 +423,36 @@ fn arb_inline() -> impl Strategy<Value = Inline> {
     })
 }
 
+/// Text as someone might type it, tags included.
+const TYPED: &str = concat!(
+    "([ab *_~`\\[\\]()!\\\\|é<>/]|<em>|</em>|<strong>|</strong>|<code>|</code>|</span>",
+    "|<span data-mark=\"note\">|<span data-mark=\"note\" data-k=\"a&amp;\">",
+    "|<span data-atom=\"math\" data-src=\"x\"></span>){0,24}",
+);
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2000))]
 
-    /// Whatever the marks, serializing never loses or invents characters
-    /// and atoms.
+    /// The rule the block buffer rests on: whatever content a document
+    /// holds, writing it and reading it back gives the same content.
     #[test]
-    fn serializing_keeps_characters_and_atoms(content in arb_inline()) {
+    fn serializing_then_parsing_is_the_identity(content in arb_inline()) {
+        prop_assert!(content.is_valid());
         let out = serialize_inline(&content);
-        prop_assert_eq!(parse_inline(&out).content.without_marks(), content.without_marks(), "via {:?}", out);
+        prop_assert_eq!(parse_inline(&out).content, content, "via {:?}", out);
     }
 
-    /// Whatever was typed, opening the block again keeps every character,
-    /// and what it shows then is what it shows from there on.
+    /// Whatever was typed, opening the block again shows the same content.
     #[test]
-    fn parsed_content_settles(src in "[ab *_~`\\[\\]()!\\\\|é]{0,24}") {
+    fn typed_text_survives_reopening(src in TYPED) {
         let content = parse_inline(&src).content;
-        let reopened = parse_inline(&serialize_inline(&content)).content;
-        prop_assert_eq!(reopened.without_marks(), content.without_marks(), "{:?}", src);
-        prop_assert_eq!(&parse_inline(&serialize_inline(&reopened)).content, &reopened, "{:?}", src);
-    }
-
-    /// Serializing settles after one pass.
-    #[test]
-    fn serializing_is_stable(content in arb_inline()) {
-        let once = serialize_inline(&content);
-        let twice = serialize_inline(&parse_inline(&once).content);
-        prop_assert_eq!(&twice, &once);
+        prop_assert!(content.is_valid());
+        let out = serialize_inline(&content);
+        prop_assert_eq!(parse_inline(&out).content, content, "{:?} via {:?}", src, out);
     }
 
     #[test]
-    fn offsets_at_unit_edges_map_back(src in "[ab *_~`\\[\\]()!\\\\|é]{0,24}") {
+    fn offsets_at_unit_edges_map_back(src in TYPED) {
         let parsed = parse_inline(&src);
         for offset in (0..=src.len()).filter(|offset| src.is_char_boundary(*offset)) {
             let (content, affinity) = parsed.map.to_content(offset);
