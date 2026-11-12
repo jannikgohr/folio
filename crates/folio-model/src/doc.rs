@@ -4,18 +4,17 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
+use yrs::types::Attrs as YAttrs;
 use yrs::types::text::YChange;
-use yrs::types::{Attrs as YAttrs, Delta};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{
-    Any, Array, ArrayPrelim, ArrayRef, Assoc, In, IndexedSequence, Map, MapPrelim, MapRef, Number,
-    OffsetKind, Options, Out, ReadTxn, StateVector, Text, TextPrelim, TextRef, Transact, TransactionMut,
-    Update,
+    Any, Array, ArrayPrelim, ArrayRef, Assoc, IndexedSequence, Map, MapPrelim, MapRef, Number, OffsetKind,
+    Options, Out, ReadTxn, StateVector, Text, TextPrelim, TextRef, Transact, TransactionMut, Update,
 };
 
 use crate::diff::{Op, diff};
-use crate::inline::{Atom, Inline, MarkValue, Marks, Unit, UnitKind};
+use crate::inline::{Atom, Inline, MarkValue, Marks, UnitKind, is_name};
 use crate::position::{Affinity, Position, StickyPosition};
 use crate::schema::Schema;
 use crate::tree::{AttrValue, Attrs, BlockId, RawBlock, RawDoc, Tree, repair};
@@ -33,6 +32,9 @@ pub enum ModelError {
     /// The move would put a block inside itself.
     Cycle(BlockId),
     InvalidUpdate(String),
+    /// The inline content has a name or a mark value a document cannot
+    /// store. See [`Inline::is_valid`].
+    InvalidContent,
 }
 
 impl fmt::Display for ModelError {
@@ -41,6 +43,7 @@ impl fmt::Display for ModelError {
             ModelError::UnknownBlock(id) => write!(f, "no block with id {id}"),
             ModelError::Cycle(id) => write!(f, "block {id} cannot move into itself"),
             ModelError::InvalidUpdate(reason) => write!(f, "invalid update: {reason}"),
+            ModelError::InvalidContent => f.write_str("inline content with an invalid name or mark value"),
         }
     }
 }
@@ -326,29 +329,38 @@ impl Edit<'_> {
     /// Make the block's text equal `target`, touching as little as possible
     /// so concurrent edits to the untouched parts merge cleanly.
     pub fn set_inline(&mut self, id: &BlockId, target: &Inline) -> Result<()> {
+        if !target.is_valid() {
+            return Err(ModelError::InvalidContent);
+        }
         let text = block_text(&self.txn, &self.doc.blocks, id)
             .ok_or_else(|| ModelError::UnknownBlock(id.clone()))?;
         let current = read_inline(&self.txn, &text);
         if &current == target {
             return Ok(());
         }
-        text.apply_delta(&mut self.txn, inline_delta(&current, target));
-        // Yrs tracks the formats in effect while it walks a delta, and that
-        // tracking can go stale across deletions. Check the result and fix
-        // what is left with explicit format calls.
-        for _ in 0..3 {
-            let now = read_inline(&self.txn, &text);
-            if &now == target {
-                return Ok(());
-            }
-            if same_units(&now, target) {
-                for (offset, len, changes) in format_fixes(&now, target) {
-                    text.format(&mut self.txn, offset, len, changes);
+        // Every step is its own Yrs call. `Text::apply_delta` would be one
+        // call, but in Yrs 0.28 a deletion inside a delta records formats
+        // that lie behind it as already in effect, and the insert that
+        // follows gets the wrong marks.
+        //
+        // Steps carry offsets into the current text. Going back to front
+        // keeps them valid, since a step only changes text at or behind
+        // its own offset.
+        for step in inline_steps(&current, target).into_iter().rev() {
+            match step {
+                Step::Remove { at, len } => text.remove_range(&mut self.txn, at, len),
+                Step::Format { at, len, changes } => text.format(&mut self.txn, at, len, changes),
+                Step::InsertText { at, text: chunk, marks } => {
+                    text.insert_with_attributes(&mut self.txn, at, &chunk, marks_to_attrs(&marks));
                 }
-            } else {
-                let len = text.len(&self.txn);
-                text.remove_range(&mut self.txn, 0, len);
-                text.apply_delta(&mut self.txn, inline_delta(&Inline::new(), target));
+                Step::InsertAtom { at, atom, marks } => {
+                    text.insert_embed_with_attributes(
+                        &mut self.txn,
+                        at,
+                        atom_to_any(&atom),
+                        marks_to_attrs(&marks),
+                    );
+                }
             }
         }
         debug_assert_eq!(&read_inline(&self.txn, &text), target);
@@ -472,6 +484,7 @@ fn string_map_to_any<'a>(map: impl IntoIterator<Item = (&'a String, &'a String)>
 fn string_map_from_any(any: &Any) -> std::collections::BTreeMap<String, String> {
     let Any::Map(map) = any else { return Default::default() };
     map.iter()
+        .filter(|(key, _)| is_name(key))
         .filter_map(|(key, value)| match value {
             Any::String(value) => Some((key.clone(), value.to_string())),
             _ => None,
@@ -492,13 +505,19 @@ fn marks_to_attrs(marks: &Marks) -> YAttrs {
         .collect()
 }
 
+/// Marks a document can hold. A replica that wrote something else is
+/// broken, so names that fail [`is_name`] are left out.
 fn marks_from_attrs(attrs: &YAttrs) -> Marks {
     attrs
         .iter()
+        .filter(|(name, _)| is_name(name))
         .filter_map(|(name, value)| {
             let value = match value {
                 Any::Null | Any::Undefined | Any::Bool(false) => return None,
-                Any::Map(_) => MarkValue::Attrs(string_map_from_any(value)),
+                Any::Map(_) => match string_map_from_any(value) {
+                    attrs if attrs.is_empty() => MarkValue::On,
+                    attrs => MarkValue::Attrs(attrs),
+                },
                 _ => MarkValue::On,
             };
             Some((name.to_string(), value))
@@ -516,8 +535,11 @@ fn atom_to_any(atom: &Atom) -> Any {
 fn atom_from_any(any: &Any) -> Atom {
     let unknown = || Atom::new("unknown");
     let Any::Map(map) = any else { return unknown() };
-    let Some(Any::String(kind)) = map.get("kind") else { return unknown() };
-    Atom { kind: kind.to_string(), attrs: map.get("attrs").map(string_map_from_any).unwrap_or_default() }
+    let attrs = map.get("attrs").map(string_map_from_any).unwrap_or_default();
+    match map.get("kind") {
+        Some(Any::String(kind)) if is_name(kind) => Atom { kind: kind.to_string(), attrs },
+        _ => Atom { attrs, ..unknown() },
+    }
 }
 
 /// The attribute changes that turn `old` marks into `new` marks. Yrs removes
@@ -533,120 +555,112 @@ fn mark_changes(old: &Marks, new: &Marks) -> YAttrs {
     changes
 }
 
-fn same_units(a: &Inline, b: &Inline) -> bool {
-    let (a, b) = (a.units(), b.units());
-    a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.kind == b.kind)
+/// One change to a block's text. Offsets count in the text before any step
+/// has run.
+enum Step {
+    Remove { at: u32, len: u32 },
+    Format { at: u32, len: u32, changes: YAttrs },
+    InsertText { at: u32, text: String, marks: Marks },
+    InsertAtom { at: u32, atom: Atom, marks: Marks },
 }
 
-/// Format calls, as `(offset, length, changes)`, that turn the marks of
-/// `current` into those of `target`. Both must hold the same units.
-fn format_fixes(current: &Inline, target: &Inline) -> Vec<(u32, u32, YAttrs)> {
-    let mut fixes: Vec<(u32, u32, YAttrs)> = Vec::new();
-    let mut offset = 0;
-    for (old, new) in current.units().iter().zip(target.units()) {
-        let len = old.kind.len();
-        let changes = mark_changes(old.marks, new.marks);
-        if !changes.is_empty() {
-            match fixes.last_mut() {
-                Some((start, run, last)) if *start + *run == offset && *last == changes => *run += len,
-                _ => fixes.push((offset, len, changes)),
-            }
-        }
-        offset += len;
-    }
-    fixes
-}
-
-fn inline_delta(current: &Inline, target: &Inline) -> Vec<Delta<In>> {
+/// The steps that turn `current` into `target`, in text order. They do not
+/// overlap, and neighbors of the same kind are merged.
+fn inline_steps(current: &Inline, target: &Inline) -> Vec<Step> {
     let old = current.units();
     let new = target.units();
     let old_kinds: Vec<UnitKind<'_>> = old.iter().map(|unit| unit.kind).collect();
     let new_kinds: Vec<UnitKind<'_>> = new.iter().map(|unit| unit.kind).collect();
 
-    let mut delta = DeltaBuilder::default();
-    let (mut i, mut j) = (0, 0);
+    let mut steps: Vec<Step> = Vec::new();
+    let (mut i, mut j, mut offset) = (0, 0, 0);
     for op in diff(&old_kinds, &new_kinds) {
         match op {
             Op::Keep => {
-                delta.retain(old[i].kind.len(), mark_changes(old[i].marks, new[j].marks));
+                let len = old[i].kind.len();
+                let changes = mark_changes(old[i].marks, new[j].marks);
+                if !changes.is_empty() {
+                    match steps.last_mut() {
+                        Some(Step::Format { at, len: run, changes: last })
+                            if *at + *run == offset && *last == changes =>
+                        {
+                            *run += len;
+                        }
+                        _ => steps.push(Step::Format { at: offset, len, changes }),
+                    }
+                }
+                offset += len;
                 i += 1;
                 j += 1;
             }
             Op::Delete => {
-                delta.delete(old[i].kind.len());
+                let len = old[i].kind.len();
+                match steps.last_mut() {
+                    Some(Step::Remove { at, len: run }) if *at + *run == offset => *run += len,
+                    _ => steps.push(Step::Remove { at: offset, len }),
+                }
+                offset += len;
                 i += 1;
             }
             Op::Insert => {
-                delta.insert(new[j]);
+                let marks = new[j].marks;
+                match new[j].kind {
+                    UnitKind::Char(c) => match steps.last_mut() {
+                        Some(Step::InsertText { at, text, marks: last })
+                            if *at == offset && last == marks =>
+                        {
+                            text.push(c);
+                        }
+                        _ => steps.push(Step::InsertText {
+                            at: offset,
+                            text: c.to_string(),
+                            marks: marks.clone(),
+                        }),
+                    },
+                    UnitKind::Atom(atom) => {
+                        steps.push(Step::InsertAtom { at: offset, atom: atom.clone(), marks: marks.clone() });
+                    }
+                }
                 j += 1;
             }
         }
     }
-    delta.finish()
+    steps
 }
 
-/// Collects delta steps and merges neighbors of the same kind.
-#[derive(Default)]
-struct DeltaBuilder {
-    steps: Vec<Delta<In>>,
-    /// Text waiting to be inserted, with its marks.
-    pending: Option<(String, Marks)>,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::kind;
 
-impl DeltaBuilder {
-    fn flush(&mut self) {
-        if let Some((text, marks)) = self.pending.take() {
-            self.steps.push(Delta::Inserted(In::Any(Any::from(text)), boxed(marks_to_attrs(&marks))));
-        }
-    }
-
-    fn retain(&mut self, len: u32, changes: YAttrs) {
-        self.flush();
-        if let Some(Delta::Retain(last_len, last_changes)) = self.steps.last_mut()
-            && last_changes.as_deref().cloned().unwrap_or_default() == changes
+    /// Another program can put anything into the Yrs document. Names that
+    /// the Markdown spelling cannot carry never reach a reader.
+    #[test]
+    fn reading_leaves_out_what_no_document_may_hold() {
+        let doc = Doc::new(Arc::new(Schema::core()));
+        let id = doc.edit(Origin::Local, |edit| {
+            edit.insert_block(Parent::Root, 0, NewBlock::new(kind::PARAGRAPH).text(Inline::plain("ab")))
+                .unwrap()
+        });
         {
-            *last_len += len;
-            return;
+            let mut txn = doc.ydoc.transact_mut();
+            let text = block_text(&txn, &doc.blocks, &id).unwrap();
+            let named = |name: &str, value: Any| YAttrs::from([(Arc::from(name), value)]);
+            text.format(&mut txn, 0, 1, named("not a name", Any::Bool(true)));
+            text.format(&mut txn, 0, 1, named("strong", Any::Bool(true)));
+            text.format(&mut txn, 1, 1, named("link", Any::Map(Arc::new(HashMap::new()))));
+            let atom = HashMap::from([
+                ("kind".to_owned(), Any::from("no/kind")),
+                ("attrs".to_owned(), string_map_to_any([(&"no key".to_owned(), &"x".to_owned())])),
+            ]);
+            text.insert_embed(&mut txn, 0, Any::Map(Arc::new(atom)));
         }
-        self.steps.push(Delta::Retain(len, boxed(changes)));
+        let mut expected = Inline::new();
+        expected.push_atom(Atom::new("unknown"), &Marks::new());
+        expected.push_text("a", &Marks::from([("strong".to_owned(), MarkValue::On)]));
+        expected.push_text("b", &Marks::from([("link".to_owned(), MarkValue::On)]));
+        let read = doc.inline(&id).unwrap();
+        assert_eq!(read, expected);
+        assert!(read.is_valid());
     }
-
-    fn delete(&mut self, len: u32) {
-        self.flush();
-        if let Some(Delta::Deleted(last_len)) = self.steps.last_mut() {
-            *last_len += len;
-            return;
-        }
-        self.steps.push(Delta::Deleted(len));
-    }
-
-    fn insert(&mut self, unit: Unit<'_>) {
-        match unit.kind {
-            UnitKind::Char(c) => match &mut self.pending {
-                Some((text, marks)) if marks == unit.marks => text.push(c),
-                _ => {
-                    self.flush();
-                    self.pending = Some((c.to_string(), unit.marks.clone()));
-                }
-            },
-            UnitKind::Atom(atom) => {
-                self.flush();
-                self.steps
-                    .push(Delta::Inserted(In::Any(atom_to_any(atom)), boxed(marks_to_attrs(unit.marks))));
-            }
-        }
-    }
-
-    fn finish(mut self) -> Vec<Delta<In>> {
-        self.flush();
-        // A trailing retain without changes does nothing.
-        while matches!(self.steps.last(), Some(Delta::Retain(_, None))) {
-            self.steps.pop();
-        }
-        self.steps
-    }
-}
-
-fn boxed(attrs: YAttrs) -> Option<Box<YAttrs>> {
-    (!attrs.is_empty()).then(|| Box::new(attrs))
 }

@@ -21,6 +21,26 @@ pub mod mark {
     pub const LINK: &str = "link";
 }
 
+/// Whether `name` can name a mark, an atom kind or an attribute: an ASCII
+/// letter followed by letters, digits, `-` or `_`. The generic Markdown
+/// spelling of marks and atoms relies on this.
+pub fn is_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn valid_marks(marks: &Marks) -> bool {
+    marks.iter().all(|(name, value)| {
+        is_name(name)
+            && match value {
+                MarkValue::On => true,
+                // A mark without attributes is `On`.
+                MarkValue::Attrs(attrs) => !attrs.is_empty() && attrs.keys().all(|key| is_name(key)),
+            }
+    })
+}
+
 /// An inline node that counts as one unit, such as a wikilink or an image.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Atom {
@@ -161,6 +181,22 @@ impl Inline {
             }
         }
         units
+    }
+
+    /// Whether a document can store this content as it is. Names of marks,
+    /// atom kinds and attributes must pass [`is_name`], and a mark value
+    /// with attributes must have at least one. Content read from a document
+    /// is always valid.
+    pub fn is_valid(&self) -> bool {
+        self.spans.iter().all(|span| {
+            valid_marks(span.marks())
+                && match span {
+                    Span::Text { .. } => true,
+                    Span::Atom { atom, .. } => {
+                        is_name(&atom.kind) && atom.attrs.keys().all(|key| is_name(key))
+                    }
+                }
+        })
     }
 
     /// The text with every atom replaced by U+FFFC.

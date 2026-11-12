@@ -126,6 +126,52 @@ fn set_inline_keeps_untouched_text_mergeable() {
     assert_eq!(a.inline(&id).unwrap().plain_text(), "boXld tail!");
 }
 
+/// The case that `Text::apply_delta` gets wrong in Yrs 0.28: a deletion
+/// next to the start of a link, followed by an insert. The insert must not
+/// pick up the link.
+#[test]
+fn an_insert_behind_a_deletion_gets_its_own_marks() {
+    let doc = doc(1);
+    let mut start = Inline::plain(" é");
+    start.push_text("👋👋", &link("https://example.com/0"));
+    let id = doc.edit(Origin::Local, |edit| {
+        edit.insert_block(Parent::Root, 0, NewBlock::new(kind::PARAGRAPH).text(start)).unwrap()
+    });
+    let target = Inline::plain("👋é");
+    doc.edit(Origin::Local, |edit| edit.set_inline(&id, &target)).unwrap();
+    assert_eq!(doc.inline(&id), Some(target));
+}
+
+#[test]
+fn content_a_document_cannot_hold_is_refused() {
+    let doc = doc(1);
+    let id = doc.edit(Origin::Local, |edit| edit.insert_block(Parent::Root, 0, paragraph("a")).unwrap());
+    let cases = [
+        {
+            let mut inline = Inline::new();
+            inline.push_text("a", &marks(&["not a name"]));
+            inline
+        },
+        {
+            let mut inline = Inline::new();
+            let empty = MarkValue::Attrs(BTreeMap::new());
+            inline.push_text("a", &Marks::from([(mark::LINK.to_owned(), empty)]));
+            inline
+        },
+        {
+            let mut inline = Inline::new();
+            inline.push_atom(Atom::new("wikilink").with("no key", "x"), &Marks::new());
+            inline
+        },
+    ];
+    for content in cases {
+        assert!(!content.is_valid());
+        let result = doc.edit(Origin::Local, |edit| edit.set_inline(&id, &content));
+        assert_eq!(result, Err(ModelError::InvalidContent));
+    }
+    assert_eq!(doc.inline(&id), Some(Inline::plain("a")));
+}
+
 #[test]
 fn concurrent_moves_of_one_block_leave_one_copy() {
     let (a, b) = (doc(1), doc(2));
@@ -205,32 +251,32 @@ fn updates_that_are_not_updates_are_rejected() {
 }
 
 fn arb_marks() -> impl Strategy<Value = Marks> {
-    (any::<bool>(), any::<bool>(), prop::option::of(0..2u8)).prop_map(|(strong, em, href)| {
-        let mut marks = Marks::new();
-        if strong {
-            marks.insert(mark::STRONG.to_owned(), MarkValue::On);
-        }
-        if em {
-            marks.insert(mark::EM.to_owned(), MarkValue::On);
-        }
-        if let Some(href) = href {
-            marks.extend(link(&format!("https://example.com/{href}")));
-        }
-        marks
-    })
+    let name = prop::sample::select(vec![mark::STRONG, mark::EM, mark::STRIKE, mark::CODE, "note"]);
+    (prop::collection::btree_set(name, 0..3), prop::option::of(0..2u8), prop::option::of("[a-b]{0,2}"))
+        .prop_map(|(names, href, color)| {
+            let mut marks: Marks = names.into_iter().map(|name| (name.to_owned(), MarkValue::On)).collect();
+            if let Some(href) = href {
+                marks.extend(link(&format!("https://example.com/{href}")));
+            }
+            if let Some(color) = color {
+                let attrs = BTreeMap::from([("color".to_owned(), color)]);
+                marks.insert("highlight".to_owned(), MarkValue::Attrs(attrs));
+            }
+            marks
+        })
 }
 
 fn arb_inline() -> impl Strategy<Value = Inline> {
     let piece = prop_oneof![
-        4 => "[ab*é👋 ]{1,4}".prop_map(Some),
-        1 => Just(None),
+        4 => "[ab*é👋 ]{1,4}".prop_map(Ok),
+        1 => "(wikilink|math)".prop_map(|kind| Err(Atom::new(kind).with("target", "n"))),
     ];
     prop::collection::vec((piece, arb_marks()), 0..6).prop_map(|pieces| {
         let mut inline = Inline::new();
-        for (text, marks) in pieces {
-            match text {
-                Some(text) => inline.push_text(&text, &marks),
-                None => inline.push_atom(Atom::new("wikilink").with("target", "n"), &marks),
+        for (piece, marks) in pieces {
+            match piece {
+                Ok(text) => inline.push_text(&text, &marks),
+                Err(atom) => inline.push_atom(atom, &marks),
             }
         }
         inline
@@ -247,6 +293,16 @@ proptest! {
         prop_assert_eq!(doc.inline(&id), Some(start));
         doc.edit(Origin::Local, |edit| edit.set_inline(&id, &target)).unwrap();
         prop_assert_eq!(doc.inline(&id), Some(target));
+    }
+
+    /// What a document hands out, it also takes back.
+    #[test]
+    fn stored_content_is_valid(content in arb_inline()) {
+        let doc = doc(1);
+        let id = doc.edit(Origin::Local, |edit| {
+            edit.insert_block(Parent::Root, 0, NewBlock::new(kind::PARAGRAPH).text(content)).unwrap()
+        });
+        prop_assert!(doc.inline(&id).unwrap().is_valid());
     }
 
     #[test]
