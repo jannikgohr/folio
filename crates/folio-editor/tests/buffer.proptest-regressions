@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8a4b5e5a0ce86c95822510fd8a5b61a0fbe32e0666f8ad0b5439914ca32346be # shrinks to start = "", steps = [Theirs(Stroke { at: Index(0), delete: 0, text: "\\~" }), Sync]
+cc 8f0c98eb4918812738f6db3517ed1c0617a9fa0c4d06e94a6fa52bbbf592de47 # shrinks to start = "]*] ][", steps = [Ours(Stroke { at: Index(0), delete: 0, text: "[" }), Theirs(Stroke { at: Index(13176245766935394012), delete: 0, text: "*" }), Ours(Stroke { at: Index(2305843009213693952), delete: 1, text: "é" })]
+cc a3fabaf049c4b29ba85fb5c63d87fb8abea6894a7fbdeaaeea19ceed827c0256 # shrinks to start = "é[[]]~[]", steps = [Theirs(Stroke { at: Index(0), delete: 0, text: "" }), Ours(Stroke { at: Index(16397105843297379215), delete: 0, text: "(" }), Theirs(Stroke { at: Index(12297829382473034411), delete: 0, text: "*_" }), Theirs(Stroke { at: Index(0), delete: 0, text: "\\a" }), Ours(Stroke { at: Index(9223372036854775808), delete: 0, text: "~" }), Theirs(Stroke { at: Index(2837960626724546403), delete: 1, text: "~~" }), Sync, Ours(Stroke { at: Index(0), delete: 0, text: "~~_" }), Theirs(Stroke { at: Index(0), delete: 0, text: "*" }), Sync, Theirs(Stroke { at: Index(0), delete: 1, text: "" })]
+cc 24c76e7ed4b87b64d5d7343f4e6123e8834c6308f4cf9568e5eef966b6b82c42 # shrinks to start = "", steps = [Ours(Stroke { at: Index(0), delete: 0, text: "" }), Ours(Stroke { at: Index(0), delete: 0, text: "b" }), Sync, Theirs(Stroke { at: Index(0), delete: 0, text: "a" }), Ours(Stroke { at: Index(0), delete: 0, text: "" }), Ours(Stroke { at: Index(0), delete: 1, text: " " }), Theirs(Stroke { at: Index(6148914691236517206), delete: 1, text: "*" }), Theirs(Stroke { at: Index(0), delete: 0, text: "*" }), Ours(Stroke { at: Index(0), delete: 0, text: "" }), Sync]
