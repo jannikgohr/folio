@@ -388,6 +388,7 @@ impl FolioView {
                 _ => return false,
             },
             Key::Character(text) => self.editor.insert(text),
+            Key::Named(NamedKey::Enter) if command => self.editor.exit_block(),
             Key::Named(NamedKey::Enter) if shift => self.editor.insert("\n"),
             Key::Named(NamedKey::Enter) => self.editor.enter(),
             Key::Named(NamedKey::Backspace) => self.editor.backspace(),
@@ -403,8 +404,17 @@ impl FolioView {
                 Ok(())
             }
             Key::Named(NamedKey::ArrowDown) => {
+                let before = self.editor.selection();
                 self.move_vertically(true, shift);
-                Ok(())
+                // Down on the last line of code at the end of the document
+                // has nowhere to go, so it opens a paragraph below.
+                let stuck = !shift && self.editor.selection() == before && self.editor.in_last_block();
+                let in_code = self.editor.buffer().and_then(|buffer| self.editor.doc().kind(buffer.block()));
+                if stuck && in_code.as_deref() == Some(kind::CODE_BLOCK) {
+                    self.editor.exit_block()
+                } else {
+                    Ok(())
+                }
             }
             Key::Named(key @ (NamedKey::Home | NamedKey::End)) => {
                 let Some(buffer) = self.editor.buffer() else { return false };
@@ -550,8 +560,14 @@ impl Widget for FolioView {
     fn on_text_event(&mut self, ctx: &mut EventCtx<'_>, _props: &mut PropertiesMut<'_>, event: &TextEvent) {
         let handled = match event {
             TextEvent::Keyboard(event) if event.state == KeyState::Down => {
-                let command =
-                    if cfg!(target_os = "macos") { event.modifiers.meta() } else { event.modifiers.ctrl() };
+                // Windows reports AltGr as Ctrl and Alt together. That is how
+                // a German keyboard types `@`, `{` and `\\`, so it is no
+                // command.
+                let command = if cfg!(target_os = "macos") {
+                    event.modifiers.meta()
+                } else {
+                    event.modifiers.ctrl() && !event.modifiers.alt()
+                };
                 self.key(&event.key, event.modifiers.shift(), command)
             }
             // Composed text arrives whole. Showing it while it is being

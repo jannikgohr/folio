@@ -11,6 +11,7 @@ use folio_model::{Attrs, kind, mark};
 enum Key {
     Type(&'static str),
     Enter,
+    CtrlEnter,
     Backspace,
     Delete,
     Tab,
@@ -35,6 +36,7 @@ fn press(editor: &mut Editor, key: Key) {
             }
         }
         Enter => editor.enter().unwrap(),
+        CtrlEnter => editor.exit_block().unwrap(),
         Backspace => editor.backspace().unwrap(),
         Delete => editor.delete().unwrap(),
         Tab => editor.indent().unwrap(),
@@ -79,6 +81,20 @@ fn enter_splits_blocks() {
         ("a«bc|d", &[Enter], "a\n\n|d"),
         ("a«b\n\nc|d", &[Enter], "a\n\n|d"),
         ("```\na|b\n```", &[Enter], "```\na\n|b\n```"),
+    ]);
+}
+
+#[test]
+fn there_are_ways_out_of_a_code_block() {
+    check(&[
+        ("```\na|b\n```", &[CtrlEnter], "```\nab\n```\n\n|"),
+        // Enter three times at the end. The empty lines go.
+        ("```\nab|\n```", &[Enter, Enter, Enter], "```\nab\n```\n\n|"),
+        ("```\nab|\n```", &[Enter, Enter], "```\nab\n\n|\n```"),
+        // Empty lines in the middle are code.
+        ("```\na|b\n```", &[Enter, Enter, Enter], "```\na\n\n\n|b\n```"),
+        ("```\n|\n```", &[Backspace], "|"),
+        ("- a|\n- b", &[CtrlEnter], "- a\n\n|\n\n- b"),
     ]);
 }
 
@@ -257,6 +273,7 @@ mod random {
             4 => prop::sample::select(vec!["a", " ", "*", "# ", "- ", "> ", "1. ", "[ ] ", "`", "é", "```", "---"])
                 .prop_map(Key::Type),
             2 => Just(Key::Enter),
+            1 => Just(Key::CtrlEnter),
             2 => Just(Key::Backspace),
             1 => Just(Key::Delete),
             1 => Just(Key::Tab),

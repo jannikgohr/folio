@@ -5,16 +5,25 @@ use folio_masonry::{FolioView, open};
 use masonry::core::{ErasedAction, NewWidget, WidgetId};
 use masonry::theme::default_property_set;
 use masonry::widgets::Portal;
-use masonry_winit::app::{AppDriver, DriverCtx, NewWindow, WindowId};
+use masonry_winit::app::{AppDriver, DriverCtx, MasonryState, NewWindow, WindowId};
 use masonry_winit::winit::window::Window;
 use std::path::PathBuf;
 
 const SAMPLE: &str = include_str!("sample.md");
 
-struct Driver;
+struct Driver {
+    editor: WidgetId,
+}
 
 impl AppDriver for Driver {
     fn on_action(&mut self, _: WindowId, _: &mut DriverCtx<'_, '_>, _: WidgetId, _: ErasedAction) {}
+
+    /// The editor takes the keyboard from the start, without a click.
+    fn on_start(&mut self, state: &mut MasonryState<'_>) {
+        for root in state.roots() {
+            root.focus_on(Some(self.editor));
+        }
+    }
 }
 
 fn main() {
@@ -36,12 +45,13 @@ fn main() {
         None => "Folio".to_owned(),
     };
     let view = FolioView::new(open(&markdown), path);
-    let root = Portal::new(NewWidget::new(view)).constrain_horizontal(true);
+    let editor = WidgetId::next();
+    let root = Portal::new(NewWidget::new_with_id(view, editor)).constrain_horizontal(true);
     let window = Window::default_attributes().with_title(title);
     masonry_winit::app::run(
         masonry_winit::app::EventLoop::with_user_event(),
         vec![NewWindow::new(window, NewWidget::new(root).erased())],
-        Driver,
+        Driver { editor },
         default_property_set(),
     )
     .unwrap();
