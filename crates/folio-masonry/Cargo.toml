@@ -16,9 +16,16 @@ masonry_winit = "0.4"
 # Only the demo reads image files. The widget takes pixels from its host.
 image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 
+# The demo draws formulas with these. They are a lot of code.
+mitex = { version = "0.2", optional = true }
+typst = { version = "0.15", optional = true }
+typst-layout = { version = "0.15", optional = true }
+typst-render = { version = "0.15", optional = true }
+typst-assets = { version = "0.15", optional = true, features = ["fonts"] }
+
 [features]
 default = ["demo"]
-demo = ["dep:image"]
+demo = ["dep:image", "dep:mitex", "dep:typst", "dep:typst-layout", "dep:typst-render", "dep:typst-assets"]
 
 [[bin]]
 name = "folio-demo"

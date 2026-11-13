@@ -186,6 +186,10 @@ struct Grid {
     bands: Vec<Range<usize>>,
 }
 
+/// The formulas drawn so far, by what they are, the size of the text and
+/// the scale of the screen.
+type Formulas = HashMap<(Embed, u32, u32), Result<Formula, String>>;
+
 /// A block that stands on lines of its own, in the document: where its
 /// handle goes and where a dragged block can be dropped.
 struct Spot {
@@ -298,7 +302,9 @@ pub struct FolioView {
     images: HashMap<Embed, (Picture, ImageData)>,
     /// What draws formulas, and what it made of each so far.
     math: Option<Box<dyn MathRenderer>>,
-    formulas: RefCell<HashMap<(Embed, u32), Result<Formula, String>>>,
+    formulas: RefCell<Formulas>,
+    /// How many pixels of the screen one unit is.
+    scale: f32,
     checked: IdMap<u64>,
     /// The accessibility node of each block on the screen, and Parley's
     /// record of the text runs below it.
@@ -340,6 +346,7 @@ impl FolioView {
             images: HashMap::new(),
             math: None,
             formulas: RefCell::default(),
+            scale: 1.0,
             checked: IdMap::default(),
             menu: CompletionMenu::default(),
             table_menu: TableMenu::default(),
@@ -683,7 +690,7 @@ impl FolioView {
         match embed {
             Embed::Image(src) => {
                 let picture = self.assets.as_ref().and_then(|assets| assets.picture(src));
-                picture.map(|picture| Formula { picture, scale: 1.0 }).ok_or_else(String::new)
+                picture.map(|picture| Formula { picture, scale: 1.0, descent: 0.0 }).ok_or_else(String::new)
             }
             Embed::Math { latex, display } => {
                 let math = self.math.as_ref().ok_or_else(String::new)?;
@@ -693,8 +700,8 @@ impl FolioView {
                     formulas.clear();
                 }
                 formulas
-                    .entry((embed.clone(), size.to_bits()))
-                    .or_insert_with(|| math.render(latex, *display, size))
+                    .entry((embed.clone(), size.to_bits(), self.scale.to_bits()))
+                    .or_insert_with(|| math.render(latex, *display, size, self.scale))
                     .clone()
             }
         }
@@ -862,8 +869,11 @@ impl FolioView {
                         let own =
                             f64::from(formula.picture.width.max(1)) / f64::from(formula.scale.max(0.01));
                         let scale = (width / own).min(1.0) / f64::from(formula.scale.max(0.01));
-                        let size = |pixels: u32| (f64::from(pixels) * scale).max(1.0) as f32;
-                        (*index, size(formula.picture.width), size(formula.picture.height))
+                        let size = |pixels: f64| (pixels * scale).max(1.0) as f32;
+                        // The box stands on the line of the text. What
+                        // hangs below that line is drawn below the box.
+                        let above = f64::from(formula.picture.height) - f64::from(formula.descent.max(0.0));
+                        (*index, size(f64::from(formula.picture.width)), size(above))
                     })
                     .collect();
                 let mut hasher = DefaultHasher::new();
@@ -908,7 +918,10 @@ impl FolioView {
                     let PositionedLayoutItem::InlineBox(placed) = item else { continue };
                     let Some((_, embed, formula)) = found.get(placed.id as usize) else { continue };
                     let (x, y) = (f64::from(placed.x), f64::from(placed.y));
-                    let rect = Rect::new(x, y, x + f64::from(placed.width), y + f64::from(placed.height));
+                    // The whole picture, with what hangs below the box.
+                    let shape = f64::from(formula.picture.height) / f64::from(formula.picture.width.max(1));
+                    let rect =
+                        Rect::new(x, y, x + f64::from(placed.width), y + f64::from(placed.width) * shape);
                     pictures.push((rect, image_data(&mut self.images, embed, &formula.picture)));
                 }
                 self.laid.insert(row.id.clone(), Laid { key, shown, layout, marker, pictures });
@@ -1686,6 +1699,7 @@ impl FolioView {
 
     fn refresh(&mut self, ctx: &mut EventCtx<'_>) {
         self.laid_out = 0;
+        self.scale = ctx.get_scale_factor() as f32;
         let (fcx, lcx) = ctx.text_contexts();
         self.rebuild(fcx, lcx);
         ctx.request_layout();

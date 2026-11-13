@@ -33,3 +33,11 @@ fn main() {
 ---
 
 Start the demo with a file name to edit that file.
+
+## Math
+
+A formula in a line is written between dollar signs: $e^{i\pi} + 1 = 0$. Two of them on a line of their own start a block:
+
+$$
+\int_0^\infty e^{-x^2} \, dx = \frac{\sqrt{\pi}}{2}
+$$
