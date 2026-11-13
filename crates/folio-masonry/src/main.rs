@@ -1,13 +1,18 @@
 //! A demo of the Folio editor: `folio-demo note.md` opens a Markdown file,
 //! Ctrl+S saves it.
 
-use folio_editor::{Checker, CompletionItem, CompletionSource, Finding, Segment, Severity, TriggerKind};
+use folio_editor::{
+    Assets, Checker, CompletionItem, CompletionSource, Finding, Picture, Segment, Severity, TriggerKind,
+};
 use folio_masonry::{FolioAction, FolioView, open};
 use masonry::core::{ErasedAction, NewWidget, WidgetId};
 use masonry::theme::default_property_set;
 use masonry_winit::app::{AppDriver, DriverCtx, MasonryState, NewWindow, WindowId};
 use masonry_winit::winit::window::Window;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
 const SAMPLE: &str = include_str!("sample.md");
@@ -44,6 +49,42 @@ impl AppDriver for Driver {
         for root in state.roots() {
             root.focus_on(Some(self.editor));
         }
+    }
+}
+
+/// The files next to the open note. An image names its file from the
+/// folder of the note.
+struct Files {
+    folder: Option<PathBuf>,
+    /// What was read so far, and what could not be read.
+    pictures: RefCell<HashMap<String, Option<Picture>>>,
+}
+
+impl Assets for Files {
+    fn picture(&self, src: &str) -> Option<Picture> {
+        let folder = self.folder.as_ref()?;
+        let mut pictures = self.pictures.borrow_mut();
+        let read = || {
+            // A web address is not a file. The demo fetches nothing.
+            if src.contains("://") {
+                return None;
+            }
+            let image = image::open(folder.join(src)).ok()?.into_rgba8();
+            let (width, height) = image.dimensions();
+            Some(Picture { width, height, rgba: Arc::new(image.into_raw()) })
+        };
+        pictures.entry(src.to_owned()).or_insert_with(read).clone()
+    }
+
+    fn store(&self, name: &str, bytes: &[u8]) -> Option<String> {
+        let folder = self.folder.as_ref()?;
+        // Only the name counts, and a file that is there stays.
+        let name = std::path::Path::new(name).file_name()?.to_str()?.to_owned();
+        let free = (0..1000)
+            .map(|count| if count == 0 { name.clone() } else { format!("{count}-{name}") })
+            .find(|name| !folder.join(name).exists())?;
+        std::fs::write(folder.join(&free), bytes).ok()?;
+        Some(free)
     }
 }
 
@@ -147,7 +188,11 @@ fn main() {
             true => PathBuf::from("."),
             false => folder.to_owned(),
         });
-    let view = FolioView::new(open(&markdown), path).with_completions(Notes { folder }).with_checker(Doubles);
+    let files = Files { folder: folder.clone(), pictures: RefCell::default() };
+    let view = FolioView::new(open(&markdown), path)
+        .with_completions(Notes { folder })
+        .with_assets(files)
+        .with_checker(Doubles);
     let editor = WidgetId::next();
     // The view scrolls its own content, so it is the whole window.
     let root = NewWidget::new_with_id(view, editor);

@@ -112,6 +112,33 @@ impl Editor {
         Some((vec![part], attrs))
     }
 
+    /// Put an image at the caret, in the place of what is selected.
+    pub fn insert_image(&mut self, src: &str, alt: &str) -> Result<(), EditorError> {
+        let mut atom = folio_model::Atom::new(folio_markdown::atom::IMAGE).with("src", src);
+        if !alt.is_empty() {
+            atom = atom.with("alt", alt);
+        }
+        let mut image = folio_model::Inline::new();
+        image.push_atom(atom, &folio_model::Marks::new());
+        // As Markdown, so that it lands in whatever block has the caret.
+        let markdown = self.syntax.serialize_inline(&image);
+        self.paste(&markdown)
+    }
+
+    /// Keep a file with the host and put it at the caret as an image.
+    /// Returns whether the host kept it.
+    pub fn insert_asset(
+        &mut self,
+        assets: &dyn crate::Assets,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<bool, EditorError> {
+        match assets.store(name, bytes) {
+            Some(src) => self.insert_image(&src, "").map(|()| true),
+            None => Ok(false),
+        }
+    }
+
     /// The address of the link at the selection or around the caret.
     pub fn link_href(&self) -> Option<String> {
         self.link_target()?.1?.get("href").cloned()

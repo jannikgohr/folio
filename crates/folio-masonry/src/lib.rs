@@ -18,8 +18,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use folio_editor::{
-    BufferSelection, Checker, CompletionMenu, CompletionSource, Editor, FindBar, Highlighter, LinkPopover,
-    Selection, Severity, TableAxis, TableMenu, Token, ToolbarItem,
+    Assets, BufferSelection, Checker, CompletionMenu, CompletionSource, Editor, FindBar, Highlighter,
+    LinkPopover, Picture, Selection, Severity, TableAxis, TableMenu, Token, ToolbarItem,
 };
 use folio_markdown::{Syntax, attr};
 use folio_model::{
@@ -36,8 +36,11 @@ use masonry::core::{
 use masonry::dpi::PhysicalPosition;
 use masonry::kurbo::{Affine, BezPath, Line, Point, Rect, Size, Stroke, Vec2};
 use masonry::parley::style::{FontFamily, FontStack, FontStyle, FontWeight, GenericFamily, LineHeight};
-use masonry::parley::{Cursor, FontContext, Layout, LayoutAccessibility, LayoutContext, StyleProperty};
-use masonry::peniko::{Brush, Color, Fill};
+use masonry::parley::{
+    Cursor, FontContext, InlineBox, Layout, LayoutAccessibility, LayoutContext, PositionedLayoutItem,
+    StyleProperty,
+};
+use masonry::peniko::{Blob, Brush, Color, Fill, ImageAlphaType, ImageData, ImageFormat};
 use masonry::util::bounding_box_to_rect;
 use masonry::vello::Scene;
 use masonry::{TextAlign, TextAlignOptions};
@@ -157,6 +160,9 @@ struct Laid {
     layout: Layout<BrushIndex>,
     /// The bullet or number of a list item.
     marker: Option<Layout<BrushIndex>>,
+    /// The pictures of the block: where each is in the layout, and its
+    /// pixels.
+    pictures: Vec<(Rect, ImageData)>,
 }
 
 /// What placing the blocks of a document gives.
@@ -282,6 +288,10 @@ pub struct FolioView {
     /// What checks prose as it is typed, and the text of each block as it
     /// was when it was last checked.
     checker: Option<Box<dyn Checker>>,
+    /// Where pictures come from, and the ones that were drawn, by `src`.
+    /// Each keeps the pixels it was made from, to notice new ones.
+    assets: Option<Box<dyn Assets>>,
+    images: HashMap<String, (Picture, ImageData)>,
     checked: IdMap<u64>,
     /// The accessibility node of each block on the screen, and Parley's
     /// record of the text runs below it.
@@ -319,6 +329,8 @@ impl FolioView {
             source: None,
             highlighter: None,
             checker: None,
+            assets: None,
+            images: HashMap::new(),
             checked: IdMap::default(),
             menu: CompletionMenu::default(),
             table_menu: TableMenu::default(),
@@ -350,6 +362,23 @@ impl FolioView {
     pub fn with_checker(mut self, checker: impl Checker + 'static) -> Self {
         self.checker = Some(Box::new(checker));
         self
+    }
+
+    /// Show the pictures of images. The host decodes them and says how a
+    /// note refers to a file it was asked to keep.
+    pub fn with_assets(mut self, assets: impl Assets + 'static) -> Self {
+        self.assets = Some(Box::new(assets));
+        self
+    }
+
+    /// Where the pictures on the screen are, in widget coordinates.
+    pub fn picture_rects(&self) -> Vec<Rect> {
+        let shift = |row: &Row| Vec2::new(row.x, row.y - self.scroll);
+        self.rows
+            .iter()
+            .filter_map(|row| Some((row, self.laid.get(&row.id)?)))
+            .flat_map(|(row, laid)| laid.pictures.iter().map(move |(rect, _)| *rect + shift(row)))
+            .collect()
     }
 
     /// The styles of every block that is laid out, top to bottom.
@@ -437,6 +466,20 @@ impl FolioView {
         styles: &[(Range<usize>, Style)],
         width: f64,
     ) -> Layout<BrushIndex> {
+        Self::text_layout_with(fcx, lcx, text, size, styles, width, &[])
+    }
+
+    /// The same with boxes in the text, each at a byte offset with a width
+    /// and a height. They are numbered in the order given.
+    fn text_layout_with(
+        fcx: &mut FontContext,
+        lcx: &mut LayoutContext<BrushIndex>,
+        text: &str,
+        size: f32,
+        styles: &[(Range<usize>, Style)],
+        width: f64,
+        boxes: &[(usize, f32, f32)],
+    ) -> Layout<BrushIndex> {
         // Parley gives an empty text no line to put the caret on.
         let text = if text.is_empty() { " " } else { text };
         let mut builder = lcx.ranged_builder(fcx, text, 1.0, true);
@@ -462,6 +505,10 @@ impl FolioView {
                 Style::Code(token) => StyleProperty::Brush(BrushIndex(token_brush(*token))),
             };
             builder.push(property, range.clone());
+        }
+        for (id, (index, width, height)) in boxes.iter().enumerate() {
+            let index = (*index).min(text.len());
+            builder.push_inline_box(InlineBox { id: id as u64, index, width: *width, height: *height });
         }
         let mut layout = builder.build(text);
         layout.break_all_lines(Some(width.max(40.0) as f32));
@@ -611,12 +658,17 @@ impl FolioView {
     /// What a block shows right now.
     fn shown(&self, row: &Row) -> Shown {
         let buffer = self.editor.buffer().filter(|buffer| buffer.block() == &row.id);
+        let has_picture =
+            |src: &str| self.assets.as_ref().is_some_and(|assets| assets.picture(src).is_some());
         let mut shown = match (buffer, row.text) {
-            (Some(buffer), TextKind::Rich) => {
-                Shown::of_buffer(buffer.text(), buffer.parsed(), buffer.selection().range())
-            }
+            (Some(buffer), TextKind::Rich) => Shown::of_buffer_with(
+                buffer.text(),
+                buffer.parsed(),
+                buffer.selection().range(),
+                &has_picture,
+            ),
             (Some(buffer), _) => Shown::of_plain(buffer.text()),
-            (None, TextKind::Rich) => Shown::of_content(&row.content),
+            (None, TextKind::Rich) => Shown::of_content_with(&row.content, &has_picture),
             (None, _) => Shown::of_plain(&row.content.plain_text()),
         };
         if let (Some(buffer), Some((preedit, _))) = (buffer, &self.preedit) {
@@ -744,14 +796,33 @@ impl FolioView {
                 let shown = self.shown(row);
                 let width = row.width;
                 let size = row.font_size();
+                // The pictures in the text, each no wider than the text.
+                let mut found: Vec<(usize, Picture)> = Vec::new();
+                if let Some(assets) = &self.assets {
+                    for (index, src) in &shown.pictures {
+                        found.extend(assets.picture(src).map(|picture| (*index, picture)));
+                    }
+                }
+                let boxes: Vec<(usize, f32, f32)> = found
+                    .iter()
+                    .map(|(index, picture)| {
+                        let scale = (width / f64::from(picture.width.max(1))).min(1.0);
+                        let size = |pixels: u32| (f64::from(pixels) * scale).max(1.0) as f32;
+                        (*index, size(picture.width), size(picture.height))
+                    })
+                    .collect();
                 let mut hasher = DefaultHasher::new();
                 (&shown.text, &shown.styles, size.to_bits(), width.to_bits(), row.align).hash(&mut hasher);
+                for ((index, picture), (_, box_width, _)) in found.iter().zip(&boxes) {
+                    (index, box_width.to_bits(), Arc::as_ptr(&picture.rgba)).hash(&mut hasher);
+                }
                 let key = hasher.finish();
                 if self.laid.get(&row.id).is_some_and(|laid| laid.key == key) {
                     continue;
                 }
                 self.laid_out += 1;
-                let mut layout = Self::text_layout(fcx, lcx, &shown.text, size, &shown.styles, width);
+                let mut layout =
+                    Self::text_layout_with(fcx, lcx, &shown.text, size, &shown.styles, width, &boxes);
                 let align = match row.align {
                     'c' => Some(TextAlign::Center),
                     'r' => Some(TextAlign::End),
@@ -774,7 +845,17 @@ impl FolioView {
                 if height != row.height {
                     grown.push((*index, height - row.height));
                 }
-                self.laid.insert(row.id.clone(), Laid { key, shown, layout, marker });
+                // Where the layout put each box, with the pixels for it.
+                let mut pictures = Vec::new();
+                for item in layout.lines().flat_map(|line| line.items()) {
+                    let PositionedLayoutItem::InlineBox(placed) = item else { continue };
+                    let Some((_, picture)) = found.get(placed.id as usize) else { continue };
+                    let (x, y) = (f64::from(placed.x), f64::from(placed.y));
+                    let rect = Rect::new(x, y, x + f64::from(placed.width), y + f64::from(placed.height));
+                    let src = &shown.pictures[placed.id as usize].1;
+                    pictures.push((rect, image_data(&mut self.images, src, picture)));
+                }
+                self.laid.insert(row.id.clone(), Laid { key, shown, layout, marker, pictures });
             }
             if grown.is_empty() || round == 3 {
                 break;
@@ -1563,6 +1644,35 @@ impl FolioView {
     }
 }
 
+/// The pixels of a picture in the form the renderer takes. The same
+/// pixels give the same image again, so the renderer keeps what it
+/// uploaded.
+fn image_data(images: &mut HashMap<String, (Picture, ImageData)>, src: &str, picture: &Picture) -> ImageData {
+    if let Some((known, image)) = images.get(src)
+        && Arc::ptr_eq(&known.rgba, &picture.rgba)
+    {
+        return image.clone();
+    }
+    let image = ImageData {
+        data: Blob::new(Arc::new(PictureBytes(picture.rgba.clone()))),
+        format: ImageFormat::Rgba8,
+        alpha_type: ImageAlphaType::Alpha,
+        width: picture.width,
+        height: picture.height,
+    };
+    images.insert(src.to_owned(), (picture.clone(), image.clone()));
+    image
+}
+
+/// The bytes of a picture, shared with the host.
+struct PictureBytes(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for PictureBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 /// Open an editor on a Markdown text with the caret in its first block.
 pub fn open(markdown: &str) -> Editor {
     open_with(markdown, Syntax::standard())
@@ -2008,6 +2118,12 @@ impl Widget for FolioView {
                 render_text(scene, Affine::translate((x, y)), marker, &brushes, true);
             }
             render_text(scene, Affine::translate((row.x, y)), &laid.layout, &brushes, true);
+            for (rect, image) in &laid.pictures {
+                let scale = rect.width() / f64::from(image.width.max(1));
+                let place = Affine::translate((row.x + rect.x0, y + rect.y0)) * Affine::scale(scale);
+                let brush = masonry::peniko::ImageBrush { image, sampler: Default::default() };
+                scene.draw_image(brush, place);
+            }
         }
         if focused && let Some(caret) = self.caret_rect() {
             fill(scene, accent, caret);

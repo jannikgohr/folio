@@ -13,10 +13,17 @@ folio-editor.workspace = true
 masonry = "0.4"
 unicode-segmentation.workspace = true
 masonry_winit = "0.4"
+# Only the demo reads image files. The widget takes pixels from its host.
+image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+
+[features]
+default = ["demo"]
+demo = ["dep:image"]
 
 [[bin]]
 name = "folio-demo"
 path = "src/main.rs"
+required-features = ["demo"]
 
 [dev-dependencies]
 masonry = { version = "0.4", features = ["testing"] }
