@@ -2,7 +2,7 @@
 
 A rich text editor library in Rust. It edits like Obsidian's live preview, stores a block tree in Yrs and reads and writes Markdown. `folio` is a working name.
 
-The project is at the start. The document model, the inline Markdown parser and serializer, and the editing session with its block buffer exist and run headless. There is no window yet.
+The project is at the start. The document model, Markdown import and export, and the editing session with its block buffer exist and run headless. There is no window yet.
 
 - [Design](docs/design.md)
 - [Implementation plan](docs/implementation-plan.md)
@@ -12,7 +12,7 @@ The project is at the start. The document model, the inline Markdown parser and 
 | Crate | Contents |
 | --- | --- |
 | `folio-model` | Yrs document, schema, repair, inline content, positions |
-| `folio-markdown` | Inline parser and serializer |
+| `folio-markdown` | Inline parser and serializer, import and export of files, checked save |
 | `folio-editor` | Editing session and block buffer |
 
 ## Development
@@ -24,3 +24,12 @@ cargo fmt --check
 ```
 
 The property tests run 256 to 2,000 cases by default. Set `PROPTEST_CASES=40000` and add `--release` for a deeper run.
+
+The corpus test saves and reloads every Markdown file it is given. It always covers the documents in this repository. Point `FOLIO_CORPUS` at more files or folders, separated by `:`, to run it over your own notes.
+
+```sh
+FOLIO_CORPUS=~/notes cargo test --release -p folio-markdown --test corpus
+cargo run -p folio-markdown --example normalize -- note.md
+```
+
+The second command prints a file the way Folio would save it.

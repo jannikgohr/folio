@@ -43,6 +43,7 @@ Markdown markers alone cannot do this. Emphasis cannot start or end at a space, 
 | link | `[a](href "title")` | `<span data-mark="link" data-href="…">a</span>` |
 | any other mark | | `<span data-mark="name" data-key="value">a</span>` |
 | any atom without syntax | | `<span data-atom="kind" data-key="value"></span>` |
+| any character | `a`, `\*` | `&#42;` |
 
 `<b>`, `<i>` and `<s>` are read as well. Obsidian and GitHub render the named tags as the same formatting and show the content of a span unstyled. This rests on their documented HTML support and still needs a check in both, see the open checks in the plan.
 
@@ -57,6 +58,8 @@ Two things follow for extensions. A mark or atom kind this build does not know p
 The `Editor` owns the document and the buffer. A document only changes through `&mut`, so typing, commands and remote updates all pass through the editor, and it brings the buffer up to date before it returns. No caller can leave the two out of step.
 
 ### Positions
+
+A line break inside a block is the character U+000A. The view shows it as a line break, which is how Obsidian shows a single newline, and a file holds it as a plain newline. The hard break spellings of CommonMark, a backslash or two spaces before the newline, stay in the text as they are.
 
 A position is a block id, an offset into the block's text and an affinity. Offsets count UTF-8 bytes, and an inline atom counts as one. The affinity says which neighbor the position belongs to when marker text sits between two characters.
 
@@ -110,17 +113,47 @@ The Yrs `UndoManager` tracks transactions with the local origin. Typing bursts a
 
 ## Markdown
 
-`pulldown-cmark` finds block structure on import. Inline content goes through Folio's own inline parser, the same one the block buffer uses, so import and live editing cannot disagree. Folio has its own serializer.
+`pulldown-cmark` finds block structure on import. Folio takes only the structure from it. The text of each block is cut from the file as source, with the quote markers and indentation of its containers removed, and goes through Folio's own inline parser. That is the parser the block buffer uses, so import and live editing cannot disagree. Folio has its own serializer.
 
 Saving normalizes to one output style. A file may change once when first saved.
 
-- Empty paragraphs are real blocks. Export writes a line that holds `<br>` and import reads it back as an empty block. This needs a check against Obsidian and GitHub.
-- Raw HTML and syntax Folio does not model become opaque blocks or inline atoms that keep their source. The tags of the exact codec are the exception, they are marks.
-- Blocks follow the same rule as inline content: export followed by import gives the same tree. Before a save replaces a file, Folio reads its own output back and compares. If the two differ it keeps the old file and reports the block.
-- Frontmatter is its own node kind.
-- Tables are GFM tables with inline content in cells.
-- Math is stored as LaTeX. `mitex` converts it to Typst for rendering. A formula that fails to convert shows its source and an error.
+### What import produces
+
+| Markdown | Block |
+| --- | --- |
+| Paragraph | `paragraph` |
+| ATX or setext heading | `heading` with `level` |
+| List item | `list_item`, with `ordered`, `start` and `checked` |
+| Block quote | `quote` |
+| Fenced or indented code | `code_block` with `info` |
+| Thematic break | `divider` |
+| `---`, lines, `---` at the start of the file | `frontmatter` |
+| HTML block, footnote definition | `opaque`, which keeps its source |
+| A line that holds `<br>` | `paragraph` without text |
+
+- The first paragraph of a list item is the item's text. Its other blocks are children.
+- A numbered item carries `start` when it begins a list that does not start at 1, or that follows another numbered list directly. On export the second of two such lists uses `)` after its numbers, which is how CommonMark tells them apart.
+- `[ ]` and `[x]` at the start of an item make it a task. A task without text is written `- [ ] <br>`.
+- Link reference definitions are resolved. `[text][label]` comes out as `[text](url)` and the definition is gone.
+- A table is a paragraph that keeps its text until slice 8 models tables. For that reason `\|` is not an escape.
+- Math is stored as LaTeX. `mitex` converts it to Typst for rendering. A formula that fails to convert shows its source and an error. Until milestone two it is text.
 - Mermaid blocks are plain code blocks for now.
+
+Inline, any complete HTML tag or comment that is not one of the mark tags is an atom of kind `html` that keeps its source. `<https://example.com>` and `<me@example.com>` are links and are written back the same way. Character references such as `&amp;` and `&#38;` stand for their character.
+
+### Export is exact too
+
+Blocks follow the same rule as inline content. For every tree Markdown can hold, `import(export(t)) == t`.
+
+Text that would start a block is escaped. A paragraph that says `# not a heading` is written `\# not a heading`, and `1. x` becomes `1\. x`. Blanks at the start of a line or the end of a block, and line breaks that would end the block, are written as character references such as `&#32;` and `&#10;`.
+
+The serializer does not decide this by rules alone. It asks the importer. Each block's text is placed where the writer will put it and read back, and a spelling counts only if the importer returns the same text. The search is the one from the inline codec: write it plainly, and if that fails escape everything that could matter and take the escapes back one at a time.
+
+Before a save replaces a file, Folio imports the whole output and compares it with the tree. If the two differ, the save fails, names the first block that differs and leaves the old file in place. The new file is written next to the old one and renamed over it.
+
+Trees are compared in a canonical form, since some attribute values mean the same thing. A heading without a level is level 1, and a list that starts at 1 says nothing about its start.
+
+Markdown cannot hold everything a document can. A block kind this build does not know, an attribute Markdown has no place for, or an opaque block whose text is no longer an HTML block or a footnote, fails the check. The save is refused and the document is unharmed. Slice 8 gives extension kinds a spelling.
 
 ## Storage and sync
 
@@ -169,7 +202,9 @@ Wasm plugins are a host concern. A native mindstream client would connect its pl
 ## Testing
 
 - Scenario tests drive the headless editor with a document, a selection and key events. The mindstream-notes plugin tests get ported to this form.
-- The CommonMark and GFM spec examples run through import. Export followed by import must give the same tree, checked over a corpus of real notes.
+- The CommonMark spec examples run through import, with the result rendered to HTML and compared. 603 of 652 agree. The rest differ on purpose and are listed in a file that the test holds the importer to in both directions.
+- Property tests generate block trees with text that looks like block syntax and require `import(export(t)) == t`. A second property feeds arbitrary text to import and requires that a save changes nothing further.
+- A corpus test saves and reloads real files. It runs over this repository's documents in CI and over any folder named in `FOLIO_CORPUS`.
 - Property tests generate arbitrary inline content, marks without syntax and crossing marks included, and require `parse(serialize(c)) == c`.
 - Property tests let two replicas type, format and sync in random order. They require that the replicas converge, that repair yields a valid tree and that each document equals `parse(buffer)` after every step.
 
@@ -177,6 +212,9 @@ Wasm plugins are a host concern. A native mindstream client would connect its pl
 
 - Rebuilding the buffer normalizes the spelling of that block's syntax. This happens when a remote change, a command or an undo touches the block being edited.
 - The serializer parses its output once per mark it moves to a tag and once per escape it tries to remove, with a cap on both. A block with hundreds of special characters costs hundreds of parses when it is opened. Slice 7 measures this.
-- `&` is literal in text. Slice 3 adds entities, and `&` then joins the characters that may need an escape.
+- A block that needs an escape is imported once per trial while it is written, with the same caps. Ordinary blocks need one import.
+- Import follows CommonMark with a few deliberate differences, listed at the top of `crates/folio-markdown/tests/commonmark.rs`. The ones a user may notice: nested emphasis of the same kind is one emphasis, bullet lists with different markers merge, and unused link reference definitions are dropped.
+- A lazy continuation line gets its full prefix on save. In rare cases that changes how an opaque block reads, so import takes such a block the way its source reads on its own.
+- Names that stand for two characters, such as `&NotEqualTilde;`, are not read as character references.
 - `Doc::tree` and block moves read the whole document. Slice 7 adds an index.
 - The inline parser does not yet use the CommonMark `openers_bottom` bound, so a paragraph made of thousands of unmatched delimiters parses in quadratic time.
