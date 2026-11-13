@@ -18,8 +18,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use folio_editor::{
-    BufferSelection, Checker, CompletionMenu, CompletionSource, Editor, FindBar, Highlighter, Selection,
-    Severity, TableAxis, TableMenu, Token,
+    BufferSelection, Checker, CompletionMenu, CompletionSource, Editor, FindBar, Highlighter, LinkPopover,
+    Selection, Severity, TableAxis, TableMenu, Token, ToolbarItem,
 };
 use folio_markdown::{Syntax, attr};
 use folio_model::{
@@ -176,6 +176,10 @@ struct Grid {
     bands: Vec<Range<usize>>,
 }
 
+/// A button of the selection toolbar: what it is, whether the selection
+/// has its mark, and where it is in the widget.
+type Button = (ToolbarItem, bool, Rect);
+
 /// The handle of a row or a column of a table: a small bar next to the
 /// table that opens a menu.
 #[derive(Clone, Debug, PartialEq)]
@@ -240,6 +244,11 @@ pub struct FolioView {
     menu_handle: Option<Handle>,
     /// The table under the pointer, which shows its handles.
     hover_table: Option<BlockId>,
+    /// The popover that edits the address of a link.
+    link: LinkPopover,
+    /// The pointer is held down in the text, so a selection is in the
+    /// making and the toolbar waits.
+    dragging: bool,
     /// What colors code blocks, if the host has something.
     highlighter: Option<Box<dyn Highlighter>>,
     /// What checks prose as it is typed, and the text of each block as it
@@ -287,6 +296,8 @@ impl FolioView {
             table_menu: TableMenu::default(),
             menu_handle: None,
             hover_table: None,
+            link: LinkPopover::default(),
+            dragging: false,
             access: HashMap::new(),
             laid_out: 0,
         }
@@ -323,6 +334,19 @@ impl FolioView {
     /// The completion menu.
     pub fn menu(&self) -> &CompletionMenu {
         &self.menu
+    }
+
+    /// The popover that edits the address of a link.
+    pub fn link_popover(&self) -> &LinkPopover {
+        &self.link
+    }
+
+    /// The buttons of the selection toolbar and where they are in the
+    /// widget. Empty while there is no toolbar.
+    pub fn toolbar_rects(&self) -> Vec<(ToolbarItem, Rect)> {
+        self.toolbar().map_or_else(Vec::new, |(_, buttons)| {
+            buttons.into_iter().map(|(item, _, rect)| (item, rect)).collect()
+        })
     }
 
     /// The menu of a row or a column of a table.
@@ -1010,6 +1034,10 @@ impl FolioView {
         if let Some(handled) = self.find_key(key, shift, command, alt) {
             return handled;
         }
+        if self.link.is_open() {
+            self.link_key(key, command);
+            return true;
+        }
         // The menu of a table takes the keys that walk it. Any other key
         // closes it and means what it always means.
         if self.table_menu.is_open() {
@@ -1068,6 +1096,12 @@ impl FolioView {
                     Some(found) => self.editor.apply_fix(&found, 0).map(drop),
                     None => Ok(()),
                 },
+                // A link over the selection, or the address of the link
+                // at the caret.
+                "k" => {
+                    self.link.open(&self.editor);
+                    Ok(())
+                }
                 "b" => self.editor.toggle_mark(mark::STRONG).map(drop),
                 "i" => self.editor.toggle_mark(mark::EM).map(drop),
                 "e" => self.editor.toggle_mark(mark::CODE).map(drop),
@@ -1251,6 +1285,100 @@ impl FolioView {
         Some((Rect::new(x, y, x + width, y + height), row))
     }
 
+    /// Whether the head of the selection stands behind its anchor.
+    fn selects_forward(&self) -> bool {
+        let Some(selection) = self.editor.selection() else { return true };
+        if selection.anchor.block == selection.head.block {
+            return selection.anchor.offset <= selection.head.offset;
+        }
+        self.row_of(&selection.anchor.block) <= self.row_of(&selection.head.block)
+    }
+
+    /// A panel of some size next to the caret: on the side the selection
+    /// grew to, so that it does not cover what is selected, and on the
+    /// other side where there is no room.
+    fn panel_at_caret(&self, width: f64, height: f64) -> Option<Rect> {
+        let caret = self.caret_rect()?;
+        let x = (caret.x0 - width / 2.0).min(self.size.width - width - 12.0).max(8.0);
+        let (above, below) = (caret.y0 - height - 8.0, caret.y1 + 8.0);
+        let fits_below = below + height <= self.size.height;
+        let y = if (self.selects_forward() && fits_below) || above < 0.0 { below } else { above };
+        Some(Rect::new(x, y, x + width, y + height))
+    }
+
+    /// The selection toolbar: its panel and its buttons, each with
+    /// whether the selection has its mark. `None` while something else
+    /// has the stage or nothing is selected.
+    fn toolbar(&self) -> Option<(Rect, Vec<Button>)> {
+        let quiet = !self.dragging
+            && self.find.is_none()
+            && !self.link.is_open()
+            && !self.menu.is_open()
+            && !self.table_menu.is_open()
+            && self.preedit.is_none();
+        let items = self.editor.toolbar();
+        if !quiet || items.is_empty() {
+            return None;
+        }
+        let width_of = |item: ToolbarItem| if item == ToolbarItem::Link { 48.0 } else { 32.0 };
+        let width: f64 = items.iter().map(|(item, _)| width_of(*item)).sum::<f64>() + 8.0;
+        let panel = self.panel_at_caret(width, 32.0)?;
+        let mut x = panel.x0 + 4.0;
+        let buttons = items
+            .into_iter()
+            .map(|(item, active)| {
+                let rect = Rect::new(x, panel.y0 + 4.0, x + width_of(item), panel.y1 - 4.0);
+                x = rect.x1;
+                (item, active, rect)
+            })
+            .collect();
+        Some((panel, buttons))
+    }
+
+    /// A press on the selection toolbar. Returns whether it was on it.
+    fn toolbar_press(&mut self, point: Point) -> bool {
+        let Some((panel, buttons)) = self.toolbar() else { return false };
+        if !panel.contains(point) {
+            return false;
+        }
+        match buttons.into_iter().find(|(_, _, rect)| rect.contains(point)) {
+            Some((ToolbarItem::Link, _, _)) => drop(self.link.open(&self.editor)),
+            Some((item, _, _)) => {
+                let toggled = self.editor.toggle_mark(item.mark()).map(drop);
+                self.report(toggled);
+            }
+            None => {}
+        }
+        true
+    }
+
+    /// A key while the link popover is open. It takes them all.
+    fn link_key(&mut self, key: &Key, command: bool) {
+        let done = match key {
+            Key::Named(NamedKey::Escape) => {
+                self.link.close();
+                Ok(())
+            }
+            Key::Named(NamedKey::Enter) => self.link.commit(&mut self.editor),
+            // Without an address there is no link.
+            Key::Named(NamedKey::Delete) => self.link.remove(&mut self.editor),
+            Key::Named(NamedKey::Backspace) if command => {
+                self.link.href.clear();
+                Ok(())
+            }
+            Key::Named(NamedKey::Backspace) => {
+                self.link.backspace();
+                Ok(())
+            }
+            Key::Character(text) if !command => {
+                self.link.insert(text);
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+        self.report(done);
+    }
+
     fn close_table_menu(&mut self) {
         self.table_menu.close();
         self.menu_handle = None;
@@ -1384,6 +1512,17 @@ impl Widget for FolioView {
                     self.refresh(ctx);
                     return;
                 }
+                // A press anywhere ends the link popover. One on the
+                // toolbar is for its buttons and leaves the selection.
+                if self.link.is_open() {
+                    self.link.close();
+                    self.changed(ctx);
+                    return;
+                }
+                if self.toolbar_press(point) {
+                    self.changed(ctx);
+                    return;
+                }
                 // The handles of a table and the menu behind them.
                 if self.table_press(point) {
                     self.changed(ctx);
@@ -1408,6 +1547,7 @@ impl Widget for FolioView {
                     self.changed(ctx);
                     return;
                 }
+                self.dragging = true;
                 self.select_at(row, shown, state.modifiers.shift());
                 let _ = match state.count {
                     2 => self.editor.select_word(),
@@ -1441,7 +1581,13 @@ impl Widget for FolioView {
                 self.hover_table = None;
                 ctx.request_render();
             }
-            PointerEvent::Up(_) | PointerEvent::Cancel(_) => self.thumb_grip = None,
+            PointerEvent::Up(_) | PointerEvent::Cancel(_) => {
+                self.thumb_grip = None;
+                if std::mem::take(&mut self.dragging) {
+                    // The selection is made, so the toolbar may show.
+                    ctx.request_render();
+                }
+            }
             _ => {}
         }
     }
@@ -1469,6 +1615,7 @@ impl Widget for FolioView {
             TextEvent::Ime(Ime::Commit(text)) => {
                 self.preedit = None;
                 match &mut self.find {
+                    _ if self.link.is_open() => self.link.insert(text),
                     Some(bar) => bar.insert(text, &self.editor),
                     None => {
                         let inserted = self.editor.insert(text);
@@ -1480,6 +1627,7 @@ impl Widget for FolioView {
             TextEvent::Ime(Ime::Disabled) => self.preedit.take().is_some(),
             TextEvent::ClipboardPaste(text) => {
                 match &mut self.find {
+                    _ if self.link.is_open() => self.link.insert(text.trim()),
                     Some(bar) => bar.insert(text.lines().next().unwrap_or(""), &self.editor),
                     None => {
                         let pasted = self.editor.paste(text);
@@ -1707,6 +1855,55 @@ impl Widget for FolioView {
         }
         if focused && let Some(caret) = self.caret_rect() {
             fill(scene, accent, caret);
+        }
+        if let Some((panel, buttons)) = self.toolbar() {
+            // The selection toolbar. A button whose mark the selection
+            // has is shaded.
+            scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &panel.to_rounded_rect(6.0));
+            scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, line, None, &panel.to_rounded_rect(6.0));
+            let (fcx, lcx) = ctx.text_contexts();
+            for (item, active, rect) in buttons {
+                if active {
+                    let color = Color::from_rgb8(0xe3, 0xed, 0xfd);
+                    scene.fill(Fill::NonZero, Affine::IDENTITY, color, None, &rect.to_rounded_rect(4.0));
+                }
+                let label = item.label();
+                let style = match item {
+                    ToolbarItem::Bold => vec![(0..label.len(), Style::Bold)],
+                    ToolbarItem::Italic => vec![(0..label.len(), Style::Italic)],
+                    ToolbarItem::Strike => vec![(0..label.len(), Style::Strike)],
+                    ToolbarItem::Code => vec![(0..label.len(), Style::Mono)],
+                    ToolbarItem::Link => vec![(0..label.len(), Style::Link)],
+                };
+                let layout = Self::text_layout(fcx, lcx, label, 14.0, &style, 80.0);
+                let x = rect.x0 + (rect.width() - f64::from(layout.width())) / 2.0;
+                render_text(scene, Affine::translate((x, rect.y0 + 1.0)), &layout, &brushes, true);
+            }
+        }
+        if self.link.is_open() {
+            // The link popover: the address, and what the keys do.
+            let hint = if self.link.is_existing() {
+                "Enter applies · Delete removes the link · Esc cancels"
+            } else {
+                "Enter applies · Esc cancels"
+            };
+            let width = 380.0_f64.min(self.size.width - 24.0);
+            if let Some(panel) = self.panel_at_caret(width, LINE * 2.0 + 12.0) {
+                scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &panel.to_rounded_rect(6.0));
+                scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, line, None, &panel.to_rounded_rect(6.0));
+                let (fcx, lcx) = ctx.text_contexts();
+                // A long address shows its end, where the typing is.
+                let count = self.link.href.chars().count();
+                let tail: String = self.link.href.chars().skip(count.saturating_sub(44)).collect();
+                let address = format!("Link: {}{tail}|", if count > 44 { "…" } else { "" });
+                let lines =
+                    [(address, 14.0, Vec::new()), (hint.to_owned(), 12.0, vec![(0..hint.len(), Style::Dim)])];
+                for (index, (text, size, styles)) in lines.iter().enumerate() {
+                    let layout = Self::text_layout(fcx, lcx, text, *size, styles, width - 20.0);
+                    let at = (panel.x0 + 10.0, panel.y0 + 6.0 + LINE * index as f64);
+                    render_text(scene, Affine::translate(at), &layout, &brushes, true);
+                }
+            }
         }
         // The handles of a table, and the one whose menu is open in blue.
         for (handle, rect) in self.handles() {

@@ -11,6 +11,9 @@ use crate::editor::{Editor, Selection};
 
 type Result<T> = std::result::Result<T, EditorError>;
 
+/// A block, its content and the units of it that a selection covers.
+pub(crate) type Part = (BlockId, Inline, std::ops::Range<usize>);
+
 /// One block and where it sits.
 #[derive(Clone, Debug)]
 pub(crate) struct Row {
@@ -831,65 +834,89 @@ impl Editor {
         if !self.has_range() {
             return self.toggle_markers(name);
         }
-        self.change(false, |editor| {
-            let outline = Outline::of(&editor.doc);
-            let (start, end) = editor.ordered_selection(&outline)?;
-            let (first, last) = (outline.find(&start.block)?, outline.find(&end.block)?);
+        let all_on = self.has_mark(name);
+        self.set_mark(name, (!all_on).then_some(MarkValue::On))
+    }
 
-            // The stretch of each block the selection covers, in units.
-            let mut parts: Vec<(BlockId, Inline, std::ops::Range<usize>)> = Vec::new();
-            for (at, row) in outline.rows.iter().enumerate().take(last + 1).skip(first) {
-                if text_kind(&editor.doc, &row.kind) != TextKind::Rich {
-                    continue;
-                }
-                let content = editor.doc.inline(&row.id).unwrap_or_default();
-                let from = if at == first { start.offset } else { 0 };
-                let to = if at == last { end.offset } else { u32::MAX };
-                let units = content.units();
-                let mut offset = 0;
-                let mut covered: Vec<usize> = Vec::new();
-                for (index, unit) in units.iter().enumerate() {
-                    if offset >= from && offset < to {
-                        covered.push(index);
-                    }
-                    offset += unit.kind.len();
-                }
-                let blank = |index: &usize| {
-                    matches!(units[*index].kind, folio_model::UnitKind::Char(c) if c.is_whitespace())
-                };
-                let Some(from) = covered.iter().find(|index| !blank(index)) else { continue };
-                let to = covered.iter().rfind(|index| !blank(index)).unwrap_or(from);
-                let range = *from..*to + 1;
-                drop(units);
-                parts.push((row.id.clone(), content, range));
-            }
-            let all_on = parts
-                .iter()
-                .all(|(_, content, range)| content.units()[range.clone()].iter().all(|unit| unit.marks.contains_key(name)));
-            if parts.is_empty() {
-                return Ok(false);
-            }
-            editor.doc.edit(Origin::Local, |edit| {
-                for (id, content, range) in &parts {
-                    let mut target = Inline::new();
-                    for (index, unit) in content.units().into_iter().enumerate() {
-                        let mut marks = unit.marks.clone();
-                        if range.contains(&index) {
-                            if all_on {
-                                marks.remove(name);
-                            } else {
-                                marks.insert(name.to_owned(), MarkValue::On);
-                            }
-                        }
-                        target.push_unit(Unit { kind: unit.kind, marks: &marks });
-                    }
-                    edit.set_inline(id, &target)?;
-                }
-                Ok::<_, EditorError>(())
-            })?;
+    /// Whether all of the selection has the mark, blanks at its ends
+    /// aside. Without a selection nothing has.
+    pub fn has_mark(&self, name: &str) -> bool {
+        let parts = self.selected_parts().unwrap_or_default();
+        !parts.is_empty()
+            && parts.iter().all(|(_, content, range)| {
+                content.units()[range.clone()].iter().all(|unit| unit.marks.contains_key(name))
+            })
+    }
+
+    /// Put a mark over the selection, or take it away with `None`. Blanks
+    /// at both ends of the selection stay as they are. Returns whether
+    /// there was anything to change.
+    pub fn set_mark(&mut self, name: &str, value: Option<MarkValue>) -> Result<bool> {
+        let parts = self.selected_parts()?;
+        if parts.is_empty() {
+            return Ok(false);
+        }
+        self.change(false, |editor| {
+            editor.write_mark(&parts, name, value.as_ref())?;
             editor.refresh();
             Ok(true)
         })
+    }
+
+    pub(crate) fn write_mark(&mut self, parts: &[Part], name: &str, value: Option<&MarkValue>) -> Result<()> {
+        self.doc.edit(Origin::Local, |edit| {
+            for (id, content, range) in parts {
+                let mut target = Inline::new();
+                for (index, unit) in content.units().into_iter().enumerate() {
+                    let mut marks = unit.marks.clone();
+                    if range.contains(&index) {
+                        match value {
+                            Some(value) => marks.insert(name.to_owned(), value.clone()),
+                            None => marks.remove(name),
+                        };
+                    }
+                    target.push_unit(Unit { kind: unit.kind, marks: &marks });
+                }
+                edit.set_inline(id, &target)?;
+            }
+            Ok::<_, EditorError>(())
+        })
+    }
+
+    /// The stretch of each block with marks that the selection covers, in
+    /// units and without the blanks at its ends. Empty without a range.
+    pub(crate) fn selected_parts(&self) -> Result<Vec<Part>> {
+        if !self.has_range() {
+            return Ok(Vec::new());
+        }
+        let outline = Outline::of(&self.doc);
+        let (start, end) = self.ordered_selection(&outline)?;
+        let (first, last) = (outline.find(&start.block)?, outline.find(&end.block)?);
+        let mut parts: Vec<Part> = Vec::new();
+        for (at, row) in outline.rows.iter().enumerate().take(last + 1).skip(first) {
+            if text_kind(&self.doc, &row.kind) != TextKind::Rich {
+                continue;
+            }
+            let content = self.doc.inline(&row.id).unwrap_or_default();
+            let from = if at == first { start.offset } else { 0 };
+            let to = if at == last { end.offset } else { u32::MAX };
+            let units = content.units();
+            let mut offset = 0;
+            let mut covered: Vec<usize> = Vec::new();
+            for (index, unit) in units.iter().enumerate() {
+                if offset >= from && offset < to {
+                    covered.push(index);
+                }
+                offset += unit.kind.len();
+            }
+            let blank = |index: &usize| matches!(units[*index].kind, folio_model::UnitKind::Char(c) if c.is_whitespace());
+            let Some(from) = covered.iter().find(|index| !blank(index)) else { continue };
+            let to = covered.iter().rfind(|index| !blank(index)).unwrap_or(from);
+            let range = *from..*to + 1;
+            drop(units);
+            parts.push((row.id.clone(), content, range));
+        }
+        Ok(parts)
     }
 
     /// At a caret, a mark is a pair of markers with the caret between them,

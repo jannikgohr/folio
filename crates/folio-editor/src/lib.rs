@@ -11,6 +11,7 @@ pub mod scenario;
 mod search;
 mod slash;
 mod table;
+mod toolbar;
 
 pub use buffer::{BlockBuffer, BufferSelection, EditorError, Refresh};
 pub use complete::{
@@ -23,3 +24,4 @@ pub use host::{Checker, Highlighter, Token};
 pub use search::{FindBar, Match, SearchOptions};
 pub use slash::BlockCommand;
 pub use table::{TableAction, TableAxis, TableMenu, TablePosition};
+pub use toolbar::{LinkPopover, ToolbarItem};
