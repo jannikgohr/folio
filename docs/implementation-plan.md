@@ -120,7 +120,7 @@ Still slow, and known: a change to the shape of the document, such as Enter, rea
 
 - Inline syntax registry, so wikilinks stop being built into the parser
 - A Markdown spelling for block kinds and attributes that extensions add, so a save does not refuse them
-- Wikilinks and mentions with completion popups and host lookup traits
+- Wikilinks and mentions with completion popups and host lookup traits (done: `[[` and `@` open a menu that the host fills through `CompletionSource`. A picked item is Markdown the host writes. A mention has no atom kind of its own yet, that comes with the registry)
 - Diagnostics from the host, drawn as underlines that follow edits, with fixes
 - Find and replace (done: matching in the content with case, whole word, regular expression and keep-case options, a find bar as a state machine in `folio-editor`, drawn by the widget)
 - Task items and auto-pairing (done: `(`, `[` and `{` pair, wrap a selection and delete as a pair, outside code)

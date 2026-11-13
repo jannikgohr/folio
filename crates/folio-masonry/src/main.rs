@@ -1,6 +1,7 @@
 //! A demo of the Folio editor: `folio-demo note.md` opens a Markdown file,
 //! Ctrl+S saves it.
 
+use folio_editor::{CompletionItem, CompletionSource, TriggerKind};
 use folio_masonry::{FolioAction, FolioView, open};
 use masonry::core::{ErasedAction, NewWidget, WidgetId};
 use masonry::theme::default_property_set;
@@ -45,6 +46,33 @@ impl AppDriver for Driver {
     }
 }
 
+/// The notes next to the open one: every Markdown file in its folder.
+struct Notes {
+    folder: Option<PathBuf>,
+}
+
+impl CompletionSource for Notes {
+    fn items(&self, kind: TriggerKind, query: &str) -> Vec<CompletionItem> {
+        // The demo knows no users, so `@` offers nothing.
+        let (TriggerKind::Wikilink, Some(folder)) = (kind, &self.folder) else { return Vec::new() };
+        let query = query.to_lowercase();
+        let mut titles: Vec<String> = std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
+            .filter_map(|path| Some(path.file_stem()?.to_str()?.to_owned()))
+            .filter(|title| title.to_lowercase().contains(&query))
+            .collect();
+        titles.sort();
+        titles
+            .into_iter()
+            .map(|title| CompletionItem { insert: format!("[[{title}]]"), label: title })
+            .collect()
+    }
+}
+
 /// Hand a link to the system. Only web and mail links go out, since a
 /// link in a note can say anything.
 fn open_link(href: &str) {
@@ -83,7 +111,13 @@ fn main() {
         Some(path) => format!("Folio: {}", path.display()),
         None => "Folio".to_owned(),
     };
-    let view = FolioView::new(open(&markdown), path);
+    // Wikilinks complete to the other notes in the folder of this one.
+    let folder =
+        path.as_ref().and_then(|path| path.parent()).map(|folder| match folder.as_os_str().is_empty() {
+            true => PathBuf::from("."),
+            false => folder.to_owned(),
+        });
+    let view = FolioView::new(open(&markdown), path).with_completions(Notes { folder });
     let editor = WidgetId::next();
     // The view scrolls its own content, so it is the whole window.
     let root = NewWidget::new_with_id(view, editor);

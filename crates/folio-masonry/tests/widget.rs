@@ -319,3 +319,39 @@ fn the_find_bar_takes_the_keyboard() {
     assert_eq!(state(&harness), "one 2\n\nx| three two\n");
     let _ = harness.render();
 }
+
+#[test]
+fn the_completion_menu_offers_what_the_host_knows() {
+    use folio_editor::{CompletionItem, CompletionSource, TriggerKind};
+
+    struct Notes;
+    impl CompletionSource for Notes {
+        fn items(&self, _: TriggerKind, query: &str) -> Vec<CompletionItem> {
+            ["Garden", "Garlic", "Notes"]
+                .iter()
+                .filter(|title| title.to_lowercase().starts_with(&query.to_lowercase()))
+                .map(|title| CompletionItem { label: (*title).to_owned(), insert: format!("[[{title}]]") })
+                .collect()
+        }
+    }
+    let view = NewWidget::new(FolioView::new(open("see"), None).with_completions(Notes));
+    let mut harness = TestHarness::create_with_size(default_property_set(), view, Size::new(500.0, 300.0));
+    let root = harness.root_id();
+    harness.focus_on(Some(root));
+    named(&mut harness, NamedKey::End);
+
+    harness.keyboard_type_chars(" [[g");
+    assert_eq!(harness.root_widget().menu().items().len(), 2);
+    let _ = harness.render();
+    // Down and Enter go to the menu, not to the document.
+    named(&mut harness, NamedKey::ArrowDown);
+    named(&mut harness, NamedKey::Enter);
+    assert_eq!(harness.root_widget().editor().buffer().unwrap().text(), "see [[Garlic]]");
+    assert!(!harness.root_widget().menu().is_open());
+
+    // Escape closes the menu, and Enter is Enter again.
+    harness.keyboard_type_chars(" [[n");
+    named(&mut harness, NamedKey::Escape);
+    named(&mut harness, NamedKey::Enter);
+    assert_eq!(harness.root_widget().editor().doc().tree().blocks.len(), 2);
+}
