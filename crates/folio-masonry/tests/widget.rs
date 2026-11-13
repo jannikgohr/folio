@@ -557,3 +557,28 @@ fn table_handles_open_a_menu() {
     assert!(state(&harness).starts_with("befo"), "{}", state(&harness));
     let _ = harness.render();
 }
+
+/// Up in the first row of a table that opens the document and Down in the
+/// last row of one that closes it make a line to write on.
+#[test]
+fn arrows_leave_a_table_at_the_edge_of_the_document() {
+    const TABLE: &str = "| one | two |\n| --- | --- |\n| three | four |\n";
+    let mut harness = harness(TABLE);
+    named(&mut harness, NamedKey::Tab);
+    named(&mut harness, NamedKey::ArrowUp);
+    assert_eq!(state(&harness), format!("‸\n\n{TABLE}"));
+    // Delete takes the line back.
+    named(&mut harness, NamedKey::Delete);
+    assert_eq!(state(&harness), "| ‸one | two |\n| --- | --- |\n| three | four |\n");
+
+    named(&mut harness, NamedKey::ArrowDown);
+    named(&mut harness, NamedKey::ArrowDown);
+    assert_eq!(state(&harness), format!("{TABLE}\n‸\n"));
+    // Inside the table and between blocks the arrows only move.
+    named(&mut harness, NamedKey::ArrowUp);
+    named(&mut harness, NamedKey::ArrowUp);
+    named(&mut harness, NamedKey::ArrowDown);
+    named(&mut harness, NamedKey::ArrowDown);
+    named(&mut harness, NamedKey::ArrowDown);
+    assert_eq!(state(&harness), format!("{TABLE}\n‸\n"));
+}

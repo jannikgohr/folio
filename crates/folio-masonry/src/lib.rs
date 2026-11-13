@@ -1117,17 +1117,26 @@ impl FolioView {
             Key::Named(NamedKey::ArrowUp) => {
                 let before = self.editor.selection();
                 self.move_vertically(false, shift);
-                // Up on the first line of code that opens the document has
-                // nowhere to go, so it makes room above.
+                // Up on the first line of code or in the first row of a
+                // table that opens the document has nowhere to go, so it
+                // makes room above.
                 let stuck = !shift && self.editor.selection() == before && self.editor.in_first_block();
-                if stuck && in_code(self) { self.editor.open_above() } else { Ok(()) }
+                if stuck && (in_code(self) || self.editor.in_table()) {
+                    self.editor.open_above()
+                } else {
+                    Ok(())
+                }
             }
             Key::Named(NamedKey::ArrowDown) => {
                 let before = self.editor.selection();
                 self.move_vertically(true, shift);
                 // The same at the end of the document.
                 let stuck = !shift && self.editor.selection() == before && self.editor.in_last_block();
-                if stuck && in_code(self) { self.editor.exit_block() } else { Ok(()) }
+                if stuck && (in_code(self) || self.editor.in_table()) {
+                    self.editor.exit_block()
+                } else {
+                    Ok(())
+                }
             }
             Key::Named(key @ (NamedKey::Home | NamedKey::End)) => {
                 self.move_to_line_edge(*key == NamedKey::End, shift);

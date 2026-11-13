@@ -330,7 +330,11 @@ impl Editor {
             })?;
             return self.place_caret(&id, 0);
         }
-        let Some(previous) = at.checked_sub(1).map(|at| &outline.rows[at]) else { return Ok(()) };
+        let Some(previous) = at.checked_sub(1).map(|at| &outline.rows[at]) else {
+            // An empty block that opens the document goes, so a line that
+            // was put above a table or code can be taken back.
+            return self.drop_empty(&outline, at).map(drop);
+        };
         let own = self.doc.inline(&id).unwrap_or_default();
         if previous.is(kind::TABLE_CELL) {
             // Behind a table: into its last cell, and an empty block goes.
@@ -389,6 +393,13 @@ impl Editor {
             let Some(next) = outline.rows.get(at + 1) else { return Ok(()) };
             // Nothing is joined into a cell or out of one.
             if outline.rows[at].is(kind::TABLE_CELL) || next.is(kind::TABLE_CELL) {
+                return Ok(());
+            }
+            // An empty block in front of something its text cannot join,
+            // such as a table or code, goes.
+            let joins = matches!(text_kind(&editor.doc, &next.kind), TextKind::Rich)
+                || (text_kind(&editor.doc, &next.kind) == TextKind::None && next.children.is_empty());
+            if !joins && editor.drop_empty(&outline, at)? {
                 return Ok(());
             }
             match text_kind(&editor.doc, &next.kind) {
@@ -581,7 +592,7 @@ impl Editor {
     }
 
     /// Start a new paragraph behind the block that has the caret, whatever
-    /// the block is. This is the way out of a code block.
+    /// the block is. This is the way out of a code block or a table.
     pub fn exit_block(&mut self) -> Result<()> {
         self.change(false, |editor| {
             let (id, _) = editor.caret()?;
@@ -591,7 +602,8 @@ impl Editor {
     }
 
     /// Start a new paragraph in front of the block that has the caret. This
-    /// is how text gets above a code block that opens the document.
+    /// is how text gets above a code block or a table that opens the
+    /// document.
     pub fn open_above(&mut self) -> Result<()> {
         self.change(false, |editor| {
             let (id, _) = editor.caret()?;
@@ -604,6 +616,23 @@ impl Editor {
         })
     }
 
+    /// Remove the block at `at` if it has no text and no children and is
+    /// not a cell, and put the caret at the start of the text that follows
+    /// it. Returns whether it did. The last text of a document stays.
+    fn drop_empty(&mut self, outline: &Outline, at: usize) -> Result<bool> {
+        let row = &outline.rows[at];
+        let empty = text_kind(&self.doc, &row.kind) == TextKind::Rich
+            && !row.is(kind::TABLE_CELL)
+            && row.children.is_empty()
+            && self.doc.inline(&row.id).is_none_or(|text| text.is_empty());
+        let next =
+            outline.rows[at + 1..].iter().find(|row| text_kind(&self.doc, &row.kind) != TextKind::None);
+        let (true, Some(next)) = (empty, next) else { return Ok(false) };
+        self.doc.edit(Origin::Local, |edit| edit.remove_block(&row.id))?;
+        self.place_caret(&next.id, 0)?;
+        Ok(true)
+    }
+
     fn paragraph_after(&mut self, row: &Row) -> Result<()> {
         let new = self.doc.edit(Origin::Local, |edit| {
             edit.insert_block(row.parent(), row.index + 1, NewBlock::new(kind::PARAGRAPH))
@@ -611,7 +640,8 @@ impl Editor {
         self.place_caret(&new, 0)
     }
 
-    /// Whether the caret is in the last block that has text.
+    /// Whether the caret is in the last block that has text. A table is
+    /// one block here.
     pub fn in_last_block(&self) -> bool {
         self.at_edge(false)
     }
@@ -626,7 +656,9 @@ impl Editor {
         let outline = Outline::of(&self.doc);
         let mut texts = outline.rows.iter().filter(|row| text_kind(&self.doc, &row.kind) != TextKind::None);
         let edge = if first { texts.next() } else { texts.next_back() };
-        edge.is_some_and(|row| row.id == id)
+        // Any cell of a table counts for the table.
+        let Ok(own) = outline.row(&id) else { return false };
+        edge.is_some_and(|row| outline.outer(row).id == outline.outer(own).id)
     }
 
     /// The selection as it was, after blocks moved. Their ids and texts are

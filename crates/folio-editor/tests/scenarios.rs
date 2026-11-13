@@ -447,6 +447,35 @@ fn rows_and_columns_come_and_go() {
     );
 }
 
+/// A table at the start or the end of a document can be left, and the
+/// line that was made for it can be taken back.
+#[test]
+fn a_table_can_be_left() {
+    const TABLE: &str = "| a | b |\n| --- | --- |\n| c‸ | d |";
+    check(&[
+        (TABLE, &[CtrlEnter], "| a | b |\n| --- | --- |\n| c | d |\n\n‸"),
+        (TABLE, &[CtrlShiftEnter], "‸\n\n| a | b |\n| --- | --- |\n| c | d |"),
+        (TABLE, &[CtrlEnter, Type("x")], "| a | b |\n| --- | --- |\n| c | d |\n\nx‸"),
+        // Delete or Backspace in the empty line above takes it away again.
+        (TABLE, &[CtrlShiftEnter, Delete], "| ‸a | b |\n| --- | --- |\n| c | d |"),
+        (TABLE, &[CtrlShiftEnter, Backspace], "| ‸a | b |\n| --- | --- |\n| c | d |"),
+        // Also between blocks, where Backspace goes up as it always did.
+        ("x\n\n‸\n\n| a | b |\n| --- | --- |", &[Delete], "x\n\n| ‸a | b |\n| --- | --- |"),
+        ("x\n\n‸\n\n| a | b |\n| --- | --- |", &[Backspace], "x‸\n\n| a | b |\n| --- | --- |"),
+        // A line with text stays, and so does the only line there is.
+        ("x‸\n\n| a | b |\n| --- | --- |", &[Delete], "x‸\n\n| a | b |\n| --- | --- |"),
+        ("|", &[Delete, Backspace], "|"),
+        // The same in front of code and of a quote.
+        ("|\n\n```\nx\n```", &[Delete], "```\n|x\n```"),
+        ("|\n\n```\nx\n```", &[Backspace], "```\n|x\n```"),
+        ("|\n\n> q", &[Delete], "> |q"),
+        // In front of text the two blocks join as before.
+        ("|\n\nx", &[Delete], "|x"),
+        ("|\n\nx", &[Backspace], "|x"),
+        ("|\n\n---\n\nx", &[Delete], "|\n\nx"),
+    ]);
+}
+
 /// The menu behind the handle of a row or a column.
 #[test]
 fn a_table_menu_offers_what_applies() {
