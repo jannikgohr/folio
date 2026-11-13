@@ -1,0 +1,24 @@
+[package]
+name = "folio-masonry"
+description = "The Folio editor as a Masonry widget, with a demo that opens and saves a Markdown file."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+folio-model.workspace = true
+folio-markdown.workspace = true
+folio-editor.workspace = true
+masonry = "0.4"
+masonry_winit = "0.4"
+
+[[bin]]
+name = "folio-demo"
+path = "src/main.rs"
+
+[dev-dependencies]
+masonry = { version = "0.4", features = ["testing"] }
+
+[lints]
+workspace = true
