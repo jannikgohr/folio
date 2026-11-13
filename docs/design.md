@@ -249,5 +249,6 @@ Wasm plugins are a host concern. A native mindstream client would connect its pl
 - Names that stand for two characters, such as `&NotEqualTilde;`, are not read as character references.
 - `Doc::tree`, block moves and block removal read the whole document, and every command reads the tree once. Slice 7 adds an index.
 - The block moves act on the block with the caret, not on every block of a selection.
+- In right-to-left text the arrow keys follow the order of the text, not of the screen.
 - Undo restores the selection as plain positions. After a merge changed the same blocks it can be off by what the merge added.
 - The inline parser does not yet use the CommonMark `openers_bottom` bound, so a paragraph made of thousands of unmatched delimiters parses in quadratic time.
