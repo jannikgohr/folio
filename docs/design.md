@@ -127,8 +127,9 @@ The selection is a pair of positions, anchor and head, which may be in different
 | Tab, Shift+Tab | Makes the block the last child of the one before, or moves it out behind its parent | On the way out the siblings below come along as children, so no line moves on the screen |
 | Move up, move down | Swaps the block with a sibling | |
 | Ctrl+Enter | Starts a paragraph behind the block | This is the way out of a code block from anywhere in it |
+| Ctrl+Shift+Enter | Starts a paragraph in front of the block | |
 
-Down on the last line of a code block that ends the document also starts a paragraph below it. Backspace in an empty code block turns it into a paragraph. Tiptap leaves code the same three ways, and Typora uses Ctrl+Enter.
+Down on the last line of a code block that ends the document also starts a paragraph below it, and Up on the first line of one that opens the document starts a paragraph above it. Backspace in an empty code block turns it into a paragraph. Tiptap leaves code the same three ways, and Typora uses Ctrl+Enter.
 
 A selection across blocks is deleted by joining the end of the last block to the start of the first. Children of a deleted block that lie behind the selection move up behind the first block.
 

@@ -388,6 +388,7 @@ impl FolioView {
                 _ => return false,
             },
             Key::Character(text) => self.editor.insert(text),
+            Key::Named(NamedKey::Enter) if command && shift => self.editor.open_above(),
             Key::Named(NamedKey::Enter) if command => self.editor.exit_block(),
             Key::Named(NamedKey::Enter) if shift => self.editor.insert("\n"),
             Key::Named(NamedKey::Enter) => self.editor.enter(),
@@ -400,8 +401,17 @@ impl FolioView {
             Key::Named(NamedKey::ArrowUp) if command => self.editor.move_up(),
             Key::Named(NamedKey::ArrowDown) if command => self.editor.move_down(),
             Key::Named(NamedKey::ArrowUp) => {
+                let before = self.editor.selection();
                 self.move_vertically(false, shift);
-                Ok(())
+                // The same at the top: Up on the first line of code that
+                // opens the document makes room above it.
+                let stuck = !shift && self.editor.selection() == before && self.editor.in_first_block();
+                let in_code = self.editor.buffer().and_then(|buffer| self.editor.doc().kind(buffer.block()));
+                if stuck && in_code.as_deref() == Some(kind::CODE_BLOCK) {
+                    self.editor.open_above()
+                } else {
+                    Ok(())
+                }
             }
             Key::Named(NamedKey::ArrowDown) => {
                 let before = self.editor.selection();
