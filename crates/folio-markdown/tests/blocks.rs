@@ -224,6 +224,26 @@ fn inline_content_comes_through_the_inline_parser() {
     assert_eq!(export(&[Block::new(kind::PARAGRAPH).text(text)]), "<code>a\n\\# b</code>\n");
 }
 
+/// Ported from the task list tests of mindstream-notes: a box with
+/// nothing behind it is a task without text.
+#[test]
+fn an_empty_task_item_is_a_task() {
+    let task = |checked: bool, text: &str| item(text).attr(attr::CHECKED, checked);
+    assert_eq!(import("- [ ]"), [task(false, "")]);
+    assert_eq!(import("- [x]"), [task(true, "")]);
+    assert_eq!(import("- [X]"), [task(true, "")]);
+    // Blanks behind the box change nothing.
+    assert_eq!(import("- [ ]  "), [task(false, "")]);
+    // A box someone escaped is text.
+    assert_eq!(import("- \\[ ]"), [item("[ ]")]);
+    assert_eq!(import("- [ ] a"), [task(false, "a")]);
+    assert_eq!(import("- a\n  - [ ]"), [item("a").child(task(false, ""))]);
+    // And every one of them is written the way it reads.
+    for file in ["- [ ] <br>\n", "- [x] <br>\n", "- \\[ ]\n", "- [ ] a\n", "- a\n\n  - [ ] <br>\n"] {
+        assert_eq!(export_checked(&import(file)).unwrap(), file);
+    }
+}
+
 /// A block Markdown has no syntax for is written between two tags, with
 /// Markdown inside.
 #[test]
