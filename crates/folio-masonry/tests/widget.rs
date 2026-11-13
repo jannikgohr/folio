@@ -582,3 +582,63 @@ fn arrows_leave_a_table_at_the_edge_of_the_document() {
     named(&mut harness, NamedKey::ArrowDown);
     assert_eq!(state(&harness), format!("{TABLE}\n‸\n"));
 }
+
+/// A selection shows a toolbar, and the link popover takes an address.
+#[test]
+fn a_selection_has_a_toolbar() {
+    use folio_editor::ToolbarItem;
+
+    let mut harness = harness("some plain words");
+    assert!(harness.root_widget().toolbar_rects().is_empty());
+    // Select the first word.
+    press(&mut harness, Key::Named(NamedKey::ArrowRight), Modifiers::CONTROL | Modifiers::SHIFT);
+    assert_eq!(state(&harness), "«some| plain words\n");
+    let click = |harness: &mut TestHarness<FolioView>, item: ToolbarItem| {
+        let rects = harness.root_widget().toolbar_rects();
+        let (_, rect) = rects.into_iter().find(|(other, _)| *other == item).expect("the toolbar is shown");
+        harness.mouse_move(rect.center());
+        harness.mouse_button_press(PointerButton::Primary);
+        harness.mouse_button_release(PointerButton::Primary);
+    };
+    assert_eq!(harness.root_widget().toolbar_rects().len(), 5);
+    let image = harness.render();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/folio-toolbar.png");
+    image.save(out).unwrap();
+
+    // A button changes the selection and leaves it selected.
+    click(&mut harness, ToolbarItem::Bold);
+    assert_eq!(state(&harness), "**«some|** plain words\n");
+    click(&mut harness, ToolbarItem::Italic);
+    click(&mut harness, ToolbarItem::Bold);
+    assert_eq!(state(&harness), "*«some|* plain words\n");
+
+    // The link button opens the popover, which takes the keys.
+    click(&mut harness, ToolbarItem::Link);
+    assert!(harness.root_widget().link_popover().is_open());
+    assert!(harness.root_widget().toolbar_rects().is_empty(), "the popover stands in its place");
+    harness.keyboard_type_chars("https://a.bc");
+    named(&mut harness, NamedKey::Backspace);
+    let image = harness.render();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/folio-link.png");
+    image.save(out).unwrap();
+    named(&mut harness, NamedKey::Enter);
+    assert!(!harness.root_widget().link_popover().is_open());
+    assert_eq!(state(&harness), "[*«some|*](https://a.b) plain words\n");
+
+    // Ctrl+K with the caret in the link: the address is there to change,
+    // and Delete takes the link away.
+    named(&mut harness, NamedKey::ArrowLeft);
+    press(&mut harness, Key::Character("k".into()), Modifiers::CONTROL);
+    assert_eq!(harness.root_widget().link_popover().href, "https://a.b");
+    named(&mut harness, NamedKey::Escape);
+    assert_eq!(state(&harness), "[*|some*](https://a.b) plain words\n");
+    press(&mut harness, Key::Character("k".into()), Modifiers::CONTROL);
+    named(&mut harness, NamedKey::Delete);
+    assert_eq!(state(&harness), "*|some* plain words\n");
+
+    // Where there is nothing to link, Ctrl+K does nothing.
+    named(&mut harness, NamedKey::End);
+    press(&mut harness, Key::Character("k".into()), Modifiers::CONTROL);
+    assert!(!harness.root_widget().link_popover().is_open());
+    let _ = harness.render();
+}
