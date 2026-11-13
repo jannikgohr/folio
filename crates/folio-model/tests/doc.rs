@@ -219,6 +219,59 @@ fn delete_beats_a_concurrent_move_and_text_survives_a_move() {
     assert_eq!(texts(&a), ["", "y edited"]);
 }
 
+/// Two replicas move one block into different parents. Both parents then
+/// list it, and the tree shows it under the first. Deleting the other
+/// parent must not take the block with it.
+#[test]
+fn deleting_a_parent_spares_a_block_the_tree_shows_elsewhere() {
+    let (mut a, mut b) = (doc(1), doc(2));
+    let item = |text: &str| NewBlock::new(kind::LIST_ITEM).text(Inline::plain(text));
+    let (first, second, moved) = a.edit(Origin::Local, |edit| {
+        let first = edit.insert_block(Parent::Root, 0, item("first")).unwrap();
+        let second = edit.insert_block(Parent::Root, 1, item("second")).unwrap();
+        let moved = edit.insert_block(Parent::Root, 2, item("moved")).unwrap();
+        (first, second, moved)
+    });
+    sync(&mut a, &mut b);
+    a.edit(Origin::Local, |edit| edit.move_block(&moved, Parent::Block(&first), 0)).unwrap();
+    b.edit(Origin::Local, |edit| edit.move_block(&moved, Parent::Block(&second), 0)).unwrap();
+    sync(&mut a, &mut b);
+    assert_eq!(a.tree().find(&first).unwrap().children[0].id, moved);
+
+    a.edit(Origin::Local, |edit| edit.remove_block(&second)).unwrap();
+    sync(&mut a, &mut b);
+    for doc in [&a, &b] {
+        assert_eq!(texts(doc), ["first", "moved"]);
+    }
+    // Deleting the parent that shows it does delete it.
+    a.edit(Origin::Local, |edit| edit.remove_block(&first)).unwrap();
+    assert!(!a.contains(&moved));
+}
+
+#[test]
+fn undo_takes_back_local_changes_only() {
+    let (mut a, mut b) = (doc(1), doc(2));
+    let id = a.edit(Origin::Local, |edit| edit.insert_block(Parent::Root, 0, paragraph("a")).unwrap());
+    a.close_undo_group();
+    sync(&mut a, &mut b);
+    b.edit(Origin::Local, |edit| edit.insert_block(Parent::Root, 1, paragraph("theirs"))).unwrap();
+    sync(&mut a, &mut b);
+    a.edit(Origin::Local, |edit| edit.set_inline(&id, &Inline::plain("ab"))).unwrap();
+    a.edit(Origin::Local, |edit| edit.remove_block(&id)).unwrap();
+    assert_eq!(texts(&a), ["theirs"]);
+
+    // One group holds both changes, and undo brings the block back whole.
+    assert_eq!(a.undo_depth(), (2, 0));
+    assert!(a.undo());
+    assert_eq!(texts(&a), ["a", "theirs"]);
+    assert!(a.redo());
+    assert_eq!(texts(&a), ["theirs"]);
+    assert!(a.undo());
+    assert!(a.undo());
+    assert_eq!(texts(&a), ["theirs"], "the other replica's block stays");
+    assert!(!a.undo());
+}
+
 #[test]
 fn sticky_positions_follow_remote_edits() {
     let (mut a, mut b) = (doc(1), doc(2));

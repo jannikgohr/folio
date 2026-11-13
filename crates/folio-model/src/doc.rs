@@ -10,7 +10,8 @@ use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{
     Any, Array, ArrayPrelim, ArrayRef, Assoc, IndexedSequence, Map, MapPrelim, MapRef, Number, OffsetKind,
-    Options, Out, ReadTxn, StateVector, Text, TextPrelim, TextRef, Transact, TransactionMut, Update,
+    Options, Out, ReadTxn, StateVector, Text, TextPrelim, TextRef, Transact, TransactionMut, UndoManager,
+    Update,
 };
 
 use crate::block::Block;
@@ -108,6 +109,7 @@ pub struct Doc {
     blocks: MapRef,
     root: ArrayRef,
     schema: Arc<Schema>,
+    undo: UndoManager,
 }
 
 impl Doc {
@@ -127,7 +129,16 @@ impl Doc {
         let ydoc = yrs::Doc::with_options(options);
         let blocks = ydoc.get_or_insert_map(BLOCKS);
         let root = ydoc.get_or_insert_array(ROOT);
-        Doc { ydoc, blocks, root, schema }
+        // Changes join the open undo group until `close_undo_group`. The
+        // editor decides where groups end, a timer does not.
+        let mut undo = UndoManager::with_options(yrs::undo::Options {
+            capture_timeout_millis: u64::MAX,
+            tracked_origins: [yrs::Origin::from(Origin::Local.as_str())].into(),
+            ..Default::default()
+        });
+        undo.expand_scope(&ydoc, &blocks);
+        undo.expand_scope(&ydoc, &root);
+        Doc { ydoc, blocks, root, schema, undo }
     }
 
     pub fn schema(&self) -> &Arc<Schema> {
@@ -166,6 +177,16 @@ impl Doc {
         Some(read_inline(&txn, &text))
     }
 
+    /// The kind of one block.
+    pub fn kind(&self, id: &BlockId) -> Option<String> {
+        let txn = self.ydoc.transact();
+        let Some(Out::YMap(map)) = self.blocks.get(&txn, id.as_str()) else { return None };
+        match map.get(&txn, KIND) {
+            Some(Out::Any(Any::String(kind))) => Some(kind.to_string()),
+            _ => None,
+        }
+    }
+
     pub fn contains(&self, id: &BlockId) -> bool {
         self.blocks.contains_key(&self.ydoc.transact(), id.as_str())
     }
@@ -188,6 +209,26 @@ impl Doc {
         let update = Update::decode_v1(update).map_err(invalid)?;
         let mut txn = self.ydoc.transact_mut_with(Origin::Remote.as_str());
         txn.apply_update(update).map_err(invalid)
+    }
+
+    /// End the current undo group. The next local change starts a new one.
+    pub fn close_undo_group(&mut self) {
+        self.undo.reset();
+    }
+
+    /// How many groups of local changes can be undone and redone.
+    pub fn undo_depth(&self) -> (usize, usize) {
+        (self.undo.undo_stack().len(), self.undo.redo_stack().len())
+    }
+
+    /// Take back the last group of local changes. Changes from other
+    /// replicas stay. Returns whether there was something to undo.
+    pub fn undo(&mut self) -> bool {
+        self.undo.undo_blocking()
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.undo.redo_blocking()
     }
 
     /// Attach a position to the content around it.
@@ -284,19 +325,36 @@ impl Edit<'_> {
         Ok(id)
     }
 
+    /// The repaired tree as this transaction sees it.
+    fn tree(&self) -> Tree {
+        let blocks = self
+            .doc
+            .blocks
+            .iter(&self.txn)
+            .filter_map(|(id, value)| match value {
+                Out::YMap(map) => Some((BlockId::new(id), read_block(&self.txn, &map))),
+                _ => None,
+            })
+            .collect();
+        repair(&RawDoc { root: read_ids(&self.txn, &self.doc.root), blocks }, &self.doc.schema)
+    }
+
     /// Delete a block and everything below it.
+    ///
+    /// "Below" means below it in the repaired tree. After two replicas
+    /// moved the same block at once, two parents list it, and the tree
+    /// shows it under one of them. Deleting the other parent leaves the
+    /// block alone.
     pub fn remove_block(&mut self, id: &BlockId) -> Result<()> {
         self.block(id)?;
-        self.unlink(id);
-        let mut pending = vec![id.clone()];
-        let mut seen = HashSet::new();
-        while let Some(id) = pending.pop() {
-            if !seen.insert(id.clone()) {
-                continue;
-            }
-            if let Ok(children) = self.children(Parent::Block(&id)) {
-                pending.extend(read_ids(&self.txn, &children));
-            }
+        let tree = self.tree();
+        let mut doomed = vec![id.clone()];
+        if let Some(node) = tree.find(id) {
+            let below = Tree { blocks: node.children.clone() };
+            doomed.extend(below.iter().map(|node| node.id.clone()));
+        }
+        for id in &doomed {
+            self.unlink(id);
             self.doc.blocks.remove(&mut self.txn, id.as_str());
         }
         Ok(())
