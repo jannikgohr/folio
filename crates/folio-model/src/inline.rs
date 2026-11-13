@@ -183,6 +183,27 @@ impl Inline {
         units
     }
 
+    /// The content between two offsets. An offset inside a character moves
+    /// to the character's start.
+    pub fn slice(&self, range: std::ops::Range<u32>) -> Inline {
+        let mut out = Inline::new();
+        let mut offset = 0;
+        for unit in self.units() {
+            if offset >= range.start && offset < range.end {
+                out.push_unit(unit);
+            }
+            offset += unit.kind.len();
+        }
+        out
+    }
+
+    /// Add `other` to the end.
+    pub fn append(&mut self, other: &Inline) {
+        for unit in other.units() {
+            self.push_unit(unit);
+        }
+    }
+
     /// Whether a document can store this content as it is. Names of marks,
     /// atom kinds and attributes must pass [`is_name`], and a mark value
     /// with attributes must have at least one. Content read from a document
