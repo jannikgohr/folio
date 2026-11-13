@@ -69,6 +69,15 @@ Status: done. `crates/folio-editor/tests/scenarios.rs` holds the suite and a pro
 
 Exit test: the demo edits a real note with mouse and keyboard on Linux, Windows and macOS.
 
+Status: a first demo exists. `folio-masonry` holds one widget and the binary `folio-demo`. It lays out every block on each change, shows the Markdown of the block with the caret and the formatted content of the others, and handles typing, the commands, caret movement, mouse selection, paste and save. Tests drive it through Masonry's harness without a window. Nobody has run it in a real window yet, on any system.
+
+Still open in this slice:
+
+- `folio-view` as its own crate, with layout cached per block
+- Markers revealed only around the caret, where now the whole block shows its source
+- Copy and cut, word and line movement, double click
+- A sign that a save failed, which now only reaches the accessibility tree
+
 ### Slice 6: text input and accessibility
 
 - IME composition, dead keys and candidate window placement through winit
