@@ -1,0 +1,124 @@
+//! A document that changed somewhere else is taken in with as few
+//! changes as possible.
+
+use folio_editor::scenario::{load, show};
+use folio_markdown::{canonical, export, import};
+use folio_model::BlockId;
+use proptest::prelude::*;
+
+/// The id of the block with this text.
+fn id(editor: &folio_editor::Editor, text: &str) -> BlockId {
+    let tree = editor.doc().tree();
+    tree.iter().find(|node| node.text.plain_text() == text).map(|node| node.id.clone()).unwrap()
+}
+
+#[test]
+fn blocks_that_stay_keep_their_identity() {
+    let mut editor = load("# Title\n\nfirst\n\n- a\n  - b\n- c\n\nla|st");
+    let (title, first, a, b, c, last) = (
+        id(&editor, "Title"),
+        id(&editor, "first"),
+        id(&editor, "a"),
+        id(&editor, "b"),
+        id(&editor, "c"),
+        id(&editor, "last"),
+    );
+    // A paragraph came in, one changed its text, an item went and one
+    // came.
+    assert!(editor.sync_markdown("# Title\n\nnew\n\nfirst one\n\n- a\n  - b\n  - d\n\nlast\n").unwrap());
+    assert_eq!(show(&editor), "# Title\n\nnew\n\nfirst one\n\n- a\n  - b\n  - d\n\nla|st\n");
+    assert_eq!(id(&editor, "Title"), title);
+    assert_eq!(id(&editor, "first one"), first, "a changed text is the same block");
+    assert_eq!((id(&editor, "a"), id(&editor, "b"), id(&editor, "last")), (a, b, last));
+    assert!(editor.doc().tree().find(&c).is_none());
+    assert!(editor.doc().tree().is_valid(editor.doc().schema()));
+
+    // The same file again changes nothing, and neither does one that
+    // only differs in how it is written.
+    assert!(!editor.sync_markdown(&show(&editor).replace('|', "")).unwrap());
+    assert!(
+        !editor.sync_markdown("Title\n=====\n\nnew\n\n\nfirst one\n\n* a\n  * b\n  * d\n\nlast").unwrap()
+    );
+
+    // It is not the user's change: undo leaves it alone.
+    assert!(!editor.undo());
+}
+
+#[test]
+fn the_caret_stays_in_its_text() {
+    // Text in front of the caret, in its own block.
+    let mut editor = load("one two| three");
+    assert!(editor.sync_markdown("zero one two three four").unwrap());
+    assert_eq!(show(&editor), "zero one two| three four\n");
+    // A selection across blocks, with a block put between.
+    let mut editor = load("a«b\n\nc|d");
+    assert!(editor.sync_markdown("ab\n\nnew\n\ncd").unwrap());
+    assert_eq!(show(&editor), "a«b\n\nnew\n\nc|d\n");
+    // The block with the caret is gone: the caret goes to the top.
+    let mut editor = load("keep\n\n- go|ne");
+    assert!(editor.sync_markdown("keep\n\nother").unwrap());
+    assert_eq!(show(&editor), "|keep\n\nother\n");
+    // A kind that changed in place keeps the caret as well.
+    let mut editor = load("a tit|le\n\ntext");
+    assert!(editor.sync_markdown("a title!\n\ntext").unwrap());
+    assert_eq!(show(&editor), "a tit|le!\n\ntext\n");
+    // Everything goes, down to an empty file.
+    let mut editor = load("a|\n\nb");
+    assert!(editor.sync_markdown("").unwrap());
+    assert_eq!(editor.doc().tree().blocks.len(), 0);
+}
+
+#[test]
+fn a_user_keeps_typing_after_a_sync() {
+    let mut editor = load("one|\n\ntwo");
+    editor.insert(" more").unwrap();
+    assert!(editor.sync_markdown("zero\n\none more\n\ntwo!").unwrap());
+    editor.insert(" text").unwrap();
+    assert_eq!(show(&editor), "zero\n\none more text|\n\ntwo!\n");
+    // Undo takes back what the user typed, not what came from outside.
+    assert!(editor.undo());
+    assert!(show(&editor).starts_with("zero\n\none more|"), "{}", show(&editor));
+    assert!(show(&editor).ends_with("two!\n"));
+}
+
+/// A list too long to compare pair by pair still finds what stayed.
+#[test]
+fn a_long_document_keeps_what_stayed() {
+    let lines: Vec<String> = (0..3000).map(|n| format!("line {n}")).collect();
+    let mut editor = load(&format!("|{}", lines.join("\n\n")));
+    let (early, middle, late) = (id(&editor, "line 10"), id(&editor, "line 1500"), id(&editor, "line 2990"));
+    let mut changed = lines.clone();
+    changed[5] = "line five".to_owned();
+    changed.insert(700, "a new line".to_owned());
+    changed.remove(2200);
+    changed[2995] = "nearly the last".to_owned();
+    assert!(editor.sync_markdown(&changed.join("\n\n")).unwrap());
+    assert_eq!(export(&editor.doc().tree().to_blocks()), export(&import(&changed.join("\n\n"))));
+    assert_eq!(
+        (id(&editor, "line 10"), id(&editor, "line 1500"), id(&editor, "line 2990")),
+        (early, middle, late)
+    );
+}
+
+const FILE: &str = "((a|b|c|d|a b|\\*\\*a\\*\\*|# h|- i|  - j|1\\. k|> q|```\nx\n```|---|\\| t \\| u \\|\n\\| - \\| - \\||\\$\\$\nm\n\\$\\$|- \\[ \\] l)\n\n?){0,10}";
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+
+    /// Whatever the document held and whatever the file says now, after
+    /// the sync the document holds the file.
+    #[test]
+    fn any_file_can_follow_any_other(before in FILE, after in FILE, again in FILE) {
+        let mut editor = load(&format!("|{before}"));
+        for file in [&after, &again, &before] {
+            let target = canonical(&import(file));
+            let differs = export(&editor.doc().tree().to_blocks()) != export(&target);
+            let changed = editor.sync_markdown(file).unwrap();
+            prop_assert!(changed || !differs);
+            prop_assert!(editor.doc().tree().is_valid(editor.doc().schema()));
+            prop_assert_eq!(canonical(&editor.doc().tree().to_blocks()), target, "{:?}", file);
+            // A second time there is nothing left to do.
+            prop_assert!(!editor.sync_markdown(file).unwrap());
+        }
+    }
+}

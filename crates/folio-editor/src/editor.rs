@@ -291,7 +291,7 @@ impl Editor {
     /// one when it was moved into a block someone else deleted. Such a
     /// block is not part of the tree, so the caret cannot stay in it.
     /// Returns whether the buffer was closed.
-    fn drop_unlisted(&mut self) -> bool {
+    pub(crate) fn drop_unlisted(&mut self) -> bool {
         let Some(selection) = self.selection() else { return false };
         let tree = self.doc.tree();
         if tree.find(&selection.head.block).is_none() {

@@ -266,6 +266,10 @@ pub struct FolioView {
     preedit: Option<(String, usize)>,
     /// The document as it was last saved or loaded.
     saved: Vec<u8>,
+    /// When the file was last written, as far as this view knows: by its
+    /// own save, or by someone else whose change it took in or told the
+    /// user about.
+    on_disk: Option<std::time::SystemTime>,
     unsaved: bool,
     /// What Ctrl+C or Ctrl+X took, until the event handler hands it on.
     copied: Option<String>,
@@ -317,9 +321,11 @@ pub struct FolioView {
 impl FolioView {
     pub fn new(editor: Editor, path: Option<PathBuf>) -> Self {
         let saved = editor.doc().state_vector();
+        let on_disk = path.as_deref().and_then(written);
         FolioView {
             editor,
             path,
+            on_disk,
             rows: Vec::new(),
             index: IdMap::default(),
             bars: Vec::new(),
@@ -1151,6 +1157,7 @@ impl FolioView {
             Some(path) => match self.editor.syntax().save(path, &self.editor.doc().tree().to_blocks()) {
                 Ok(()) => {
                     self.saved = self.editor.doc().state_vector();
+                    self.on_disk = written(path);
                     self.unsaved = false;
                     format!("Saved {}", path.display())
                 }
@@ -1158,6 +1165,41 @@ impl FolioView {
             },
         };
         self.actions.push(FolioAction::Status { unsaved: self.unsaved, message: Some(message) });
+    }
+
+    /// Look whether another program wrote the file. If it did and there
+    /// is nothing unsaved here, the document takes the file in: only what
+    /// differs changes, and the caret stays in its text. With unsaved
+    /// changes the document stays as it is and the user is told. Returns
+    /// whether the document changed.
+    fn follow_disk(&mut self) -> bool {
+        let Some(path) = &self.path else { return false };
+        let now = written(path);
+        if now == self.on_disk || now.is_none() {
+            return false;
+        }
+        self.on_disk = now;
+        if self.editor.doc().state_vector() != self.saved {
+            let message = "The file changed on disk. Saving replaces it".to_owned();
+            self.actions.push(FolioAction::Status { unsaved: true, message: Some(message) });
+            return false;
+        }
+        let Ok(markdown) = std::fs::read_to_string(path) else { return false };
+        let synced = self.editor.sync_markdown(&markdown);
+        // What came from the file is not something to save.
+        self.saved = self.editor.doc().state_vector();
+        match synced {
+            Ok(true) => {
+                let message = Some(format!("Reloaded {}", path.display()));
+                self.actions.push(FolioAction::Status { unsaved: false, message });
+                true
+            }
+            Ok(false) => false,
+            Err(error) => {
+                self.report(Err(error));
+                false
+            }
+        }
     }
 
     /// The destination of the link at a place in a block.
@@ -1730,6 +1772,11 @@ impl FolioView {
     }
 }
 
+/// When a file was last written, if it is there.
+fn written(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|file| file.modified()).ok()
+}
+
 /// The pixels of a picture in the form the renderer takes. The same
 /// pixels give the same image again, so the renderer keeps what it
 /// uploaded.
@@ -1817,6 +1864,9 @@ impl Widget for FolioView {
                 state,
                 ..
             }) => {
+                if self.follow_disk() {
+                    self.changed(ctx);
+                }
                 let point = ctx.local_position(state.position);
                 ctx.request_focus();
                 ctx.capture_pointer();
@@ -1953,6 +2003,15 @@ impl Widget for FolioView {
     }
 
     fn on_text_event(&mut self, ctx: &mut EventCtx<'_>, _props: &mut PropertiesMut<'_>, event: &TextEvent) {
+        // A key acts on the file as it is now.
+        let pressed = match event {
+            TextEvent::Keyboard(event) => event.state == KeyState::Down,
+            TextEvent::Ime(Ime::Commit(_)) | TextEvent::ClipboardPaste(_) => true,
+            _ => false,
+        };
+        if pressed && self.preedit.is_none() && self.follow_disk() {
+            self.changed(ctx);
+        }
         let handled = match event {
             // While text is being composed, keys belong to the input method.
             TextEvent::Keyboard(event) if event.state == KeyState::Down && self.preedit.is_none() => {

@@ -73,6 +73,19 @@ fn main() {
     let moved = median(200, || editor.move_caret(true, false).unwrap());
     let read = median(20, || drop(editor.doc().tree()));
 
+    // The file changed on disk: one line somewhere in the middle, and
+    // then the file as it was.
+    let changed = markdown
+        .replacen("Section 400", "Section four hundred", 1)
+        .replacen("Section 100\n", "Section 100\n\nA new paragraph.\n", 1)
+        .replacen("## Section 700\n\n", "", 1);
+    let blocks = import(&changed);
+    let (_, sync_edit) = time(|| assert!(editor.sync_blocks(&blocks).unwrap()));
+    let (_, sync_same) = time(|| assert!(!editor.sync_blocks(&blocks).unwrap()));
+    // And every block of it at once.
+    let other = import(&markdown.replace(' ', "  x "));
+    let (_, sync_all) = time(|| assert!(editor.sync_blocks(&other).unwrap()));
+
     let open = import_time + build_time + tree_time;
     println!("note: {} bytes, {count} blocks", markdown.len());
     println!("open: {open:?} (import {import_time:?}, build {build_time:?}, tree {tree_time:?})");
@@ -81,10 +94,16 @@ fn main() {
     println!("enter: {enter:?}");
     println!("move the caret: {moved:?}");
     println!("read the tree: {read:?}");
+    println!("take in a file: three places changed {sync_edit:?}, none {sync_same:?}, all {sync_all:?}");
 
     // Generous limits: a shared CI machine is slower than a laptop, and the
     // point is to catch a change that makes something ten times slower.
-    let limits = [("open", open, 3000), ("type a character", key, 8), ("enter", enter, 30)];
+    let limits = [
+        ("open", open, 3000),
+        ("type a character", key, 8),
+        ("enter", enter, 30),
+        ("take in a changed file", sync_edit, 1500),
+    ];
     let mut failed = false;
     for (name, took, limit) in limits {
         if took > Duration::from_millis(limit) {

@@ -10,6 +10,7 @@ mod host;
 pub mod scenario;
 mod search;
 mod slash;
+mod sync;
 mod table;
 mod toolbar;
 
