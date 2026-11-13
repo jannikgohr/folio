@@ -447,6 +447,55 @@ fn rows_and_columns_come_and_go() {
     );
 }
 
+/// What a drag on a block handle does: the block goes in front of another
+/// block or behind it, with everything below it.
+#[test]
+fn a_block_moves_next_to_another() {
+    // The blocks are named by their text.
+    let run = |start: &str, block: &str, target: &str, after: bool| {
+        let mut editor = load(start);
+        let find = |editor: &folio_editor::Editor, text: &str| {
+            let tree = editor.doc().tree();
+            tree.iter().find(|node| node.text.plain_text() == text).map(|node| node.id.clone()).unwrap()
+        };
+        let (block, target) = (find(&editor, block), find(&editor, target));
+        let can = editor.can_move_block_to(&block, &target, after);
+        assert_eq!(editor.move_block_to(&block, &target, after).unwrap(), can);
+        assert!(editor.doc().tree().is_valid(editor.doc().schema()));
+        (can, show(&editor).trim_end().to_owned())
+    };
+    const DOC: &str = "a|\n\nb\n\nc";
+    assert_eq!(run(DOC, "a", "c", true), (true, "b\n\nc\n\na|".to_owned()));
+    assert_eq!(run(DOC, "a", "c", false), (true, "b\n\na|\n\nc".to_owned()));
+    assert_eq!(run(DOC, "c", "a", false), (true, "c\n\na|\n\nb".to_owned()));
+    assert_eq!(run(DOC, "c", "a", true), (true, "a|\n\nc\n\nb".to_owned()));
+    // Where it is already, and next to itself.
+    assert_eq!(run(DOC, "a", "b", false), (false, DOC.to_owned()));
+    assert_eq!(run(DOC, "b", "a", true), (false, DOC.to_owned()));
+    assert_eq!(run(DOC, "b", "b", true), (false, DOC.to_owned()));
+
+    // Into a list and out of one, children along.
+    const LIST: &str = "x|\n\n- a\n  - b\n- c";
+    assert_eq!(run(LIST, "x", "b", true), (true, "- a\n  - b\n\n  x|\n- c".to_owned()));
+    assert_eq!(run(LIST, "a", "x", false), (true, "- a\n  - b\n\nx|\n\n- c".to_owned()));
+    assert_eq!(run(LIST, "c", "b", false), (true, "x|\n\n- a\n  - c\n  - b".to_owned()));
+    // Not into itself.
+    assert_eq!(run(LIST, "a", "b", true), (false, LIST.to_owned()));
+
+    // Next to a cell means next to the table, and cells stay.
+    const TABLE: &str = "x‸\n\n| a | b |\n| --- | --- |\n\ny";
+    assert_eq!(run(TABLE, "y", "b", false), (true, "x‸\n\ny\n\n| a | b |\n| --- | --- |".to_owned()));
+    assert_eq!(run(TABLE, "x", "a", true), (true, "| a | b |\n| --- | --- |\n\nx‸\n\ny".to_owned()));
+    assert_eq!(run(TABLE, "a", "y", true), (false, TABLE.to_owned()));
+
+    // One step for undo.
+    let mut editor = load(DOC);
+    let ids: Vec<_> = editor.doc().tree().iter().map(|node| node.id.clone()).collect();
+    assert!(editor.move_block_to(&ids[0], &ids[2], true).unwrap());
+    assert!(editor.undo());
+    assert_eq!(show(&editor).trim_end(), DOC);
+}
+
 /// A table at the start or the end of a document can be left, and the
 /// line that was made for it can be taken back.
 #[test]

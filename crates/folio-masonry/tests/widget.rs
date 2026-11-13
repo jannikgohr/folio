@@ -642,3 +642,49 @@ fn a_selection_has_a_toolbar() {
     assert!(!harness.root_widget().link_popover().is_open());
     let _ = harness.render();
 }
+
+/// The handle of a block moves it by a drag and selects it by a click.
+#[test]
+fn a_block_is_dragged_by_its_handle() {
+    let mut harness = harness("one\n\ntwo\n\n- three\n  - four\n\nfive");
+    assert!(harness.root_widget().block_handle_rect().is_none());
+    // The pointer over a block shows its handle.
+    let hover = |harness: &mut TestHarness<FolioView>, y: f64| {
+        harness.mouse_move(Point::new(200.0, y));
+        harness.root_widget().block_handle_rect().expect("the block under the pointer has a handle")
+    };
+    let first = hover(&mut harness, 44.0);
+    let second = hover(&mut harness, 80.0);
+    assert!(second.y0 > first.y1);
+
+    // Drag the first block to below the last one.
+    let first = hover(&mut harness, 44.0);
+    harness.mouse_move(first.center());
+    harness.mouse_button_press(PointerButton::Primary);
+    harness.mouse_move(Point::new(60.0, 120.0));
+    let image = harness.render();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/folio-drag.png");
+    image.save(out).unwrap();
+    harness.mouse_move(Point::new(60.0, 400.0));
+    harness.mouse_button_release(PointerButton::Primary);
+    assert_eq!(state(&harness), "two\n\n- three\n  - four\n\nfive\n\n|one\n");
+    // One undo puts it back.
+    press(&mut harness, Key::Character("z".into()), Modifiers::CONTROL);
+    assert_eq!(state(&harness), "|one\n\ntwo\n\n- three\n  - four\n\nfive\n");
+
+    // A list item takes its children along, here to the top.
+    let item = hover(&mut harness, 116.0);
+    harness.mouse_move(item.center());
+    harness.mouse_button_press(PointerButton::Primary);
+    harness.mouse_move(Point::new(60.0, 20.0));
+    harness.mouse_button_release(PointerButton::Primary);
+    assert_eq!(state(&harness), "- three\n  - four\n\n|one\n\ntwo\n\nfive\n");
+
+    // A press and a release without a move select the block.
+    let two = hover(&mut harness, 152.0);
+    harness.mouse_move(two.center());
+    harness.mouse_button_press(PointerButton::Primary);
+    harness.mouse_button_release(PointerButton::Primary);
+    assert_eq!(state(&harness), "- three\n  - four\n\none\n\n«two|\n\nfive\n");
+    let _ = harness.render();
+}

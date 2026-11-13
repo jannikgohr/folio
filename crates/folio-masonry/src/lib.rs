@@ -176,6 +176,30 @@ struct Grid {
     bands: Vec<Range<usize>>,
 }
 
+/// A block that stands on lines of its own, in the document: where its
+/// handle goes and where a dragged block can be dropped.
+struct Spot {
+    id: BlockId,
+    x: f64,
+    top: f64,
+    bottom: f64,
+    /// How far left of `x` the handle stands, past a bullet or the
+    /// handles of a table.
+    gutter: f64,
+    /// The height of the first line, which the handle is centered on.
+    line: f64,
+}
+
+/// A block that is being dragged by its handle.
+struct BlockDrag {
+    id: BlockId,
+    from: Point,
+    /// The pointer went far enough for this to be a drag and not a click.
+    moved: bool,
+    /// The block it would be dropped next to, and whether behind it.
+    target: Option<(BlockId, bool)>,
+}
+
 /// A button of the selection toolbar: what it is, whether the selection
 /// has its mark, and where it is in the widget.
 type Button = (ToolbarItem, bool, Rect);
@@ -244,6 +268,10 @@ pub struct FolioView {
     menu_handle: Option<Handle>,
     /// The table under the pointer, which shows its handles.
     hover_table: Option<BlockId>,
+    /// The block under the pointer, which shows its handle, and the block
+    /// that is being dragged by its handle.
+    hover_block: Option<BlockId>,
+    block_drag: Option<BlockDrag>,
     /// The popover that edits the address of a link.
     link: LinkPopover,
     /// The pointer is held down in the text, so a selection is in the
@@ -296,6 +324,8 @@ impl FolioView {
             table_menu: TableMenu::default(),
             menu_handle: None,
             hover_table: None,
+            hover_block: None,
+            block_drag: None,
             link: LinkPopover::default(),
             dragging: false,
             access: HashMap::new(),
@@ -334,6 +364,12 @@ impl FolioView {
     /// The completion menu.
     pub fn menu(&self) -> &CompletionMenu {
         &self.menu
+    }
+
+    /// The handle of the block under the pointer, in widget coordinates.
+    pub fn block_handle_rect(&self) -> Option<Rect> {
+        let id = self.hover_block.as_ref()?;
+        self.spots().iter().find(|spot| &spot.id == id).map(|spot| self.handle_rect(spot))
     }
 
     /// The popover that edits the address of a link.
@@ -1379,6 +1415,87 @@ impl FolioView {
         self.report(done);
     }
 
+    /// The blocks on the screen that stand on lines of their own, top to
+    /// bottom. A table is one of them and its cells are not.
+    fn spots(&self) -> Vec<Spot> {
+        let (top, bottom) = (self.scroll, self.scroll + self.size.height);
+        let from = self.row_at(top);
+        let to = self.rows.partition_point(|row| row.y <= bottom);
+        let mut spots: Vec<Spot> = self.rows[from..to.max(from)]
+            .iter()
+            .filter(|row| !row.cell && (row.text != TextKind::None || row.divider))
+            .map(|row| Spot {
+                id: row.id.clone(),
+                x: row.x,
+                top: row.y,
+                bottom: row.y + row.height,
+                gutter: if row.marker == Marker::None { 6.0 } else { INDENT + 4.0 },
+                line: if row.divider { row.height } else { f64::from(row.font_size()) * 1.5 },
+            })
+            .collect();
+        for grid in &self.grids {
+            let bands = self.bands(grid);
+            let (Some(first), Some(last)) = (bands.first(), bands.last()) else { continue };
+            if last.1 >= top && first.0 <= bottom {
+                let line = first.1 - first.0;
+                spots.push(Spot {
+                    id: grid.table.clone(),
+                    x: grid.x,
+                    top: first.0,
+                    bottom: last.1,
+                    gutter: 17.0,
+                    line,
+                });
+            }
+        }
+        spots.sort_by(|a, b| a.top.total_cmp(&b.top));
+        spots
+    }
+
+    /// Where the handle of a block is in the widget.
+    fn handle_rect(&self, spot: &Spot) -> Rect {
+        let x = spot.x - spot.gutter;
+        let middle = spot.top + spot.line / 2.0 - self.scroll;
+        Rect::new(x - 10.0, middle - 9.0, x, middle + 9.0)
+    }
+
+    /// The block whose lines are at a height of the widget.
+    fn block_at(&self, point: Point) -> Option<BlockId> {
+        let y = point.y + self.scroll;
+        self.spots()
+            .into_iter()
+            .find(|spot| spot.top - GAP / 2.0 <= y && y < spot.bottom + GAP / 2.0)
+            .map(|spot| spot.id)
+    }
+
+    /// Where a dragged block would go: the block nearest to the pointer,
+    /// and whether in front of it or behind it.
+    fn drop_target(&self, block: &BlockId, point: Point) -> Option<(BlockId, bool)> {
+        let y = point.y + self.scroll;
+        let spots = self.spots();
+        let distance = |spot: &Spot| (spot.top - y).max(y - spot.bottom).max(0.0);
+        let nearest = spots.iter().min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+        let after = y > (nearest.top + nearest.bottom) / 2.0;
+        self.editor.can_move_block_to(block, &nearest.id, after).then(|| (nearest.id.clone(), after))
+    }
+
+    /// The line that shows where a dragged block would go, in the widget.
+    fn drop_line(&self) -> Option<Line> {
+        let (target, after) = self.block_drag.as_ref()?.target.as_ref()?;
+        let spots = self.spots();
+        let at = spots.iter().position(|spot| &spot.id == target)?;
+        let spot = &spots[at];
+        let y = if *after {
+            // Behind the block means behind what is below it as well,
+            // and that is what stands further in.
+            let below = spots[at + 1..].iter().take_while(|other| other.x > spot.x).last();
+            below.map_or(spot.bottom, |last| last.bottom) + GAP / 2.0
+        } else {
+            spot.top - GAP / 2.0
+        } - self.scroll;
+        Some(Line::new((spot.x, y), (self.size.width - PADDING, y)))
+    }
+
     fn close_table_menu(&mut self) {
         self.table_menu.close();
         self.menu_handle = None;
@@ -1523,6 +1640,13 @@ impl Widget for FolioView {
                     self.changed(ctx);
                     return;
                 }
+                // The handle of a block: the start of a drag, or a click.
+                if let Some(id) = self.hover_block.clone()
+                    && self.block_handle_rect().is_some_and(|rect| rect.inflate(4.0, 4.0).contains(point))
+                {
+                    self.block_drag = Some(BlockDrag { id, from: point, moved: false, target: None });
+                    return;
+                }
                 // The handles of a table and the menu behind them.
                 if self.table_press(point) {
                     self.changed(ctx);
@@ -1558,7 +1682,16 @@ impl Widget for FolioView {
             }
             PointerEvent::Move(PointerUpdate { current, .. }) if ctx.is_active() => {
                 let point = ctx.local_position(current.position);
-                if self.thumb_grip.is_some() {
+                if let Some(drag) = &self.block_drag {
+                    // A block on its way: show where it would go.
+                    let moved = drag.moved || (point - drag.from).hypot() > 4.0;
+                    let target = if moved { self.drop_target(&drag.id, point) } else { None };
+                    if let Some(drag) = &mut self.block_drag {
+                        drag.moved = moved;
+                        drag.target = target;
+                    }
+                    ctx.request_render();
+                } else if self.thumb_grip.is_some() {
                     self.drag_thumb(point.y);
                     self.refresh(ctx);
                 } else if let Some((row, shown)) = self.hit(point) {
@@ -1570,18 +1703,41 @@ impl Widget for FolioView {
                 }
             }
             PointerEvent::Move(PointerUpdate { current, .. }) => {
-                // The table under the pointer shows its handles.
-                let table = self.table_at(ctx.local_position(current.position));
-                if table != self.hover_table {
+                // The table and the block under the pointer show their
+                // handles.
+                let point = ctx.local_position(current.position);
+                let table = self.table_at(point);
+                let block = self.block_at(point);
+                if table != self.hover_table || block != self.hover_block {
                     self.hover_table = table;
+                    self.hover_block = block;
                     ctx.request_render();
                 }
             }
-            PointerEvent::Leave(_) if self.hover_table.is_some() => {
+            PointerEvent::Leave(_) if self.hover_table.is_some() || self.hover_block.is_some() => {
+                self.hover_block = None;
                 self.hover_table = None;
                 ctx.request_render();
             }
+            PointerEvent::Up(_) if self.block_drag.is_some() => {
+                let Some(drag) = self.block_drag.take() else { return };
+                let done = match drag.target {
+                    Some((target, after)) => self.editor.move_block_to(&drag.id, &target, after).map(drop),
+                    // A click on the handle selects the text of the block.
+                    None if !drag.moved
+                        && self.row_of(&drag.id).is_some_and(|row| self.rows[row].text != TextKind::None) =>
+                    {
+                        self.editor
+                            .focus(&Position::new(drag.id.clone(), 0, Affinity::After))
+                            .and_then(|()| self.editor.select_block())
+                    }
+                    None => Ok(()),
+                };
+                self.report(done);
+                self.changed(ctx);
+            }
             PointerEvent::Up(_) | PointerEvent::Cancel(_) => {
+                self.block_drag = None;
                 self.thumb_grip = None;
                 if std::mem::take(&mut self.dragging) {
                     // The selection is made, so the toolbar may show.
@@ -1855,6 +2011,32 @@ impl Widget for FolioView {
         }
         if focused && let Some(caret) = self.caret_rect() {
             fill(scene, accent, caret);
+        }
+        // The handle of the block under the pointer: six dots. While a
+        // block is dragged, a line shows where it would go.
+        let held = self.block_drag.as_ref().map(|drag| &drag.id).or(self.hover_block.as_ref());
+        if let Some(spot) = held.and_then(|id| self.spots().into_iter().find(|spot| &spot.id == id)) {
+            let rect = self.handle_rect(&spot);
+            let color = if self.block_drag.is_some() {
+                Color::from_rgb8(0x3b, 0x82, 0xf6)
+            } else {
+                Color::from_rgb8(0xb4, 0xba, 0xc4)
+            };
+            for dot in 0..6 {
+                let center =
+                    (rect.x0 + 2.5 + 5.0 * f64::from(dot % 2), rect.y0 + 4.0 + 5.0 * f64::from(dot / 2));
+                scene.fill(
+                    Fill::NonZero,
+                    Affine::IDENTITY,
+                    color,
+                    None,
+                    &masonry::kurbo::Circle::new(center, 1.5),
+                );
+            }
+        }
+        if let Some(drop) = self.drop_line() {
+            let blue = Color::from_rgb8(0x3b, 0x82, 0xf6);
+            scene.stroke(&Stroke::new(2.0), Affine::IDENTITY, blue, None, &drop);
         }
         if let Some((panel, buttons)) = self.toolbar() {
             // The selection toolbar. A button whose mark the selection
