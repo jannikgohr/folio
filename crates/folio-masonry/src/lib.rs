@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use folio_editor::{
     BufferSelection, Checker, CompletionMenu, CompletionSource, Editor, FindBar, Highlighter, Selection,
-    Severity, Token,
+    Severity, TableAxis, TableMenu, Token,
 };
 use folio_markdown::{Syntax, attr};
 use folio_model::{
@@ -115,6 +115,8 @@ struct Row {
     width: f64,
     /// The block is a table cell. Cells of one row stand side by side.
     cell: bool,
+    /// How the text is aligned in its width: `l`, `c`, `r` or `-`.
+    align: char,
     text: TextKind,
     /// The block's content, to make what it shows without the tree.
     content: Inline,
@@ -166,11 +168,21 @@ struct Placed {
 
 /// The lines of a table.
 struct Grid {
+    table: BlockId,
     x: f64,
     width: f64,
     columns: usize,
     /// The cells of each row of the table, as a range of rows.
     bands: Vec<Range<usize>>,
+}
+
+/// The handle of a row or a column of a table: a small bar next to the
+/// table that opens a menu.
+#[derive(Clone, Debug, PartialEq)]
+struct Handle {
+    table: BlockId,
+    axis: TableAxis,
+    index: usize,
 }
 
 /// A vertical bar in front of a quote, from its first row to its last.
@@ -222,6 +234,12 @@ pub struct FolioView {
     /// shows it.
     source: Option<Box<dyn CompletionSource>>,
     menu: CompletionMenu,
+    /// The menu of a row or a column of a table, and the handle it hangs
+    /// on.
+    table_menu: TableMenu,
+    menu_handle: Option<Handle>,
+    /// The table under the pointer, which shows its handles.
+    hover_table: Option<BlockId>,
     /// What colors code blocks, if the host has something.
     highlighter: Option<Box<dyn Highlighter>>,
     /// What checks prose as it is typed, and the text of each block as it
@@ -266,6 +284,9 @@ impl FolioView {
             checker: None,
             checked: IdMap::default(),
             menu: CompletionMenu::default(),
+            table_menu: TableMenu::default(),
+            menu_handle: None,
+            hover_table: None,
             access: HashMap::new(),
             laid_out: 0,
         }
@@ -302,6 +323,17 @@ impl FolioView {
     /// The completion menu.
     pub fn menu(&self) -> &CompletionMenu {
         &self.menu
+    }
+
+    /// The menu of a row or a column of a table.
+    pub fn table_menu(&self) -> &TableMenu {
+        &self.table_menu
+    }
+
+    /// Where the handles of the tables are that show them, in widget
+    /// coordinates: the rows first, then the columns.
+    pub fn table_handle_rects(&self) -> Vec<(TableAxis, usize, Rect)> {
+        self.handles().into_iter().map(|(handle, rect)| (handle.axis, handle.index, rect)).collect()
     }
 
     pub fn editor(&self) -> &Editor {
@@ -418,6 +450,7 @@ impl FolioView {
                 height: 0.0,
                 width: self.size.width - x - PADDING - SCROLLBAR,
                 cell: false,
+                align: '-',
                 text,
                 content: node.text.clone(),
                 shaded: matches!(node.kind.as_str(), kind::CODE_BLOCK | kind::OPAQUE | kind::FRONTMATTER),
@@ -449,7 +482,11 @@ impl FolioView {
                 // width. A row is as tall as its tallest cell.
                 let columns = node.children.iter().map(|row| row.children.len()).max().unwrap_or(0).max(1);
                 let column = width / columns as f64;
-                let mut grid = Grid { x, width, columns, bands: Vec::new() };
+                let mut grid = Grid { table: node.id.clone(), x, width, columns, bands: Vec::new() };
+                let aligns: Vec<char> = match node.attrs.get(attr::ALIGN) {
+                    Some(AttrValue::Str(align)) => align.chars().collect(),
+                    _ => Vec::new(),
+                };
                 let plain = |id: &BlockId, y: f64| Row {
                     id: id.clone(),
                     x,
@@ -457,6 +494,7 @@ impl FolioView {
                     height: 0.0,
                     width,
                     cell: false,
+                    align: '-',
                     text: TextKind::None,
                     content: Inline::new(),
                     shaded: false,
@@ -482,6 +520,7 @@ impl FolioView {
                             height,
                             width: cell_width,
                             cell: true,
+                            align: aligns.get(index).copied().unwrap_or('-'),
                             text: TextKind::Rich,
                             content: cell.text.clone(),
                             ..plain(&cell.id, 0.0)
@@ -646,13 +685,21 @@ impl FolioView {
                 let width = row.width;
                 let size = row.font_size();
                 let mut hasher = DefaultHasher::new();
-                (&shown.text, &shown.styles, size.to_bits(), width.to_bits()).hash(&mut hasher);
+                (&shown.text, &shown.styles, size.to_bits(), width.to_bits(), row.align).hash(&mut hasher);
                 let key = hasher.finish();
                 if self.laid.get(&row.id).is_some_and(|laid| laid.key == key) {
                     continue;
                 }
                 self.laid_out += 1;
-                let layout = Self::text_layout(fcx, lcx, &shown.text, size, &shown.styles, width);
+                let mut layout = Self::text_layout(fcx, lcx, &shown.text, size, &shown.styles, width);
+                let align = match row.align {
+                    'c' => Some(TextAlign::Center),
+                    'r' => Some(TextAlign::End),
+                    _ => None,
+                };
+                if let Some(align) = align {
+                    layout.align(Some(width as f32), align, TextAlignOptions::default());
+                }
                 let marker = match row.marker {
                     Marker::Bullet => Some("•".to_owned()),
                     Marker::Number(number) => Some(format!("{number}.")),
@@ -963,6 +1010,27 @@ impl FolioView {
         if let Some(handled) = self.find_key(key, shift, command, alt) {
             return handled;
         }
+        // The menu of a table takes the keys that walk it. Any other key
+        // closes it and means what it always means.
+        if self.table_menu.is_open() {
+            match key {
+                Key::Named(NamedKey::ArrowDown | NamedKey::ArrowUp) => {
+                    self.table_menu.step(*key == Key::Named(NamedKey::ArrowDown));
+                    return true;
+                }
+                Key::Named(NamedKey::Enter) => {
+                    let picked = self.table_menu.commit(&mut self.editor);
+                    self.report(picked);
+                    self.menu_handle = None;
+                    return true;
+                }
+                Key::Named(NamedKey::Escape) => {
+                    self.close_table_menu();
+                    return true;
+                }
+                _ => self.close_table_menu(),
+            }
+        }
         // An open menu takes the keys that walk it and pick from it.
         if self.menu.is_open() {
             let picked = match key {
@@ -1110,6 +1178,105 @@ impl FolioView {
     }
 
     /// Lay out again and draw, without moving to the caret unless asked.
+    /// The top and the bottom of each row of a table, in the document.
+    fn bands(&self, grid: &Grid) -> Vec<(f64, f64)> {
+        grid.bands
+            .iter()
+            .map(|band| {
+                let top = self.rows.get(band.start).map_or(0.0, |cell| cell.y - CELL_PAD);
+                let tallest = self.rows[band.clone()].iter().map(|cell| cell.height).fold(LINE, f64::max);
+                (top, top + tallest + CELL_PAD * 2.0)
+            })
+            .collect()
+    }
+
+    /// The handles of the table with the caret and of the one under the
+    /// pointer, with where they are in the widget.
+    fn handles(&self) -> Vec<(Handle, Rect)> {
+        let caret = self.editor.table_position().map(|position| position.table);
+        let mut handles = Vec::new();
+        for grid in &self.grids {
+            let shows = Some(&grid.table) == caret.as_ref() || Some(&grid.table) == self.hover_table.as_ref();
+            let bands = self.bands(grid);
+            let (true, Some((top, _))) = (shows, bands.first()) else { continue };
+            let handle = |axis, index| Handle { table: grid.table.clone(), axis, index };
+            for (index, (band_top, band_bottom)) in bands.iter().enumerate() {
+                let middle = (band_top + band_bottom) / 2.0 - self.scroll;
+                let rect = Rect::new(grid.x - 13.0, middle - 10.0, grid.x - 5.0, middle + 10.0);
+                handles.push((handle(TableAxis::Row, index), rect));
+            }
+            let column = grid.width / grid.columns as f64;
+            for index in 0..grid.columns {
+                let middle = grid.x + column * (index as f64 + 0.5);
+                let y = top - self.scroll;
+                let rect = Rect::new(middle - 14.0, y - 13.0, middle + 14.0, y - 5.0);
+                handles.push((handle(TableAxis::Column, index), rect));
+            }
+        }
+        handles
+    }
+
+    /// The table whose cells or handles are at a point of the widget.
+    fn table_at(&self, point: Point) -> Option<BlockId> {
+        self.grids.iter().find_map(|grid| {
+            let bands = self.bands(grid);
+            let (top, bottom) = (bands.first()?.0 - self.scroll, bands.last()?.1 - self.scroll);
+            let area = Rect::new(grid.x - 18.0, top - 18.0, grid.x + grid.width, bottom);
+            area.contains(point).then(|| grid.table.clone())
+        })
+    }
+
+    /// The panel of the open table menu and the height of one item.
+    fn table_menu_panel(&self) -> Option<(Rect, f64)> {
+        let open = self.menu_handle.as_ref().filter(|_| self.table_menu.is_open())?;
+        let (_, anchor) = self.handles().into_iter().find(|(handle, _)| handle == open)?;
+        let (width, row) = (190.0_f64.min(self.size.width - 24.0), LINE + 4.0);
+        let height = row * self.table_menu.items().len() as f64 + 8.0;
+        let x = anchor.x0.min(self.size.width - width - 12.0).max(8.0);
+        // Below the handle, or above it when there is no room below.
+        let y = if anchor.y1 + height + 4.0 > self.size.height && anchor.y0 - height - 4.0 >= 0.0 {
+            anchor.y0 - height - 4.0
+        } else {
+            anchor.y1 + 4.0
+        };
+        Some((Rect::new(x, y, x + width, y + height), row))
+    }
+
+    fn close_table_menu(&mut self) {
+        self.table_menu.close();
+        self.menu_handle = None;
+    }
+
+    /// A press while a table menu may be open or a handle may be under the
+    /// pointer. Returns whether the press was for one of them.
+    fn table_press(&mut self, point: Point) -> bool {
+        if let Some((panel, row)) = self.table_menu_panel() {
+            if panel.contains(point) {
+                let index = ((point.y - panel.y0 - 4.0) / row).floor().max(0.0) as usize;
+                let picked = self.table_menu.pick(&mut self.editor, index);
+                self.report(picked);
+                self.menu_handle = None;
+                return true;
+            }
+            self.close_table_menu();
+        }
+        let hit = self.handles().into_iter().find(|(_, rect)| rect.inflate(3.0, 3.0).contains(point));
+        let Some((handle, _)) = hit else { return false };
+        // The caret goes into the row or the column, and stays in its own
+        // column or row when it is in this table already.
+        let own = self.editor.table_position().filter(|position| position.table == handle.table);
+        let (row, column) = match handle.axis {
+            TableAxis::Row => (handle.index, own.map_or(0, |own| own.column)),
+            TableAxis::Column => (own.map_or(0, |own| own.row), handle.index),
+        };
+        let there = self.editor.go_to_table_cell(&handle.table, row, column).unwrap_or(false);
+        if there {
+            self.table_menu.open(&self.editor, handle.axis);
+            self.menu_handle = Some(handle);
+        }
+        true
+    }
+
     fn refresh(&mut self, ctx: &mut EventCtx<'_>) {
         self.laid_out = 0;
         let (fcx, lcx) = ctx.text_contexts();
@@ -1208,6 +1375,11 @@ impl Widget for FolioView {
                     self.refresh(ctx);
                     return;
                 }
+                // The handles of a table and the menu behind them.
+                if self.table_press(point) {
+                    self.changed(ctx);
+                    return;
+                }
                 // A click on the box of a task ticks it.
                 let in_document = point + Vec2::new(0.0, self.scroll);
                 let task = self.rows.iter().find(|row| {
@@ -1247,6 +1419,18 @@ impl Widget for FolioView {
                         self.changed(ctx);
                     }
                 }
+            }
+            PointerEvent::Move(PointerUpdate { current, .. }) => {
+                // The table under the pointer shows its handles.
+                let table = self.table_at(ctx.local_position(current.position));
+                if table != self.hover_table {
+                    self.hover_table = table;
+                    ctx.request_render();
+                }
+            }
+            PointerEvent::Leave(_) if self.hover_table.is_some() => {
+                self.hover_table = None;
+                ctx.request_render();
             }
             PointerEvent::Up(_) | PointerEvent::Cancel(_) => self.thumb_grip = None,
             _ => {}
@@ -1514,6 +1698,30 @@ impl Widget for FolioView {
         }
         if focused && let Some(caret) = self.caret_rect() {
             fill(scene, accent, caret);
+        }
+        // The handles of a table, and the one whose menu is open in blue.
+        for (handle, rect) in self.handles() {
+            let color = if self.menu_handle.as_ref() == Some(&handle) {
+                Color::from_rgb8(0x3b, 0x82, 0xf6)
+            } else {
+                Color::from_rgb8(0xc9, 0xce, 0xd6)
+            };
+            scene.fill(Fill::NonZero, Affine::IDENTITY, color, None, &rect.to_rounded_rect(4.0));
+        }
+        if let Some((panel, row)) = self.table_menu_panel() {
+            scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &panel.to_rounded_rect(6.0));
+            scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, line, None, &panel.to_rounded_rect(6.0));
+            let (fcx, lcx) = ctx.text_contexts();
+            for (index, item) in self.table_menu.items().iter().enumerate() {
+                let top = panel.y0 + 4.0 + row * index as f64;
+                if index == self.table_menu.highlight() {
+                    let band = Rect::new(panel.x0 + 4.0, top, panel.x1 - 4.0, top + row);
+                    let color = Color::from_rgb8(0xe3, 0xed, 0xfd);
+                    scene.fill(Fill::NonZero, Affine::IDENTITY, color, None, &band.to_rounded_rect(4.0));
+                }
+                let layout = Self::text_layout(fcx, lcx, item.label(), 14.0, &[], panel.width() - 24.0);
+                render_text(scene, Affine::translate((panel.x0 + 12.0, top + 3.0)), &layout, &brushes, true);
+            }
         }
         if let (true, Some(caret)) = (self.menu.is_open() && !self.menu.items().is_empty(), self.caret_rect())
         {
