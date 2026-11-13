@@ -33,7 +33,7 @@ use masonry::core::keyboard::{Key, KeyState, NamedKey};
 use masonry::core::{
     AccessCtx, AccessEvent, BoxConstraints, BrushIndex, ChildrenIds, EventCtx, Ime, LayoutCtx, PaintCtx,
     PointerButton, PointerButtonEvent, PointerEvent, PointerScrollEvent, PointerUpdate, PropertiesMut,
-    PropertiesRef, RegisterCtx, ScrollDelta, TextEvent, Widget, WidgetId, render_text,
+    PropertiesRef, RegisterCtx, ScrollDelta, TextEvent, Widget, WidgetId, WidgetMut, render_text,
 };
 use masonry::dpi::PhysicalPosition;
 use masonry::kurbo::{Affine, BezPath, Line, Point, Rect, Size, Stroke, Vec2};
@@ -97,6 +97,10 @@ pub enum FolioAction {
     Status { unsaved: bool, message: Option<String> },
     /// A link was activated with Ctrl and a click.
     OpenLink(String),
+    /// What the document gained since the last one of these, for the
+    /// other replicas. Only a view that was asked to share sends it, see
+    /// [`FolioView::with_sharing`].
+    Update(Vec<u8>),
 }
 
 /// What stands in front of a list item.
@@ -264,8 +268,10 @@ pub struct FolioView {
     column: Option<f32>,
     /// Text an input method is composing, and the caret inside it.
     preedit: Option<(String, usize)>,
-    /// The document as it was last saved or loaded.
-    saved: Vec<u8>,
+    /// The version of the document that was last saved or loaded.
+    saved: u64,
+    /// The view hands what the document gains to the host.
+    sharing: bool,
     /// When the file was last written, as far as this view knows: by its
     /// own save, or by someone else whose change it took in or told the
     /// user about.
@@ -320,11 +326,12 @@ pub struct FolioView {
 
 impl FolioView {
     pub fn new(editor: Editor, path: Option<PathBuf>) -> Self {
-        let saved = editor.doc().state_vector();
+        let saved = editor.doc().version();
         let on_disk = path.as_deref().and_then(written);
         FolioView {
             editor,
             path,
+            sharing: false,
             on_disk,
             rows: Vec::new(),
             index: IdMap::default(),
@@ -391,6 +398,34 @@ impl FolioView {
     pub fn with_assets(mut self, assets: impl Assets + 'static) -> Self {
         self.assets = Some(Box::new(assets));
         self
+    }
+
+    /// Send every change of the document to the host as a
+    /// [`FolioAction::Update`], for it to pass on to other replicas. What
+    /// comes back from them goes into [`FolioView::apply_update`].
+    pub fn with_sharing(mut self) -> Self {
+        self.sharing = true;
+        self.editor.doc().share_updates();
+        self
+    }
+
+    /// Take in an update from another replica.
+    pub fn apply_update(this: &mut WidgetMut<'_, Self>, update: &[u8]) {
+        let view = &mut *this.widget;
+        let applied = view.editor.apply_update(update).map(drop);
+        view.report(applied);
+        if view.editor.selection().is_none() {
+            // A replica that started empty has no caret yet.
+            let tree = view.editor.doc().tree();
+            let schema = view.editor.doc().schema().clone();
+            let first = tree.iter().find(|node| schema.spec(&node.kind).text != TextKind::None);
+            if let Some(first) = first {
+                let _ = view.editor.focus(&Position::new(first.id.clone(), 0, Affinity::After));
+            }
+        }
+        this.ctx.request_layout();
+        this.ctx.request_render();
+        this.ctx.request_accessibility_update();
     }
 
     /// Draw formulas with the host's renderer. Without one a formula
@@ -1156,7 +1191,7 @@ impl FolioView {
             None => "No file to save to".to_owned(),
             Some(path) => match self.editor.syntax().save(path, &self.editor.doc().tree().to_blocks()) {
                 Ok(()) => {
-                    self.saved = self.editor.doc().state_vector();
+                    self.saved = self.editor.doc().version();
                     self.on_disk = written(path);
                     self.unsaved = false;
                     format!("Saved {}", path.display())
@@ -1179,7 +1214,7 @@ impl FolioView {
             return false;
         }
         self.on_disk = now;
-        if self.editor.doc().state_vector() != self.saved {
+        if self.editor.doc().version() != self.saved {
             let message = "The file changed on disk. Saving replaces it".to_owned();
             self.actions.push(FolioAction::Status { unsaved: true, message: Some(message) });
             return false;
@@ -1187,7 +1222,7 @@ impl FolioView {
         let Ok(markdown) = std::fs::read_to_string(path) else { return false };
         let synced = self.editor.sync_markdown(&markdown);
         // What came from the file is not something to save.
-        self.saved = self.editor.doc().state_vector();
+        self.saved = self.editor.doc().version();
         match synced {
             Ok(true) => {
                 let message = Some(format!("Reloaded {}", path.display()));
@@ -1454,7 +1489,12 @@ impl FolioView {
         if let Some(text) = self.copied.take() {
             ctx.set_clipboard(text);
         }
-        let unsaved = self.editor.doc().state_vector() != self.saved;
+        if self.sharing {
+            // What the others have not seen yet.
+            let updates = self.editor.doc().take_updates();
+            self.actions.extend(updates.into_iter().map(FolioAction::Update));
+        }
+        let unsaved = self.editor.doc().version() != self.saved;
         if unsaved != self.unsaved {
             self.unsaved = unsaved;
             self.actions.push(FolioAction::Status { unsaved, message: None });
@@ -1821,6 +1861,12 @@ pub fn open(markdown: &str) -> Editor {
 
 /// The same with the inline syntax of the host, which is also the syntax
 /// the file is saved in.
+/// An editor on a document with nothing in it, not even an empty line:
+/// a replica that is about to get its content from another one.
+pub fn open_replica(syntax: Syntax) -> Editor {
+    Editor::with_syntax(Doc::new(Arc::new(Schema::core())), syntax)
+}
+
 pub fn open_with(markdown: &str, syntax: Syntax) -> Editor {
     let mut doc = Doc::new(Arc::new(Schema::core()));
     let mut blocks = syntax.import(markdown);

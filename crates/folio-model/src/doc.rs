@@ -118,6 +118,19 @@ pub struct Doc {
     /// What changed in Yrs since the cache was last brought up to date.
     /// Observers fill it on every transaction, local or not.
     stale: Arc<Mutex<Stale>>,
+    /// What the document did since it was made, for the host to follow.
+    outbox: Arc<Mutex<Outbox>>,
+}
+
+#[derive(Default)]
+struct Outbox {
+    /// Counts every transaction that changed something, whoever made it.
+    version: u64,
+    /// Whether updates are kept for the host to send on.
+    sharing: bool,
+    /// The updates of the transactions that did not come from another
+    /// replica, oldest first.
+    updates: Vec<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -177,7 +190,16 @@ impl Doc {
         root.observe_deep("folio-cache", move |_, _| {
             seen.lock().expect("no reader panics while it holds the lock").root = true;
         });
-        Doc { ydoc, blocks, root, schema, undo, cache: RefCell::default(), stale }
+        let outbox = Arc::new(Mutex::new(Outbox::default()));
+        let out = outbox.clone();
+        ydoc.observe_transaction_cleanup("folio-version", move |_, event| {
+            // A transaction that only read leaves both as they were.
+            if event.before_state != event.after_state || !event.delete_set.is_empty() {
+                out.lock().expect("no reader panics while it holds the lock").version += 1;
+            }
+        })
+        .expect("nothing else holds the new document");
+        Doc { ydoc, blocks, root, schema, undo, cache: RefCell::default(), stale, outbox }
     }
 
     pub fn schema(&self) -> &Arc<Schema> {
@@ -289,6 +311,45 @@ impl Doc {
 
     pub fn contains(&self, id: &BlockId) -> bool {
         self.blocks.contains_key(&self.ydoc.transact(), id.as_str())
+    }
+
+    /// A number that grows with every change to the document: a local
+    /// edit, an undo, an update from another replica. Two readings that
+    /// are equal mean that nothing happened between them. Deleting text
+    /// counts, which the state vector does not show.
+    pub fn version(&self) -> u64 {
+        self.outbox.lock().expect("no reader panics while it holds the lock").version
+    }
+
+    /// Start keeping what the document gains for [`take_updates`]. A
+    /// replica that joins later gets the whole document from
+    /// [`encode_update`].
+    ///
+    /// [`take_updates`]: Self::take_updates
+    /// [`encode_update`]: Self::encode_update
+    pub fn share_updates(&self) {
+        let mut outbox = self.outbox.lock().expect("no reader panics while it holds the lock");
+        if std::mem::replace(&mut outbox.sharing, true) {
+            return;
+        }
+        // Writing an update out costs a little on every change, so it
+        // only happens once someone wants them.
+        let out = self.outbox.clone();
+        let remote = yrs::Origin::from(Origin::Remote.as_str());
+        let observed = self.ydoc.observe_update_v1("folio-outbox", move |txn, event| {
+            if txn.origin() != Some(&remote) {
+                let mut out = out.lock().expect("no reader panics while it holds the lock");
+                out.updates.push(event.update.clone());
+            }
+        });
+        outbox.sharing = observed.is_ok();
+    }
+
+    /// The updates since the last call, for the other replicas: every
+    /// change that was made here, undo included. What came from another
+    /// replica is not among them.
+    pub fn take_updates(&self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.outbox.lock().expect("no reader panics while it holds the lock").updates)
     }
 
     pub fn state_vector(&self) -> Vec<u8> {
@@ -520,11 +581,21 @@ impl Edit<'_> {
                 .blocks
                 .iter()
                 .filter(|(parent, block)| {
-                    !doomed.contains(*parent) && block.children.iter().any(|child| doomed.contains(child))
+                    // Most blocks have no children, and most calls remove
+                    // one block. Both are checked without hashing.
+                    let lists = match ids {
+                        [only] if doomed.len() == 1 => block.children.contains(only),
+                        _ => block.children.iter().any(|child| doomed.contains(child)),
+                    };
+                    lists && !doomed.contains(*parent)
                 })
                 .map(|(parent, _)| parent.clone())
                 .collect();
-            (cache.raw.root.iter().any(|child| doomed.contains(child)), parents)
+            let in_root = match ids {
+                [only] if doomed.len() == 1 => cache.raw.root.contains(only),
+                _ => cache.raw.root.iter().any(|child| doomed.contains(child)),
+            };
+            (in_root, parents)
         };
         let mut arrays = Vec::new();
         if in_root {

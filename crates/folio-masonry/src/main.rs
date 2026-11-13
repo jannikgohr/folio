@@ -4,7 +4,7 @@
 use folio_editor::{
     Assets, Checker, CompletionItem, CompletionSource, Finding, Picture, Segment, Severity, TriggerKind,
 };
-use folio_masonry::{FolioAction, FolioView, open};
+use folio_masonry::{FolioAction, FolioView, open, open_replica};
 use masonry::core::{ErasedAction, NewWidget, WidgetId};
 use masonry::theme::default_property_set;
 use masonry_winit::app::{AppDriver, DriverCtx, MasonryState, NewWindow, WindowId};
@@ -16,11 +16,14 @@ use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
 mod math;
+mod share;
 
 const SAMPLE: &str = include_str!("sample.md");
 
 struct Driver {
     editor: WidgetId,
+    /// Where updates for the other demo go, when there is one.
+    share: Option<std::sync::mpsc::Sender<Vec<u8>>>,
     /// The window title without the marks for unsaved changes.
     title: String,
 }
@@ -33,6 +36,27 @@ impl AppDriver for Driver {
         _: WidgetId,
         action: ErasedAction,
     ) {
+        let action = match action.downcast::<share::Net>() {
+            // From the other demo: its updates go into the document, and
+            // when it has just arrived it gets the whole of this one.
+            Ok(net) => {
+                let whole = ctx.render_root(window).edit_widget(self.editor, |mut widget| {
+                    let mut view = widget.downcast::<FolioView>();
+                    match *net {
+                        share::Net::Update(update) => {
+                            FolioView::apply_update(&mut view, &update);
+                            None
+                        }
+                        share::Net::Connected => view.widget.editor().doc().encode_update(None).ok(),
+                    }
+                });
+                if let (Some(whole), Some(share)) = (whole, &self.share) {
+                    let _ = share.send(whole);
+                }
+                return;
+            }
+            Err(action) => action,
+        };
         let Ok(action) = action.downcast::<FolioAction>() else { return };
         match *action {
             // The title says whether there is something to save and what
@@ -43,6 +67,11 @@ impl AppDriver for Driver {
                 ctx.window(window).handle().set_title(&format!("{mark}{}{message}", self.title));
             }
             FolioAction::OpenLink(href) => open_link(&href),
+            FolioAction::Update(update) => {
+                if let Some(share) = &self.share {
+                    let _ = share.send(update);
+                }
+            }
         }
     }
 
@@ -167,7 +196,23 @@ fn open_link(href: &str) {
 }
 
 fn main() {
-    let path = std::env::args_os().nth(1).map(PathBuf::from);
+    // `--listen address` and `--connect address` share the document with
+    // another demo. Anything else is the file to open.
+    let mut args = std::env::args_os().skip(1);
+    let (mut path, mut role) = (None, None);
+    while let Some(arg) = args.next() {
+        let address = |args: &mut dyn Iterator<Item = std::ffi::OsString>| {
+            args.next().and_then(|address| address.into_string().ok()).unwrap_or_else(|| {
+                eprintln!("an address such as 127.0.0.1:7878 is missing");
+                std::process::exit(2);
+            })
+        };
+        match arg.to_str() {
+            Some("--listen") => role = Some(share::Role::Listen(address(&mut args))),
+            Some("--connect") => role = Some(share::Role::Connect(address(&mut args))),
+            _ => path = Some(PathBuf::from(arg)),
+        }
+    }
     let markdown = match &path {
         Some(path) => match std::fs::read_to_string(path) {
             Ok(markdown) => markdown,
@@ -180,6 +225,12 @@ fn main() {
         },
         None => SAMPLE.to_owned(),
     };
+    // The demo that connects without a file of its own starts with
+    // nothing and gets the document of the other one.
+    let editor_state = match (&role, &path) {
+        (Some(share::Role::Connect(_)), None) => open_replica(folio_markdown::Syntax::standard()),
+        _ => open(&markdown),
+    };
     let title = match &path {
         Some(path) => format!("Folio: {}", path.display()),
         None => "Folio".to_owned(),
@@ -191,19 +242,23 @@ fn main() {
             false => folder.to_owned(),
         });
     let files = Files { folder: folder.clone(), pictures: RefCell::default() };
-    let view = FolioView::new(open(&markdown), path)
+    let view = FolioView::new(editor_state, path)
         .with_completions(Notes { folder })
         .with_assets(files)
         .with_math(math::Typst::new())
         .with_checker(Doubles);
+    let view = if role.is_some() { view.with_sharing() } else { view };
     let editor = WidgetId::next();
     // The view scrolls its own content, so it is the whole window.
     let root = NewWidget::new_with_id(view, editor);
     let window = Window::default_attributes().with_title(title.clone());
-    masonry_winit::app::run(
-        masonry_winit::app::EventLoop::with_user_event(),
-        vec![NewWindow::new(window, root.erased())],
-        Driver { editor, title },
+    let event_loop = masonry_winit::app::EventLoop::with_user_event().build().unwrap();
+    let window_id = WindowId::next();
+    let share = role.map(|role| share::start(role, event_loop.create_proxy(), window_id, editor));
+    masonry_winit::app::run_with(
+        event_loop,
+        vec![NewWindow::new_with_id(window_id, window, root.erased())],
+        Driver { editor, share, title },
         default_property_set(),
     )
     .unwrap();
