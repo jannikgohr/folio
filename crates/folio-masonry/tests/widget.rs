@@ -225,3 +225,61 @@ fn a_screen_reader_gets_blocks_text_and_the_caret() {
     let selection = root.text_selection().expect("the caret is told");
     assert_eq!(selection.text(), "e");
 }
+
+/// A note of about a megabyte: over twenty thousand blocks.
+fn large_note() -> String {
+    let mut out = String::new();
+    let mut n = 0;
+    while out.len() < 1_000_000 {
+        out.push_str(&format!(
+            "## Section {n}\n\nA paragraph with **bold** and a [link](https://example.com/{n}), long enough to wrap around once on a narrow screen.\n\n- An item\n  - A nested item\n- [ ] A task\n\n"
+        ));
+        n += 1;
+    }
+    out
+}
+
+#[test]
+fn a_large_note_lays_out_only_what_is_on_the_screen() {
+    use std::time::Instant;
+
+    let markdown = large_note();
+    let start = Instant::now();
+    let mut harness = harness(&markdown);
+    let opened = start.elapsed();
+    let blocks = harness.root_widget().editor().doc().tree().iter().count();
+    assert!(blocks > 20_000, "{blocks} blocks");
+    let laid = harness.root_widget().laid_count();
+    assert!(laid < 150, "{laid} of {blocks} blocks are laid out");
+
+    let start = Instant::now();
+    harness.keyboard_type_chars("x");
+    let typed = start.elapsed();
+    assert_eq!(harness.root_widget().laid_out(), 1, "typing lays out one block");
+
+    // The wheel scrolls, and the caret stays where it was in the text.
+    harness.mouse_move(Point::new(300.0, 300.0));
+    harness.mouse_wheel(masonry::kurbo::Vec2::new(0.0, -2000.0));
+    assert!(harness.root_widget().scroll() > 1000.0, "scrolled to {}", harness.root_widget().scroll());
+    assert!(harness.root_widget().laid_count() < 150);
+    assert!(state(&harness).starts_with("## x|Section 0"));
+
+    // Typing brings the caret back onto the screen.
+    harness.keyboard_type_chars("y");
+    assert!(harness.root_widget().scroll() < 50.0);
+
+    // Ctrl+End is not bound, so walk down with Page Down.
+    let start = Instant::now();
+    for _ in 0..20 {
+        named(&mut harness, NamedKey::PageDown);
+    }
+    let paged = start.elapsed() / 20;
+    assert!(harness.root_widget().scroll() > 5000.0, "paged to {}", harness.root_widget().scroll());
+
+    println!("open {opened:?}, type {typed:?}, page down {paged:?}");
+    // Timings only mean something with optimizations on.
+    if !cfg!(debug_assertions) {
+        assert!(opened.as_millis() < 1000, "opening took {opened:?}");
+        assert!(typed.as_millis() < 8, "a key took {typed:?}");
+    }
+}

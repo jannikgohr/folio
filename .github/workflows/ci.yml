@@ -28,3 +28,5 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets
       - run: cargo test --workspace
+      # A note of one megabyte: fails when opening it or a key in it got slow.
+      - run: cargo run --release -p folio-editor --example bench -- --check

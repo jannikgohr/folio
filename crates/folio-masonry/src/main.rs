@@ -4,7 +4,6 @@
 use folio_masonry::{FolioAction, FolioView, open};
 use masonry::core::{ErasedAction, NewWidget, WidgetId};
 use masonry::theme::default_property_set;
-use masonry::widgets::Portal;
 use masonry_winit::app::{AppDriver, DriverCtx, MasonryState, NewWindow, WindowId};
 use masonry_winit::winit::window::Window;
 use std::path::PathBuf;
@@ -86,11 +85,12 @@ fn main() {
     };
     let view = FolioView::new(open(&markdown), path);
     let editor = WidgetId::next();
-    let root = Portal::new(NewWidget::new_with_id(view, editor)).constrain_horizontal(true);
+    // The view scrolls its own content, so it is the whole window.
+    let root = NewWidget::new_with_id(view, editor);
     let window = Window::default_attributes().with_title(title.clone());
     masonry_winit::app::run(
         masonry_winit::app::EventLoop::with_user_event(),
-        vec![NewWindow::new(window, NewWidget::new(root).erased())],
+        vec![NewWindow::new(window, root.erased())],
         Driver { editor, title },
         default_property_set(),
     )
