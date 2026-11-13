@@ -139,7 +139,7 @@ Status: done. The tests of these mindstream-notes plugins run against Folio: aut
 
 - Slash menu (done: `/` at the start of a block opens the completion menu with commands that turn the block into another kind or put a divider or a table in. A host adds items of its own)
 - Selection toolbar and link popover (done: a selection of text shows buttons for bold, italic, strike, code and link, each shaded when the selection has the mark. The link button and Ctrl+K open a popover that takes an address. It makes the selection a link, changes the link at the caret or removes it)
-- Block handles with drag to reorder
+- Block handles with drag to reorder (done: the block under the pointer shows a handle. A drag moves the block with everything below it in front of or behind another block, and a line shows where. A click selects the text of the block. Open: scrolling while a drag is at the edge of the window, and a menu on the handle)
 - Table controls like Milkdown's (done in part: a table shows a handle for each row and column while the caret or the pointer is at it. A handle opens a menu to insert, move and delete rows and columns, to align a column and to delete the table. The widget draws the alignment. Open: dragging a handle to move a row or column, and buttons on the lines between cells)
 - Images and other assets through the host trait
 - Math with `mitex` and Typst

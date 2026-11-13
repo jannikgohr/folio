@@ -792,6 +792,69 @@ impl Editor {
         })
     }
 
+    /// Where `block` would go if it were dropped next to `target`: the new
+    /// parent and the index there, counted after the block left its place.
+    /// `None` when it cannot go there: a block does not move into itself,
+    /// and rows and cells stay in their table.
+    fn drop_place(
+        &self,
+        outline: &Outline,
+        block: &BlockId,
+        target: &BlockId,
+        after: bool,
+    ) -> Option<(Option<BlockId>, u32)> {
+        let row = outline.row(block).ok()?;
+        // Next to a cell means next to its table.
+        let target = outline.outer(outline.row(target).ok()?);
+        if row.is(kind::TABLE_ROW) || row.is(kind::TABLE_CELL) || row.id == target.id {
+            return None;
+        }
+        // The target must not be inside the block.
+        let mut up = target.parent.as_ref();
+        while let Some(parent) = up {
+            if parent == &row.id {
+                return None;
+            }
+            up = outline.row(parent).ok()?.parent.as_ref();
+        }
+        let schema = self.doc.schema();
+        let rule = match &target.parent {
+            Some(parent) => &schema.spec(&outline.row(parent).ok()?.kind).children,
+            None => schema.root(),
+        };
+        if !schema.accepts(rule, &row.kind) {
+            return None;
+        }
+        let mut index = target.index + u32::from(after);
+        if row.parent == target.parent && row.index < target.index {
+            index -= 1;
+        }
+        // Where it is already.
+        (row.parent != target.parent || row.index != index).then(|| (target.parent.clone(), index))
+    }
+
+    /// Whether [`move_block_to`](Self::move_block_to) would move anything.
+    pub fn can_move_block_to(&self, block: &BlockId, target: &BlockId, after: bool) -> bool {
+        self.drop_place(&Outline::of(&self.doc), block, target, after).is_some()
+    }
+
+    /// Move a block with everything below it in front of another block or
+    /// behind it, as a sibling of that block. This is what a drag on a
+    /// block handle does. The selection stays in its text. Returns whether
+    /// the block moved.
+    pub fn move_block_to(&mut self, block: &BlockId, target: &BlockId, after: bool) -> Result<bool> {
+        let Some((parent, index)) = self.drop_place(&Outline::of(&self.doc), block, target, after) else {
+            return Ok(false);
+        };
+        self.change(false, |editor| {
+            let selection = editor.selection();
+            let parent = parent.as_ref().map_or(Parent::Root, Parent::Block);
+            editor.doc.edit(Origin::Local, |edit| edit.move_block(block, parent, index))?;
+            editor.keep_selection(selection)?;
+            Ok(true)
+        })
+    }
+
     /// Change the kind of the block that has the caret and set its
     /// attributes. Children the new kind cannot hold move out behind it.
     pub fn turn_into(&mut self, kind: &str, attrs: Attrs) -> Result<()> {
