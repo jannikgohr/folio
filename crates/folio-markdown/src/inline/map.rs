@@ -30,6 +30,11 @@ impl OffsetMap {
         self.units.last().map_or(0, |unit| unit.content + unit.len)
     }
 
+    /// The buffer bytes of each content unit, in the order of the units.
+    pub fn sources(&self) -> impl Iterator<Item = &Range<usize>> {
+        self.units.iter().map(|unit| &unit.src)
+    }
+
     pub fn buffer_len(&self) -> usize {
         self.buffer_len
     }

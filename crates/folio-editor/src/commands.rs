@@ -116,6 +116,67 @@ impl Editor {
         Ok(if key(&anchor)? <= key(&head)? { (anchor, head) } else { (head, anchor) })
     }
 
+    /// Move the head of the selection one character back or forward, into
+    /// the neighboring block at the edge of this one. With `extend` the
+    /// anchor stays where it is. Without it a range collapses to the end
+    /// the movement points at.
+    pub fn move_caret(&mut self, forward: bool, extend: bool) -> Result<()> {
+        self.end_typing();
+        let selection = self.selection().ok_or(EditorError::NoFocus)?;
+        let buffer = self.buffer.as_ref().ok_or(EditorError::NoFocus)?;
+        let (text, own) = (buffer.text(), buffer.selection());
+        if !extend && !selection.is_caret() {
+            if self.far_anchor.is_none() {
+                let range = own.range();
+                let caret = if forward { range.end } else { range.start };
+                return self.set_selection(crate::BufferSelection::caret(caret));
+            }
+            let outline = Outline::of(&self.doc);
+            let (start, end) = self.ordered_selection(&outline)?;
+            return self.place(&Selection::caret(if forward { end } else { start }));
+        }
+        let next = if forward {
+            text[own.head..].chars().next().map(|c| own.head + c.len_utf8())
+        } else {
+            text[..own.head].chars().next_back().map(|c| own.head - c.len_utf8())
+        };
+        if let Some(head) = next {
+            let buffer = self.buffer.as_mut().ok_or(EditorError::NoFocus)?;
+            let anchor = if extend { own.anchor } else { head };
+            return buffer.set_selection(&self.doc, crate::BufferSelection { anchor, head }).map(|()| {
+                if !extend {
+                    self.far_anchor = None;
+                }
+            });
+        }
+        // The edge of the block: go on in the next block that has text.
+        let outline = Outline::of(&self.doc);
+        let at = outline.find(&selection.head.block)?;
+        let has_text = |row: &&Row| text_kind(&self.doc, &row.kind) != TextKind::None;
+        let neighbor = if forward {
+            outline.rows[at + 1..].iter().find(has_text)
+        } else {
+            outline.rows[..at].iter().rev().find(has_text)
+        };
+        let Some(neighbor) = neighbor else { return Ok(()) };
+        let offset = if forward { 0 } else { u32::MAX };
+        let head = Position::new(neighbor.id.clone(), offset, folio_model::Affinity::After);
+        let anchor = if extend { selection.anchor } else { head.clone() };
+        self.place(&Selection { anchor, head })
+    }
+
+    /// Select the whole document.
+    pub fn select_all(&mut self) -> Result<()> {
+        let outline = Outline::of(&self.doc);
+        let mut texts = outline.rows.iter().filter(|row| text_kind(&self.doc, &row.kind) != TextKind::None);
+        let Some(first) = texts.next() else { return Ok(()) };
+        let last = texts.next_back().unwrap_or(first);
+        self.select(&Selection {
+            anchor: Position::new(first.id.clone(), 0, folio_model::Affinity::After),
+            head: Position::new(last.id.clone(), u32::MAX, folio_model::Affinity::After),
+        })
+    }
+
     /// Type text over the selection.
     pub fn insert(&mut self, text: &str) -> Result<()> {
         if self.has_range() && self.far_anchor.is_some() {
