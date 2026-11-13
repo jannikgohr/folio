@@ -42,8 +42,8 @@ Markdown markers alone cannot do this. Emphasis cannot start or end at a space, 
 | code | `` `a` `` | `<code>a</code>` |
 | link | `[a](href "title")` | `<span data-mark="link" data-href="…">a</span>` |
 | mention | `@alice` | `<span data-atom="mention" data-user="alice"></span>` |
-| any other mark | | `<span data-mark="name" data-key="value">a</span>` |
-| any atom without syntax | | `<span data-atom="kind" data-key="value"></span>` |
+| any other mark |  | `<span data-mark="name" data-key="value">a</span>` |
+| any atom without syntax |  | `<span data-atom="kind" data-key="value"></span>` |
 | any character | `a`, `\*` | `&#42;` |
 
 `<b>`, `<i>` and `<s>` are read as well. Obsidian and GitHub render the named tags as the same formatting and show the content of a span unstyled. This rests on their documented HTML support and still needs a check in both, see the open checks in the plan.
@@ -128,15 +128,16 @@ The selection is a pair of positions, anchor and head, which may be in different
 | Backspace at the start | Joins the block to the one before | A heading or a top-level list item becomes a paragraph first. A nested item moves out. The first block of a quote leaves the quote. A divider in front is removed |
 | Delete at the end | Joins the next block to this one | A divider behind is removed |
 | Tab, Shift+Tab | Makes the block the last child of the one before, or moves it out behind its parent | On the way out the siblings below come along as children, so no line moves on the screen |
-| Move up, move down | Swaps the block with a sibling | |
+| Move up, move down | Swaps the block with a sibling | A table cell stays where it is |
+| In a table | Tab and Shift+Tab go to the next and the previous cell, Enter to the cell below | Behind the last cell and below the last row the table grows by a row. Backspace and Delete do not join cells |
 | Ctrl+Enter | Starts a paragraph behind the block | This is the way out of a code block from anywhere in it |
-| Ctrl+Shift+Enter | Starts a paragraph in front of the block | |
+| Ctrl+Shift+Enter | Starts a paragraph in front of the block |  |
 
 Down on the last line of a code block that ends the document also starts a paragraph below it, and Up on the first line of one that opens the document starts a paragraph above it. Backspace in an empty code block turns it into a paragraph. Tiptap leaves code the same three ways, and Typora uses Ctrl+Enter.
 
-A selection across blocks is deleted by joining the end of the last block to the start of the first. Children of a deleted block that lie behind the selection move up behind the first block.
+A selection across blocks is deleted by joining the end of the last block to the start of the first. Children of a deleted block that lie behind the selection move up behind the first block. With a table in the selection only text goes and every block stays, since removing cells would leave rows of different lengths.
 
-Markdown typed at the start of a paragraph changes the block: `# ` to `###### ` make a heading, `- `, `* ` and `+ ` a list item, `1. ` a numbered item, `> ` a quote. `[ ] ` at the start of a list item makes it a task. A paragraph that says ` ```rust ` becomes a code block on Enter, and `---` becomes a divider. The typed characters are their own undo group, so one undo brings them back as text.
+Markdown typed at the start of a paragraph changes the block: `# ` to `###### ` make a heading, `- `, `* ` and `+ ` a list item, `1. ` a numbered item, `> ` a quote. `[ ] ` at the start of a list item makes it a task. A paragraph that says ` ```rust ` becomes a code block on Enter, `---` becomes a divider, and a line of cells such as `| a | b |` becomes a table with that head. The typed characters are their own undo group, so one undo brings them back as text.
 
 A mark toggle turns the mark on over the selection, or off when all of it has the mark. Blanks at both ends of the selection keep their marks as they are, so the result can be written with Markdown markers. At a caret it writes the pair of markers around the caret, so what is typed next has the mark. The same key again takes an empty pair away.
 
@@ -169,6 +170,7 @@ Saving normalizes to one output style. A file may change once when first saved.
 | Fenced or indented code | `code_block` with `info` |
 | Thematic break | `divider` |
 | `---`, lines, `---` at the start of the file | `frontmatter` |
+| GFM table | `table` with `align`, holding `table_row` blocks of `table_cell` blocks |
 | HTML block, footnote definition | `opaque`, which keeps its source |
 | A line that holds `<br>` | `paragraph` without text |
 
@@ -176,7 +178,8 @@ Saving normalizes to one output style. A file may change once when first saved.
 - A numbered item carries `start` when it begins a list that does not start at 1, or that follows another numbered list directly. On export the second of two such lists uses `)` after its numbers, which is how CommonMark tells them apart.
 - `[ ]` and `[x]` at the start of an item make it a task. A task without text is written `- [ ] <br>`.
 - Link reference definitions are resolved. `[text][label]` comes out as `[text](url)` and the definition is gone.
-- A table is a paragraph that keeps its text until slice 8 models tables. For that reason `\|` is not an escape.
+- The first row of a table is its head. A cell holds inline content on one line. In a file every pipe in a cell is written `\|`, also inside code, as GFM reads it. Rows that are shorter than the widest one are filled up with empty cells.
+- A list item without text is written `- <br>`.
 - Math is stored as LaTeX. `mitex` converts it to Typst for rendering. A formula that fails to convert shows its source and an error. Until milestone two it is text.
 - Mermaid blocks are plain code blocks for now.
 

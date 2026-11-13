@@ -95,6 +95,20 @@ pub fn canonical(blocks: &[Block]) -> Vec<Block> {
             kind::CODE_BLOCK if info(&block).is_empty() => {
                 block.attrs.remove(attr::INFO);
             }
+            kind::TABLE => {
+                // Every row has as many cells as the widest one.
+                let columns = columns(&block);
+                for row in &mut block.children {
+                    while row.kind == kind::TABLE_ROW && row.children.len() < columns {
+                        row.children.push(Block::new(kind::TABLE_CELL));
+                    }
+                }
+                let align = alignment(&block, columns);
+                block.attrs.remove(attr::ALIGN);
+                if align.chars().any(|c| c != '-') {
+                    block.attrs.insert(attr::ALIGN.to_owned(), AttrValue::Str(align));
+                }
+            }
             _ => {}
         }
         out.push(block);
@@ -133,6 +147,21 @@ fn info(block: &Block) -> &str {
         Some(AttrValue::Str(info)) => info,
         _ => "",
     }
+}
+
+/// How many columns a table has: the cells of its widest row.
+fn columns(table: &Block) -> usize {
+    table.children.iter().map(|row| row.children.len()).max().unwrap_or(0)
+}
+
+/// The alignment of each column as one letter, `-` where none is set.
+fn alignment(table: &Block, columns: usize) -> String {
+    let set = match table.attrs.get(attr::ALIGN) {
+        Some(AttrValue::Str(align)) => align.as_str(),
+        _ => "",
+    };
+    let known = set.chars().map(|c| if "lcr".contains(c) { c } else { '-' });
+    known.chain(std::iter::repeat('-')).take(columns).collect()
 }
 
 /// The numbering of the ordered list being written.
@@ -225,6 +254,25 @@ fn write_block(block: &Block, numbering: Option<&Numbering>, out: &mut Vec<Strin
             out.push(fence);
         }
         kind::DIVIDER => out.push("---".to_owned()),
+        kind::TABLE => {
+            let columns = columns(block).max(1);
+            let line = |cells: Vec<String>| format!("| {} |", cells.join(" | "));
+            for (index, row) in block.children.iter().enumerate() {
+                let mut cells: Vec<String> = row.children.iter().map(|cell| cell_text(&cell.text)).collect();
+                cells.resize(columns, String::new());
+                out.push(line(cells));
+                if index == 0 {
+                    // The line below the head says how the columns align.
+                    let rule = |c: char| match c {
+                        'l' => ":---",
+                        'c' => ":---:",
+                        'r' => "---:",
+                        _ => "---",
+                    };
+                    out.push(line(alignment(block, columns).chars().map(|c| rule(c).to_owned()).collect()));
+                }
+            }
+        }
         kind::FRONTMATTER => {
             out.push("---".to_owned());
             out.extend(block.text.plain_text().split('\n').map(str::to_owned));
@@ -257,12 +305,13 @@ fn write_item(block: &Block, numbering: Option<&Numbering>, out: &mut Vec<String
             reads_as(&format!("- {task}{}", text.replace('\n', "\n  ")), &expected)
         };
         text(&block.text, &fits, false)
-    } else if !task.is_empty() || !block.children.is_empty() {
-        // An item cannot start with an empty line and go on below it, and a
-        // task needs something behind its box.
-        EMPTY.to_owned()
     } else {
-        String::new()
+        // An item without text gets the mark for no text. A bare `-` would
+        // do in most places, but an item cannot start with an empty line
+        // and go on below it, a task needs something behind its box, and
+        // the block parser ends the wrong list after a bare `-` that closes
+        // a loose list inside a quote.
+        EMPTY.to_owned()
     };
     let lines = own.split('\n').map(str::to_owned).collect();
     indent(lines, &format!("{marker}{task}"), &rest, out);
@@ -284,6 +333,19 @@ fn write_item(block: &Block, numbering: Option<&Numbering>, out: &mut Vec<String
 
 fn text(content: &Inline, fits: &dyn Fn(&str) -> bool, single_line: bool) -> String {
     serialize_text(content, &Shape { fits, single_line })
+}
+
+/// The text of a table cell: one line, with every pipe escaped.
+fn cell_text(content: &Inline) -> String {
+    let fits = |text: &str| {
+        let cell = Raw::source(kind::TABLE_CELL, text);
+        let row = Raw { children: vec![cell], ..Raw::source(kind::TABLE_ROW, "") };
+        let row = Raw { text: super::import::RawText::None, ..row };
+        let table =
+            Raw { children: vec![row], text: super::import::RawText::None, ..Raw::source(kind::TABLE, "") };
+        reads_as(&format!("| {} |\n| --- |", text.replace('|', "\\|")), &table)
+    };
+    text(content, &fits, true).replace('|', "\\|")
 }
 
 /// Whether `markdown` imports as exactly this one block.

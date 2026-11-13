@@ -43,7 +43,7 @@ Status: done. `crates/folio-markdown/tests/inline.rs` and `crates/folio-editor/t
 
 Exit test: the CommonMark spec examples that Folio models import to the expected tree. Export then import is the identity over the mindstream-notes docs folder and a sample of real notes.
 
-Status: done. 603 of the 652 spec examples import as the spec says and the rest differ on purpose. Export then import is the identity for generated trees, for the 53 mindstream-notes documents and for about 2,000 Markdown files from a `node_modules` folder. Tables stay paragraphs until slice 8. Hard breaks stay literal text, see the design.
+Status: done. 603 of the 652 spec examples import as the spec says and the rest differ on purpose. Export then import is the identity for generated trees, for the 53 mindstream-notes documents and for about 2,000 Markdown files from a `node_modules` folder. Hard breaks stay literal text, see the design.
 
 ### Slice 4: editing commands
 
@@ -124,7 +124,7 @@ Still slow, and known: a change to the shape of the document, such as Enter, rea
 - Diagnostics from the host, drawn as underlines that follow edits, with fixes (done: the editor hands out the prose block by block and takes findings back, also late ones. A finding follows its text and is dropped when the text changes. Ctrl+. takes a fix)
 - Find and replace (done: matching in the content with case, whole word, regular expression and keep-case options, a find bar as a state machine in `folio-editor`, drawn by the widget)
 - Task items and auto-pairing (done: `(`, `[` and `{` pair, wrap a selection and delete as a pair, outside code)
-- Tables with inline cells, and `\|` as an escape again
+- Tables with inline cells, and `\|` as an escape again (done in a first, simple form: GFM tables import and export, the widget draws a grid, Tab and Enter move between cells and grow the table, and a line of pipes plus Enter makes one. The editor can add and remove rows and columns, but nothing in the widget calls that yet. Controls like Milkdown's, with handles on rows and columns, come with the block interface in milestone two)
 - Code highlighting behind a host trait (done: `Highlighter` names the tokens of a code block and the widget colors them. Folio ships no highlighter of its own)
 
 Exit test: the ported mindstream-notes plugin tests pass as scenarios.

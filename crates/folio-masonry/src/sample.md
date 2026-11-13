@@ -16,6 +16,12 @@ This is a **first** demo. The block with the caret shows its *Markdown*, the oth
 2. Ctrl+Z and Ctrl+Y
 3. Ctrl+S, when a file was given
 
+| Key | What it does in a table |
+| --- | --- |
+| Tab | Goes to the next cell, and adds a row behind the last |
+| Enter | Goes to the cell below |
+| Ctrl+Enter | Leaves the table |
+
 > A quote with a [link](https://example.com) and a [[Wikilink]].
 
 ```rust

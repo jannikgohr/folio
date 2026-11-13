@@ -13,33 +13,33 @@ type Result<T> = std::result::Result<T, EditorError>;
 
 /// One block and where it sits.
 #[derive(Clone, Debug)]
-struct Row {
-    id: BlockId,
-    parent: Option<BlockId>,
+pub(crate) struct Row {
+    pub(crate) id: BlockId,
+    pub(crate) parent: Option<BlockId>,
     /// The index among the parent's children.
-    index: u32,
-    kind: String,
-    attrs: Attrs,
-    children: Vec<BlockId>,
+    pub(crate) index: u32,
+    pub(crate) kind: String,
+    pub(crate) attrs: Attrs,
+    pub(crate) children: Vec<BlockId>,
 }
 
 impl Row {
-    fn parent(&self) -> Parent<'_> {
+    pub(crate) fn parent(&self) -> Parent<'_> {
         self.parent.as_ref().map_or(Parent::Root, Parent::Block)
     }
 
-    fn is(&self, kind: &str) -> bool {
+    pub(crate) fn is(&self, kind: &str) -> bool {
         self.kind == kind
     }
 }
 
 /// The blocks of a document in reading order.
-struct Outline {
-    rows: Vec<Row>,
+pub(crate) struct Outline {
+    pub(crate) rows: Vec<Row>,
 }
 
 impl Outline {
-    fn of(doc: &Doc) -> Self {
+    pub(crate) fn of(doc: &Doc) -> Self {
         fn walk(nodes: &[Node], parent: Option<&BlockId>, rows: &mut Vec<Row>) {
             for (index, node) in nodes.iter().enumerate() {
                 rows.push(Row {
@@ -65,7 +65,20 @@ impl Outline {
             .ok_or_else(|| folio_model::ModelError::UnknownBlock(id.clone()).into())
     }
 
-    fn row(&self, id: &BlockId) -> Result<&Row> {
+    /// The block that stands in the flow of the document for a row: the
+    /// table for one of its cells or rows, the row itself otherwise.
+    fn outer<'a>(&'a self, row: &'a Row) -> &'a Row {
+        let mut row = row;
+        while row.is(kind::TABLE_CELL) || row.is(kind::TABLE_ROW) {
+            match row.parent.as_ref().and_then(|parent| self.row(parent).ok()) {
+                Some(parent) => row = parent,
+                None => break,
+            }
+        }
+        row
+    }
+
+    pub(crate) fn row(&self, id: &BlockId) -> Result<&Row> {
         Ok(&self.rows[self.find(id)?])
     }
 
@@ -98,7 +111,7 @@ fn successor(row: &Row, text: Inline) -> NewBlock {
 impl Editor {
     /// The caret as a block and a content offset, and the selection range
     /// in the buffer.
-    fn caret(&self) -> Result<(BlockId, u32)> {
+    pub(crate) fn caret(&self) -> Result<(BlockId, u32)> {
         let buffer = self.buffer.as_ref().ok_or(EditorError::NoFocus)?;
         let position = buffer.position(buffer.selection().head);
         Ok((position.block, position.offset))
@@ -289,6 +302,11 @@ impl Editor {
         let row = &outline.rows[at];
         let parent = row.parent.as_ref().and_then(|parent| outline.row(parent).ok());
 
+        // A cell stays a cell. Joining it to its neighbor would take the
+        // table apart.
+        if row.is(kind::TABLE_CELL) {
+            return Ok(());
+        }
         if row.is(kind::HEADING) {
             return self.turn_into_at(row, kind::PARAGRAPH, Attrs::new());
         }
@@ -314,6 +332,13 @@ impl Editor {
         }
         let Some(previous) = at.checked_sub(1).map(|at| &outline.rows[at]) else { return Ok(()) };
         let own = self.doc.inline(&id).unwrap_or_default();
+        if previous.is(kind::TABLE_CELL) {
+            // Behind a table: into its last cell, and an empty block goes.
+            if own.is_empty() && row.children.is_empty() {
+                self.doc.edit(Origin::Local, |edit| edit.remove_block(&id))?;
+            }
+            return self.place_caret(&previous.id, u32::MAX);
+        }
         match text_kind(&self.doc, &previous.kind) {
             // A divider or an empty quote in front goes away.
             TextKind::None => {
@@ -362,6 +387,10 @@ impl Editor {
             let outline = Outline::of(&editor.doc);
             let at = outline.find(&id)?;
             let Some(next) = outline.rows.get(at + 1) else { return Ok(()) };
+            // Nothing is joined into a cell or out of one.
+            if outline.rows[at].is(kind::TABLE_CELL) || next.is(kind::TABLE_CELL) {
+                return Ok(());
+            }
             match text_kind(&editor.doc, &next.kind) {
                 TextKind::None if next.children.is_empty() => {
                     editor.doc.edit(Origin::Local, |edit| edit.remove_block(&next.id))?;
@@ -398,6 +427,25 @@ impl Editor {
             let outline = Outline::of(&editor.doc);
             let (start, end) = editor.ordered_selection(&outline)?;
             let (first, last) = (outline.find(&start.block)?, outline.find(&end.block)?);
+            let in_table =
+                |row: &Row| row.is(kind::TABLE) || row.is(kind::TABLE_ROW) || row.is(kind::TABLE_CELL);
+            if outline.rows[first..=last].iter().any(in_table) {
+                // With a table in the selection only text goes. Removing
+                // blocks would leave rows of different lengths.
+                let mut kept: Vec<(&BlockId, Inline)> = Vec::new();
+                for (at, row) in outline.rows.iter().enumerate().take(last + 1).skip(first) {
+                    let Some(content) = edit_text(&editor.doc, row) else { continue };
+                    let from = if at == first { start.offset } else { 0 };
+                    let to = if at == last { end.offset } else { u32::MAX };
+                    let mut rest = content.slice(0..from);
+                    rest.append(&content.slice(to..u32::MAX));
+                    kept.push((&row.id, rest));
+                }
+                editor.doc.edit(Origin::Local, |edit| {
+                    kept.iter().try_for_each(|(id, content)| edit.set_inline(id, content))
+                })?;
+                return editor.place_caret(&start.block, start.offset);
+            }
             let mut joined = editor.doc.inline(&start.block).unwrap_or_default().slice(0..start.offset);
             joined.append(&editor.doc.inline(&end.block).unwrap_or_default().slice(end.offset..u32::MAX));
             if text_kind(&editor.doc, &outline.rows[first].kind) != TextKind::Rich {
@@ -438,7 +486,10 @@ impl Editor {
             let (id, offset) = editor.caret()?;
             let outline = Outline::of(&editor.doc);
             let row = outline.row(&id)?;
-            if text_kind(&editor.doc, &row.kind) != TextKind::Rich || row.is(kind::TABLE_CELL) {
+            if let Some(place) = editor.table_place(&outline) {
+                return editor.table_enter(&place);
+            }
+            if text_kind(&editor.doc, &row.kind) != TextKind::Rich {
                 let buffer = editor.buffer.as_mut().ok_or(EditorError::NoFocus)?;
                 let range = buffer.selection().range();
                 // A third Enter at the end of code leaves the block and
@@ -469,6 +520,9 @@ impl Editor {
                     }
                     editor.doc.edit(Origin::Local, |edit| edit.set_inline(&id, &Inline::new()))?;
                     return editor.turn_into_at(row, kind::CODE_BLOCK, attrs);
+                }
+                if at_end && editor.table_from_line(row, &typed)? {
+                    return Ok(());
                 }
                 if matches!(typed.as_str(), "---" | "***" | "___") && at_end {
                     let new = editor.doc.edit(Origin::Local, |edit| {
@@ -532,7 +586,7 @@ impl Editor {
         self.change(false, |editor| {
             let (id, _) = editor.caret()?;
             let outline = Outline::of(&editor.doc);
-            editor.paragraph_after(outline.row(&id)?)
+            editor.paragraph_after(outline.outer(outline.row(&id)?))
         })
     }
 
@@ -542,7 +596,7 @@ impl Editor {
         self.change(false, |editor| {
             let (id, _) = editor.caret()?;
             let outline = Outline::of(&editor.doc);
-            let row = outline.row(&id)?;
+            let row = outline.outer(outline.row(&id)?);
             let new = editor.doc.edit(Origin::Local, |edit| {
                 edit.insert_block(row.parent(), row.index, NewBlock::new(kind::PARAGRAPH))
             })?;
@@ -608,6 +662,10 @@ impl Editor {
         self.change(false, |editor| {
             let selection = editor.selection();
             let outline = Outline::of(&editor.doc);
+            // In a table the key goes from cell to cell.
+            if let Some(place) = editor.table_place(&outline) {
+                return editor.table_step(&place, true);
+            }
             let roots = editor.selected_roots(&outline)?;
             let Some(previous) = roots.first().and_then(|row| outline.sibling(row, -1)) else {
                 return Ok(());
@@ -632,6 +690,9 @@ impl Editor {
         self.change(false, |editor| {
             let selection = editor.selection();
             let outline = Outline::of(&editor.doc);
+            if let Some(place) = editor.table_place(&outline) {
+                return editor.table_step(&place, false);
+            }
             let roots = editor.selected_roots(&outline)?;
             let Some((last, others)) = roots.split_last() else { return Ok(()) };
             let Some(parent) = last.parent.as_ref().and_then(|parent| outline.row(parent).ok()) else {
@@ -686,6 +747,10 @@ impl Editor {
             let (id, caret) = editor.caret()?;
             let outline = Outline::of(&editor.doc);
             let row = outline.row(&id)?;
+            // A cell does not change places with its neighbor.
+            if row.is(kind::TABLE_CELL) {
+                return Ok(());
+            }
             let Some(other) = outline.sibling(row, offset) else { return Ok(()) };
             editor.doc.edit(Origin::Local, |edit| edit.move_block(&id, row.parent(), other.index))?;
             editor.place_caret(&id, caret)
@@ -894,6 +959,15 @@ impl Editor {
         let (id, offset) = self.caret()?;
         let blocks = folio_markdown::import(markdown);
         let one_paragraph = matches!(blocks.as_slice(), [block] if block.kind == kind::PARAGRAPH);
+        if self.doc.kind(&id).as_deref() == Some(kind::TABLE_CELL) {
+            // A cell holds one line of text and no blocks.
+            let line = markdown.split_whitespace().collect::<Vec<_>>().join(" ");
+            return self.change(false, |editor| {
+                let buffer = editor.buffer.as_mut().ok_or(EditorError::NoFocus)?;
+                let range = buffer.selection().range();
+                buffer.replace(&mut editor.doc, range, &line)
+            });
+        }
         if blocks.is_empty() || one_paragraph || !self.is_rich(&id) {
             let text = if self.is_rich(&id) { markdown.trim_end_matches('\n') } else { markdown };
             return self.change(false, |editor| {
@@ -1117,4 +1191,9 @@ fn closer_of(opener: &str) -> Option<&'static str> {
         "{" => Some("}"),
         _ => None,
     }
+}
+
+/// The text of a block that has any, for a change that takes part of it.
+fn edit_text(doc: &Doc, row: &Row) -> Option<Inline> {
+    (text_kind(doc, &row.kind) != TextKind::None).then(|| doc.inline(&row.id)).flatten()
 }

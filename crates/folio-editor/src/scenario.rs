@@ -5,6 +5,9 @@
 //! caret. `a «b|` selects `b` forwards, `a |b«` backwards. A test loads a
 //! scenario, sends keys to the editor and compares [`show`] with the
 //! scenario it expects.
+//!
+//! In a document with a table the pipe is taken, so the head is `‸`
+//! there.
 
 use std::sync::Arc;
 
@@ -16,6 +19,8 @@ use folio_model::{
 use crate::editor::{Editor, Selection};
 
 const HEAD: char = '|';
+/// The head in a document with a table, where a pipe parts the cells.
+const TABLE_HEAD: char = '‸';
 const ANCHOR: char = '«';
 
 /// Take a marker out of a block's text. Returns where it stood.
@@ -78,22 +83,24 @@ pub fn load(scenario: &str) -> Editor {
         blocks: &mut [Block],
         path: &mut Vec<usize>,
         found: &mut [Option<(Vec<usize>, u32, Affinity)>; 2],
+        head: char,
     ) {
         for (index, block) in blocks.iter_mut().enumerate() {
             path.push(index);
             // The anchor first, so the head's offset does not count it.
-            for (slot, marker) in [(1, ANCHOR), (0, HEAD)] {
+            for (slot, marker) in [(1, ANCHOR), (0, head)] {
                 if let Some((offset, affinity)) = take(&mut block.text, marker) {
                     found[slot] = Some((path.clone(), offset, affinity));
                 }
             }
-            strip(&mut block.children, path, found);
+            strip(&mut block.children, path, found, head);
             path.pop();
         }
     }
     let mut blocks = import(scenario);
     let mut found = [None, None];
-    strip(&mut blocks, &mut Vec::new(), &mut found);
+    let mark = if scenario.contains(TABLE_HEAD) { TABLE_HEAD } else { HEAD };
+    strip(&mut blocks, &mut Vec::new(), &mut found, mark);
 
     let mut doc = Doc::new(Arc::new(Schema::core()));
     doc.edit(Origin::System, |edit| edit.insert_trees(Parent::Root, 0, &blocks))
@@ -114,7 +121,7 @@ pub fn load(scenario: &str) -> Editor {
         && head.0 == anchor.0
         && head.1 < anchor.1
     {
-        anchor.1 -= HEAD.len_utf8() as u32;
+        anchor.1 -= mark.len_utf8() as u32;
     }
     let mut editor = Editor::new(doc);
     if let Some(head) = head.as_ref().map(locate) {
@@ -126,20 +133,20 @@ pub fn load(scenario: &str) -> Editor {
 
 /// The editor's document and selection as a scenario.
 pub fn show(editor: &Editor) -> String {
-    fn convert(node: &Node, selection: Option<&Selection>) -> Block {
+    fn convert(node: &Node, selection: Option<&Selection>, head: char) -> Block {
         let mut text = node.text.clone();
         if let Some(selection) = selection {
             // The head first, so that it ends up behind an anchor at the
             // same place only when it was put there second.
             if selection.head.block == node.id {
-                put(&mut text, HEAD, &selection.head);
+                put(&mut text, head, &selection.head);
             }
             if selection.anchor.block == node.id && !selection.is_caret() {
                 let mut anchor = selection.anchor.clone();
                 // The head now takes up one character in front of a later
                 // anchor.
                 if selection.head.block == node.id && selection.head.offset <= anchor.offset {
-                    anchor.offset += HEAD.len_utf8() as u32;
+                    anchor.offset += head.len_utf8() as u32;
                 }
                 put(&mut text, ANCHOR, &anchor);
             }
@@ -148,11 +155,13 @@ pub fn show(editor: &Editor) -> String {
             kind: node.kind.clone(),
             attrs: node.attrs.clone(),
             text,
-            children: node.children.iter().map(|child| convert(child, selection)).collect(),
+            children: node.children.iter().map(|child| convert(child, selection, head)).collect(),
         }
     }
     let selection = editor.selection();
-    let blocks: Vec<Block> =
-        editor.doc().tree().blocks.iter().map(|node| convert(node, selection.as_ref())).collect();
+    let tree = editor.doc().tree();
+    let has_table = tree.iter().any(|node| node.kind == folio_model::kind::TABLE);
+    let head = if has_table { TABLE_HEAD } else { HEAD };
+    let blocks: Vec<Block> = tree.blocks.iter().map(|node| convert(node, selection.as_ref(), head)).collect();
     export(&blocks)
 }

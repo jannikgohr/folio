@@ -1,4 +1,3 @@
-12 Backslash escapes
 16 Backslash escapes
 24 Backslash escapes
 25 Entity and numeric character references
