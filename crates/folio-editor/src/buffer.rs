@@ -97,8 +97,7 @@ impl BlockBuffer {
     pub(crate) fn open(doc: &Doc, caret: &Position) -> Result<Self, EditorError> {
         let block = caret.block.clone();
         let seen = doc.inline(&block).ok_or_else(|| ModelError::UnknownBlock(block.clone()))?;
-        let kind = doc.kind(&block).unwrap_or_default();
-        let plain = doc.schema().spec(&kind).text != TextKind::Rich;
+        let plain = is_plain(doc, &block);
         let text = write(&seen, plain);
         let parsed = read(&text, plain);
         let offset = parsed.map.to_buffer(caret.offset, caret.affinity);
@@ -187,9 +186,13 @@ impl BlockBuffer {
     /// changed it.
     pub(crate) fn refresh(&mut self, doc: &Doc) -> Refresh {
         let Some(now) = doc.inline(&self.block) else { return Refresh::Gone };
-        if now == self.seen {
+        // Another replica may also have changed what kind of block this
+        // is, and with it whether its text is Markdown.
+        let plain = is_plain(doc, &self.block);
+        if now == self.seen && plain == self.plain {
             return Refresh::Unchanged;
         }
+        self.plain = plain;
         // The sticky positions already moved with the remote edits.
         let anchor = doc.resolve(&self.sticky.0);
         let head = doc.resolve(&self.sticky.1);
@@ -214,6 +217,11 @@ impl BlockBuffer {
             && self.text.is_char_boundary(range.end);
         if valid { Ok(()) } else { Err(EditorError::InvalidRange(range.clone())) }
     }
+}
+
+fn is_plain(doc: &Doc, block: &BlockId) -> bool {
+    let kind = doc.kind(block).unwrap_or_default();
+    doc.schema().spec(&kind).text != TextKind::Rich
 }
 
 fn write(content: &Inline, plain: bool) -> String {

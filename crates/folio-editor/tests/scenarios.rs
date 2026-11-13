@@ -24,6 +24,12 @@ enum Key {
     Code,
     Undo,
     Redo,
+    WordLeft,
+    WordRight,
+    SelectWordRight,
+    DeleteWordLeft,
+    Paste(&'static str),
+    Cut,
 }
 use Key::*;
 
@@ -48,6 +54,17 @@ fn press(editor: &mut Editor, key: Key) {
         Bold => drop(editor.toggle_mark(mark::STRONG).unwrap()),
         Italic => drop(editor.toggle_mark(mark::EM).unwrap()),
         Code => drop(editor.toggle_mark(mark::CODE).unwrap()),
+        WordLeft => editor.move_word(false, false).unwrap(),
+        WordRight => editor.move_word(true, false).unwrap(),
+        SelectWordRight => editor.move_word(true, true).unwrap(),
+        DeleteWordLeft => editor.delete_word(false).unwrap(),
+        Paste(text) => editor.paste(text).unwrap(),
+        Cut => {
+            // What a cut puts on the clipboard comes back with a paste.
+            let text = editor.selected_markdown();
+            editor.delete_selection().unwrap();
+            editor.paste(&text).unwrap();
+        }
         Undo => drop(editor.undo()),
         Redo => drop(editor.redo()),
     }
@@ -201,6 +218,8 @@ fn markdown_at_the_start_of_a_block_changes_the_block() {
         ("|", &[Type("- [x] a")], "- [x] a|"),
         ("|", &[Type("```rust"), Enter, Type("x")], "```rust\nx|\n```"),
         ("|", &[Type("---"), Enter], "---\n\n|"),
+        // Text that starts with backticks is no fence.
+        ("|some text", &[Type("```"), Enter], "\\```\n\n|some text"),
         // Only at the start, and only in a paragraph.
         ("a|", &[Type(" # b")], "a # b|"),
         ("# |", &[Type("- a")], "# - a|"),
@@ -220,8 +239,55 @@ fn marks_toggle_over_the_selection() {
         ("a« b |c", &[Bold], "a« **b** |c"),
         ("«a\n\nb|", &[Bold], "**«a**\n\n**b|**"),
         ("«a\n\n```\nx\n```\n\nb|", &[Code], "`«a`\n\n```\nx\n```\n\n`b|`"),
-        ("a|b", &[Bold], "a|b"),
         ("|a«", &[Bold], "**|a«**"),
+    ]);
+}
+
+#[test]
+fn a_mark_at_a_caret_is_a_pair_of_markers() {
+    check(&[
+        ("a |", &[Bold, Type("b")], "a **b|**"),
+        ("a |", &[Bold, Bold], "a |"),
+        ("a |", &[Code, Type("x")], "a `x|`"),
+        ("```\n|\n```", &[Bold], "```\n|\n```"),
+    ]);
+}
+
+#[test]
+fn words_move_select_and_delete() {
+    check(&[
+        ("one two| three", &[WordLeft], "one |two three"),
+        ("one |two three", &[WordRight], "one two| three"),
+        ("one| two.", &[WordRight, WordRight], "one two.|"),
+        ("one |two three", &[SelectWordRight, Bold], "one **«two|** three"),
+        ("one two|", &[DeleteWordLeft], "one |"),
+        ("one two|", &[DeleteWordLeft, Undo], "one two|"),
+        ("a|\n\nb", &[WordRight], "a\n\n|b"),
+    ]);
+}
+
+#[test]
+fn tab_moves_every_selected_item() {
+    check(&[
+        ("- a\n- «b\n- c|\n- d", &[Tab], "- a\n  - «b\n  - c|\n- d"),
+        ("- a\n  - «b\n  - c|\n  - d", &[ShiftTab], "- a\n- «b\n- c|\n  - d"),
+        ("- a\n- «b\n- c|", &[Tab, Undo], "- a\n- «b\n- c|"),
+    ]);
+}
+
+#[test]
+fn pasting_and_cutting() {
+    check(&[
+        ("a|b", &[Paste("**x**")], "a**x**|b"),
+        ("a|b", &[Paste("x\n\n- y\n- z")], "ax\n\n- y\n- z|b"),
+        ("|", &[Paste("# h\n\ntext")], "# h\n\ntext|"),
+        ("a|b", &[Paste("# h")], "ah|b"),
+        ("- a|", &[Paste("b\n\nc")], "- ab\n\nc|"),
+        ("a|b", &[Paste("---\n\n```\nx\n```")], "a\n\n---\n\n```\nx\n```\n\n|b"),
+        ("```\na|\n```", &[Paste("x\n\ny")], "```\nax\n\ny|\n```"),
+        ("a «**b** c| d", &[Cut], "a **b** c| d"),
+        ("# a«b\n\n- c|d", &[Cut], "# ab\n\n- c|d"),
+        ("a|b", &[Paste("x\n\ny"), Undo], "a|b"),
     ]);
 }
 
@@ -280,6 +346,11 @@ mod random {
                 .prop_map(Key::Type),
             2 => Just(Key::Enter),
             1 => Just(Key::CtrlEnter),
+            1 => prop::sample::select(vec!["x", "a\n\n- b\n  - c", "# h", "```\nc\n```\n\n> q"]).prop_map(Key::Paste),
+            1 => Just(Key::Cut),
+            1 => Just(Key::WordLeft),
+            1 => Just(Key::SelectWordRight),
+            1 => Just(Key::DeleteWordLeft),
             1 => Just(Key::CtrlShiftEnter),
             2 => Just(Key::Backspace),
             1 => Just(Key::Delete),
@@ -332,8 +403,10 @@ mod random {
                 prop_assert_eq!(
                     Some(parse_inline(buffer.text()).content),
                     stored,
-                    "buffer {:?}",
-                    buffer.text()
+                    "buffer {:?} of a {} with {:?}",
+                    buffer.text(),
+                    kind,
+                    editor.selection()
                 );
             }
             prop_assert!(editor.selection().is_some());
