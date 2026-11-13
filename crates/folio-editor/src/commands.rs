@@ -227,6 +227,9 @@ impl Editor {
         if row.is(kind::HEADING) {
             return self.turn_into_at(row, kind::PARAGRAPH, Attrs::new());
         }
+        if row.is(kind::CODE_BLOCK) && self.doc.inline(&id).is_some_and(|code| code.is_empty()) {
+            return self.turn_into_at(row, kind::PARAGRAPH, Attrs::new());
+        }
         if row.is(kind::LIST_ITEM) {
             return match parent {
                 Some(parent) if parent.is(kind::LIST_ITEM) => self.outdent_row(&outline, row),
@@ -368,9 +371,16 @@ impl Editor {
             let outline = Outline::of(&editor.doc);
             let row = outline.row(&id)?;
             if text_kind(&editor.doc, &row.kind) != TextKind::Rich || row.is(kind::TABLE_CELL) {
-                // Code and cells take the line break as text.
                 let buffer = editor.buffer.as_mut().ok_or(EditorError::NoFocus)?;
                 let range = buffer.selection().range();
+                // A third Enter at the end of code leaves the block and
+                // takes the two empty lines with it.
+                let code = buffer.text();
+                if row.is(kind::CODE_BLOCK) && range.start == code.len() && code.ends_with("\n\n") {
+                    buffer.replace(&mut editor.doc, code.len() - 2..code.len(), "")?;
+                    return editor.paragraph_after(row);
+                }
+                // Code and cells take the line break as text.
                 return buffer.replace(&mut editor.doc, range, "\n");
             }
             let content = editor.doc.inline(&id).unwrap_or_default();
@@ -440,6 +450,31 @@ impl Editor {
             })?;
             editor.place_caret(&caret, 0)
         })
+    }
+
+    /// Start a new paragraph behind the block that has the caret, whatever
+    /// the block is. This is the way out of a code block.
+    pub fn exit_block(&mut self) -> Result<()> {
+        self.change(false, |editor| {
+            let (id, _) = editor.caret()?;
+            let outline = Outline::of(&editor.doc);
+            editor.paragraph_after(outline.row(&id)?)
+        })
+    }
+
+    fn paragraph_after(&mut self, row: &Row) -> Result<()> {
+        let new = self.doc.edit(Origin::Local, |edit| {
+            edit.insert_block(row.parent(), row.index + 1, NewBlock::new(kind::PARAGRAPH))
+        })?;
+        self.place_caret(&new, 0)
+    }
+
+    /// Whether the caret is in the last block that has text.
+    pub fn in_last_block(&self) -> bool {
+        let Ok((id, _)) = self.caret() else { return false };
+        let outline = Outline::of(&self.doc);
+        let last = outline.rows.iter().rfind(|row| text_kind(&self.doc, &row.kind) != TextKind::None);
+        last.is_some_and(|row| row.id == id)
     }
 
     /// Make the block the last child of the block before it.

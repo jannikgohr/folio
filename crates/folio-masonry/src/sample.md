@@ -8,6 +8,7 @@ This is a **first** demo. The block with the caret shows its *Markdown*, the oth
 - Enter, Backspace and Delete across blocks
   - Tab and Shift+Tab move an item in and out
   - Ctrl+Up and Ctrl+Down move a block
+- Three backticks and Enter start a code block, Ctrl+Enter leaves it
 - [x] Tasks that are done
 - [ ] Tasks that are open
 

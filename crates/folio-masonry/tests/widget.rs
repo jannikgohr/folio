@@ -81,3 +81,17 @@ fn the_sample_document_renders() {
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/folio-demo.png");
     image.save(out).unwrap();
 }
+
+#[test]
+fn down_at_the_end_of_code_opens_a_paragraph() {
+    let mut harness = harness("```\ncode\n```");
+    named(&mut harness, NamedKey::ArrowDown);
+    assert_eq!(state(&harness), "```\ncode\n```\n\n|\n");
+    // Ctrl+Enter does the same from anywhere in the block.
+    named(&mut harness, NamedKey::ArrowUp);
+    press(&mut harness, Key::Named(NamedKey::Enter), Modifiers::CONTROL);
+    assert_eq!(state(&harness), "```\ncode\n```\n\n|\n\n<br>\n");
+    // AltGr, which Windows reports as Ctrl and Alt, types a character.
+    press(&mut harness, Key::Character("@".into()), Modifiers::CONTROL | Modifiers::ALT);
+    assert_eq!(state(&harness), "```\ncode\n```\n\n@|\n\n<br>\n");
+}
