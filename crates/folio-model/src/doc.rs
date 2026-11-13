@@ -492,17 +492,68 @@ impl Edit<'_> {
     /// shows it under one of them. Deleting the other parent leaves the
     /// block alone.
     pub fn remove_block(&mut self, id: &BlockId) -> Result<()> {
-        self.block(id)?;
-        let tree = self.tree();
-        let mut doomed = vec![id.clone()];
-        if let Some(node) = tree.find(id) {
-            let below = Tree { blocks: node.children.clone() };
-            doomed.extend(below.iter().map(|node| node.id.clone()));
+        self.remove_blocks(std::slice::from_ref(id))
+    }
+
+    /// Delete several blocks and everything below them, in one go. For
+    /// many blocks this is far cheaper than one call each.
+    pub fn remove_blocks(&mut self, ids: &[BlockId]) -> Result<()> {
+        for id in ids {
+            self.block(id)?;
         }
-        for id in &doomed {
-            self.unlink(id);
+        let tree = self.tree();
+        let mut doomed = IdSet::default();
+        for id in ids {
+            doomed.insert(id.clone());
+            if let Some(node) = tree.find(id) {
+                let below = Tree { blocks: node.children.clone() };
+                doomed.extend(below.iter().map(|node| node.id.clone()));
+            }
+        }
+        // Every list that names one of them lets go of it. The lists of
+        // the blocks that go themselves need no care.
+        self.flush();
+        let (in_root, parents) = {
+            let cache = self.doc.cache.borrow();
+            let parents: Vec<BlockId> = cache
+                .raw
+                .blocks
+                .iter()
+                .filter(|(parent, block)| {
+                    !doomed.contains(*parent) && block.children.iter().any(|child| doomed.contains(child))
+                })
+                .map(|(parent, _)| parent.clone())
+                .collect();
+            (cache.raw.root.iter().any(|child| doomed.contains(child)), parents)
+        };
+        let mut arrays = Vec::new();
+        if in_root {
+            arrays.push(self.doc.root.clone());
+            self.root_touched = true;
+        }
+        for parent in parents {
+            if let Ok(array) = self.children(Parent::Block(&parent)) {
+                arrays.push(array);
+                self.touched.push(parent);
+            }
+        }
+        for array in arrays {
+            let listed = read_ids(&self.txn, &array);
+            // Whole runs at once, from the back so that the indexes hold.
+            let mut end = listed.len();
+            while end > 0 {
+                if !doomed.contains(&listed[end - 1]) {
+                    end -= 1;
+                    continue;
+                }
+                let start = listed[..end].iter().rposition(|id| !doomed.contains(id)).map_or(0, |at| at + 1);
+                array.remove_range(&mut self.txn, start as u32, (end - start) as u32);
+                end = start;
+            }
+        }
+        for id in doomed {
             self.doc.blocks.remove(&mut self.txn, id.as_str());
-            self.touched.push(id.clone());
+            self.touched.push(id);
         }
         Ok(())
     }

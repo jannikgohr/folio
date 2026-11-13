@@ -856,3 +856,51 @@ fn formulas_show_their_pictures() {
     let rects = harness.root_widget().picture_rects();
     assert_eq!(rects[1].width(), 70.0);
 }
+
+/// A file that another program wrote is taken in at the next key or
+/// click, unless there is something unsaved.
+#[test]
+fn a_file_changed_on_disk_is_taken_in() {
+    use std::time::{Duration, SystemTime};
+
+    let dir = std::env::temp_dir().join(format!("folio-disk-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("note.md");
+    // Write the file as another program would, each time a bit later.
+    let mut later = 0;
+    let mut write = |text: &str| {
+        later += 10;
+        std::fs::write(&path, text).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(later)).unwrap();
+    };
+    write("one\n\ntwo\n\nthree\n");
+    let view = NewWidget::new(FolioView::new(open("one\n\ntwo\n\nthree\n"), Some(path.clone())));
+    let mut harness = TestHarness::create_with_size(default_property_set(), view, Size::new(500.0, 300.0));
+    let root = harness.root_id();
+    harness.focus_on(Some(root));
+    named(&mut harness, NamedKey::ArrowDown);
+    named(&mut harness, NamedKey::End);
+    assert_eq!(state(&harness), "one\n\ntwo|\n\nthree\n");
+
+    // The caret stays in its block, and the next key lands in the file
+    // as it is now.
+    write("zero\n\none\n\ntwo and more\n\nthree\n");
+    harness.keyboard_type_chars("!");
+    assert_eq!(state(&harness), "zero\n\none\n\ntwo!| and more\n\nthree\n");
+
+    // With that change unsaved, the document stays as it is.
+    write("something else\n");
+    harness.keyboard_type_chars("?");
+    assert_eq!(state(&harness), "zero\n\none\n\ntwo!?| and more\n\nthree\n");
+    // Saving writes it over the file, and after that the file is
+    // followed again.
+    press(&mut harness, Key::Character("s".into()), Modifiers::CONTROL);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "zero\n\none\n\ntwo!? and more\n\nthree\n");
+    write("zero\n\ntwo!? and more\n");
+    named(&mut harness, NamedKey::ArrowLeft);
+    assert_eq!(state(&harness), "zero\n\ntwo!|? and more\n");
+    let _ = harness.render();
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}

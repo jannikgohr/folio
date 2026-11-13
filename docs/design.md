@@ -227,7 +227,16 @@ Only a kind or an attribute whose name is not an ASCII letter followed by letter
 
 The core stores nothing. The host loads and saves Yrs updates and Markdown files through a trait. The library ships an in-memory and a plain file implementation for tests and the demo.
 
-When another program changes a `.md` file, Folio parses it, matches blocks against the current tree by content and applies the difference as a local transaction.
+When another program changes a `.md` file, Folio parses it, matches blocks against the current tree by content and writes only the difference. Matching goes in steps, list of children by list of children:
+
+1. Blocks that are the same with all that is below them stay. For long lists these are found the way a patience diff does it, from the blocks that occur once on each side.
+2. Between them, blocks of one kind with the same text are one block whose attributes or children changed.
+3. Then a block whose text was edited is the next new block of its kind that reads alike.
+4. What is left pairs up by its place where the kinds agree. The rest goes and comes.
+
+A block that is matched keeps its identity, so the caret, a selection and what other replicas did to the block stay. The change is not the user's, and undo skips it. A stretch of more than 512 blocks in which nothing stayed is replaced as a whole.
+
+The widget looks at the file's time of change at every key and click. If nothing is unsaved it takes the file in. Otherwise the document stays and the user is told that a save will replace the file.
 
 Version one merges edits made on other devices. It has no cursors of other users.
 
