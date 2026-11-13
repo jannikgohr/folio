@@ -3,8 +3,8 @@
 use std::fmt;
 use std::ops::Range;
 
-use folio_markdown::{ParsedInline, parse_inline, serialize_inline};
-use folio_model::{BlockId, Doc, Inline, ModelError, Origin, Position, StickyPosition};
+use folio_markdown::{ParsedInline, parse_inline, parse_plain, serialize_inline};
+use folio_model::{Affinity, BlockId, Doc, Inline, ModelError, Origin, Position, StickyPosition, TextKind};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorError {
@@ -44,6 +44,14 @@ pub enum Refresh {
     Gone,
 }
 
+impl Refresh {
+    /// The same, or `Gone` when the buffer had to close for another
+    /// reason.
+    pub(crate) fn max_gone(self, gone: bool) -> Refresh {
+        if gone { Refresh::Gone } else { self }
+    }
+}
+
 /// A selection in buffer bytes. `anchor` stays put while `head` moves. Both
 /// are equal for a caret.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +80,8 @@ impl BufferSelection {
 /// methods that change it are not public.
 pub struct BlockBuffer {
     block: BlockId,
+    /// The block takes no marks, as code does. Its text is not Markdown.
+    plain: bool,
     text: String,
     parsed: ParsedInline,
     /// The block's stored content when the buffer last read or wrote it.
@@ -87,12 +97,14 @@ impl BlockBuffer {
     pub(crate) fn open(doc: &Doc, caret: &Position) -> Result<Self, EditorError> {
         let block = caret.block.clone();
         let seen = doc.inline(&block).ok_or_else(|| ModelError::UnknownBlock(block.clone()))?;
-        let text = serialize_inline(&seen);
-        let parsed = parse_inline(&text);
+        let kind = doc.kind(&block).unwrap_or_default();
+        let plain = doc.schema().spec(&kind).text != TextKind::Rich;
+        let text = write(&seen, plain);
+        let parsed = read(&text, plain);
         let offset = parsed.map.to_buffer(caret.offset, caret.affinity);
         let selection = BufferSelection::caret(offset);
         let sticky = stick(doc, &block, &parsed, selection)?;
-        Ok(BlockBuffer { block, text, parsed, seen, selection, sticky })
+        Ok(BlockBuffer { block, plain, text, parsed, seen, selection, sticky })
     }
 
     pub fn block(&self) -> &BlockId {
@@ -139,7 +151,7 @@ impl BlockBuffer {
         text.push_str(&self.text[..range.start]);
         text.push_str(insert);
         text.push_str(&self.text[range.end..]);
-        let parsed = parse_inline(&text);
+        let parsed = read(&text, self.plain);
         doc.edit(Origin::Local, |edit| edit.set_inline(&self.block, &parsed.content))?;
 
         self.seen = parsed.content.clone();
@@ -161,6 +173,16 @@ impl BlockBuffer {
         self.replace(doc, range, "")
     }
 
+    /// Delete the selection, or the character behind the caret.
+    pub(crate) fn delete(&mut self, doc: &mut Doc) -> Result<(), EditorError> {
+        let mut range = self.selection.range();
+        if range.is_empty() {
+            let Some(next) = self.text[range.end..].chars().next() else { return Ok(()) };
+            range.end += next.len_utf8();
+        }
+        self.replace(doc, range, "")
+    }
+
     /// Catch up with the document after something other than this buffer
     /// changed it.
     pub(crate) fn refresh(&mut self, doc: &Doc) -> Refresh {
@@ -172,8 +194,8 @@ impl BlockBuffer {
         let anchor = doc.resolve(&self.sticky.0);
         let head = doc.resolve(&self.sticky.1);
 
-        self.text = serialize_inline(&now);
-        self.parsed = parse_inline(&self.text);
+        self.text = write(&now, self.plain);
+        self.parsed = read(&self.text, self.plain);
         self.seen = now;
         let to_buffer = |position: Option<Position>| match position {
             Some(position) => self.parsed.map.to_buffer(position.offset, position.affinity),
@@ -194,15 +216,30 @@ impl BlockBuffer {
     }
 }
 
+fn write(content: &Inline, plain: bool) -> String {
+    if plain { content.plain_text() } else { serialize_inline(content) }
+}
+
+fn read(text: &str, plain: bool) -> ParsedInline {
+    if plain { parse_plain(text) } else { parse_inline(text) }
+}
+
 fn stick(
     doc: &Doc,
     block: &BlockId,
     parsed: &ParsedInline,
     selection: BufferSelection,
 ) -> Result<(StickyPosition, StickyPosition), EditorError> {
-    let stick = |offset: usize| {
+    let stick = |offset: usize, other: usize| {
         let (content, affinity) = parsed.map.to_content(offset);
+        // The ends of a range hold on to what lies between them, so the
+        // selection stays around its text when markers appear next to it.
+        let affinity = match offset.cmp(&other) {
+            std::cmp::Ordering::Less => Affinity::After,
+            std::cmp::Ordering::Greater => Affinity::Before,
+            std::cmp::Ordering::Equal => affinity,
+        };
         doc.stick(&Position::new(block.clone(), content, affinity))
     };
-    Ok((stick(selection.anchor)?, stick(selection.head)?))
+    Ok((stick(selection.anchor, selection.head)?, stick(selection.head, selection.anchor)?))
 }

@@ -1,0 +1,359 @@
+//! Each command at the start, middle and end of a block, and across
+//! blocks. A scenario is a Markdown document with `|` for the caret and
+//! `«` for the anchor of a selection.
+
+use folio_editor::Editor;
+use folio_editor::scenario::{load, show};
+use folio_markdown::attr;
+use folio_model::{Attrs, kind, mark};
+
+#[derive(Clone, Copy, Debug)]
+enum Key {
+    Type(&'static str),
+    Enter,
+    Backspace,
+    Delete,
+    Tab,
+    ShiftTab,
+    Up,
+    Down,
+    Bold,
+    Italic,
+    Code,
+    Undo,
+    Redo,
+}
+use Key::*;
+
+fn press(editor: &mut Editor, key: Key) {
+    match key {
+        Type(text) => {
+            // One call per character, the way keys arrive.
+            let mut buffer = [0; 4];
+            for c in text.chars() {
+                editor.insert(c.encode_utf8(&mut buffer)).unwrap();
+            }
+        }
+        Enter => editor.enter().unwrap(),
+        Backspace => editor.backspace().unwrap(),
+        Delete => editor.delete().unwrap(),
+        Tab => editor.indent().unwrap(),
+        ShiftTab => editor.outdent().unwrap(),
+        Up => editor.move_up().unwrap(),
+        Down => editor.move_down().unwrap(),
+        Bold => drop(editor.toggle_mark(mark::STRONG).unwrap()),
+        Italic => drop(editor.toggle_mark(mark::EM).unwrap()),
+        Code => drop(editor.toggle_mark(mark::CODE).unwrap()),
+        Undo => drop(editor.undo()),
+        Redo => drop(editor.redo()),
+    }
+}
+
+/// Run every case: load the first scenario, press the keys, expect the
+/// second. Lines of a scenario are joined with `\n`.
+fn check(cases: &[(&str, &[Key], &str)]) {
+    for (before, keys, after) in cases {
+        let mut editor = load(before);
+        assert_eq!(show(&editor).trim_end(), *before, "the scenario reads back");
+        for key in *keys {
+            press(&mut editor, *key);
+        }
+        assert_eq!(show(&editor).trim_end(), *after, "{before:?} then {keys:?}");
+        assert!(editor.doc().tree().is_valid(editor.doc().schema()));
+    }
+}
+
+#[test]
+fn enter_splits_blocks() {
+    check(&[
+        ("ab|", &[Enter], "ab\n\n|"),
+        ("a|b", &[Enter], "a\n\n|b"),
+        ("|ab", &[Enter], "<br>\n\n|ab"),
+        ("a **b|c** d", &[Enter], "a **b**\n\n**|c** d"),
+        ("# Title|", &[Enter], "# Title\n\n|"),
+        ("# Ti|tle", &[Enter], "# Ti\n\n|tle"),
+        ("- a|", &[Enter], "- a\n- |"),
+        ("- a|b", &[Enter], "- a\n- |b"),
+        ("1. a|", &[Enter], "1. a\n2. |"),
+        ("- [x] a|", &[Enter], "- [x] a\n- [ ] |"),
+        ("a«bc|d", &[Enter], "a\n\n|d"),
+        ("a«b\n\nc|d", &[Enter], "a\n\n|d"),
+        ("```\na|b\n```", &[Enter], "```\na\n|b\n```"),
+    ]);
+}
+
+#[test]
+fn enter_keeps_children_below_their_item() {
+    check(&[
+        // Behind an item with children the new item is the first child.
+        ("- a|\n  - b", &[Enter], "- a\n  - |\n  - b"),
+        // In the middle the first half goes in front.
+        ("- a|c\n  - b", &[Enter], "- a\n- |c\n  - b"),
+    ]);
+}
+
+#[test]
+fn enter_on_an_empty_block_steps_out() {
+    check(&[
+        ("- a\n- |", &[Enter], "- a\n\n|"),
+        ("- a\n  - |", &[Enter], "- a\n- |"),
+        ("> a\n>\n> |", &[Enter], "> a\n\n|"),
+        ("- a\n- |", &[Enter, Enter], "- a\n\n<br>\n\n|"),
+    ]);
+}
+
+#[test]
+fn backspace_at_the_start_of_a_block() {
+    check(&[
+        ("a\n\n|b", &[Backspace], "a|b"),
+        ("**a**\n\n|b", &[Backspace], "**a**|b"),
+        ("a\n\n|", &[Backspace], "a|"),
+        ("# |a", &[Backspace], "|a"),
+        ("- |a", &[Backspace], "|a"),
+        ("- a\n  - |b", &[Backspace], "- a\n- |b"),
+        ("- a\n  - |b", &[Backspace, Backspace], "- a\n\n|b"),
+        ("- a\n  - |b", &[Backspace, Backspace, Backspace], "- a|b"),
+        ("> |a\n>\n> b", &[Backspace], "|a\n\n> b"),
+        ("> |a", &[Backspace], "|a"),
+        ("a\n\n---\n\n|b", &[Backspace], "a\n\n|b"),
+        ("```\nx\n```\n\n|", &[Backspace], "```\nx|\n```"),
+        ("- a\n\n  |b", &[Backspace], "- a|b"),
+        ("|a", &[Backspace], "|a"),
+        ("ab|", &[Backspace], "a|"),
+        ("a«bc|d", &[Backspace], "a|d"),
+        ("a«b\n\n# c\n\n- d|e", &[Backspace], "a|e"),
+    ]);
+}
+
+#[test]
+fn delete_at_the_end_of_a_block() {
+    check(&[
+        ("a|\n\nb", &[Delete], "a|b"),
+        ("a|\n\n# b", &[Delete], "a|b"),
+        ("- a|\n  - b\n    - c", &[Delete], "- a|b\n  - c"),
+        ("a|\n\n---\n\nb", &[Delete], "a|\n\nb"),
+        ("|ab", &[Delete], "|b"),
+        ("a|", &[Delete], "a|"),
+        ("a|b«", &[Delete], "a|"),
+    ]);
+}
+
+#[test]
+fn a_selection_across_blocks_keeps_what_lies_behind_it() {
+    check(&[
+        // The child of a deleted item moves up to where the item was.
+        ("- a«b\n- c|d\n  - e", &[Backspace], "- a|d\n- e"),
+        ("a|b\n\n- c\n  - d«e\n    - f", &[Delete], "a|e\n\n- f"),
+        ("a«b\n\nc|d", &[Type("x")], "ax|d"),
+    ]);
+}
+
+#[test]
+fn tab_moves_items_in_and_out() {
+    check(&[
+        ("- a\n- b|", &[Tab], "- a\n  - b|"),
+        ("- a|", &[Tab], "- a|"),
+        ("a\n\nb|", &[Tab], "a\n\nb|"),
+        ("- a\n  - b|", &[ShiftTab], "- a\n- b|"),
+        // The items below come along, so no line moves on the screen.
+        ("- a\n  - |b\n  - c", &[ShiftTab], "- a\n- |b\n  - c"),
+        ("- a|", &[ShiftTab], "- a|"),
+        ("- a\n- b|\n- c", &[Up], "- b|\n- a\n- c"),
+        ("- a\n- b|\n- c", &[Down], "- a\n- c\n- b|"),
+        ("- a|", &[Up, Down], "- a|"),
+    ]);
+}
+
+#[test]
+fn markdown_at_the_start_of_a_block_changes_the_block() {
+    check(&[
+        ("|", &[Type("# a")], "# a|"),
+        ("|", &[Type("### a")], "### a|"),
+        ("|rest", &[Type("# ")], "# |rest"),
+        ("|", &[Type("- a")], "- a|"),
+        ("|", &[Type("* a")], "- a|"),
+        ("|", &[Type("1. a")], "1. a|"),
+        ("|", &[Type("7) a")], "7. a|"),
+        ("|", &[Type("> a")], "> a|"),
+        ("|", &[Type("- [ ] a")], "- [ ] a|"),
+        ("|", &[Type("- [x] a")], "- [x] a|"),
+        ("|", &[Type("```rust"), Enter, Type("x")], "```rust\nx|\n```"),
+        ("|", &[Type("---"), Enter], "---\n\n|"),
+        // Only at the start, and only in a paragraph.
+        ("a|", &[Type(" # b")], "a # b|"),
+        ("# |", &[Type("- a")], "# - a|"),
+        // One undo brings the typed characters back as text.
+        ("|", &[Type("# "), Undo], "\\# |"),
+    ]);
+}
+
+#[test]
+fn marks_toggle_over_the_selection() {
+    check(&[
+        ("a «b| c", &[Bold], "a **«b|** c"),
+        ("a **«b|** c", &[Bold], "a «b| c"),
+        ("a «b **c**| d", &[Bold], "a **«b c|** d"),
+        ("«a b|", &[Italic], "*«a b|*"),
+        // Blanks at the ends stay unmarked, so no tag is needed.
+        ("a« b |c", &[Bold], "a« **b** |c"),
+        ("«a\n\nb|", &[Bold], "**«a**\n\n**b|**"),
+        ("«a\n\n```\nx\n```\n\nb|", &[Code], "`«a`\n\n```\nx\n```\n\n`b|`"),
+        ("a|b", &[Bold], "a|b"),
+        ("|a«", &[Bold], "**|a«**"),
+    ]);
+}
+
+#[test]
+fn undo_takes_back_one_step_and_restores_the_selection() {
+    check(&[
+        ("a|b", &[Enter, Undo], "a|b"),
+        ("a|b", &[Enter, Undo, Redo], "a\n\n|b"),
+        ("a\n\n|b", &[Backspace, Undo], "a\n\n|b"),
+        ("a «b| c", &[Bold, Undo], "a «b| c"),
+        ("a «b| c", &[Bold, Undo, Redo], "a **«b|** c"),
+        ("- a\n- b|", &[Tab, Undo], "- a\n- b|"),
+        ("a«b\n\nc|d", &[Backspace, Undo], "a«b\n\nc|d"),
+        // Typing undoes a word at a time.
+        ("|", &[Type("one two"), Undo], "one |"),
+        ("|", &[Type("one two"), Undo, Undo], "|"),
+        ("|", &[Type("one two"), Undo, Undo, Redo, Redo], "one two|"),
+        ("ab|", &[Backspace, Backspace, Undo], "ab|"),
+        ("|", &[Undo, Redo], "|"),
+        ("a|", &[Type("b"), Enter, Type("c"), Undo, Undo, Undo], "a|"),
+    ]);
+}
+
+#[test]
+fn a_block_turns_into_another_kind() {
+    let mut editor = load("- a|\n  - b");
+    editor.turn_into(kind::HEADING, Attrs::from([(attr::LEVEL.to_owned(), 2i64.into())])).unwrap();
+    // A heading has no children, so the child moves out behind it.
+    assert_eq!(show(&editor), "## a|\n\n- b\n");
+    editor.undo();
+    assert_eq!(show(&editor), "- a|\n  - b\n");
+}
+
+mod random {
+    use std::sync::Arc;
+
+    use folio_editor::{Editor, Selection};
+    use folio_markdown::parse_inline;
+    use folio_model::{Affinity, Doc, Position, Schema, TextKind};
+    use proptest::prelude::*;
+
+    use super::{Key, load, press};
+
+    #[derive(Clone, Debug)]
+    enum Step {
+        Key(bool, Key),
+        /// Select between two places, each a block and a unit, both taken
+        /// modulo what exists.
+        Select(bool, (usize, usize), (usize, usize)),
+        Sync,
+    }
+
+    fn arb_key() -> impl Strategy<Value = Key> {
+        prop_oneof![
+            4 => prop::sample::select(vec!["a", " ", "*", "# ", "- ", "> ", "1. ", "[ ] ", "`", "é", "```", "---"])
+                .prop_map(Key::Type),
+            2 => Just(Key::Enter),
+            2 => Just(Key::Backspace),
+            1 => Just(Key::Delete),
+            1 => Just(Key::Tab),
+            1 => Just(Key::ShiftTab),
+            1 => Just(Key::Up),
+            1 => Just(Key::Down),
+            1 => Just(Key::Bold),
+            1 => Just(Key::Code),
+            2 => Just(Key::Undo),
+            1 => Just(Key::Redo),
+        ]
+    }
+
+    fn arb_step() -> impl Strategy<Value = Step> {
+        let place = || (0..12usize, 0..8usize);
+        prop_oneof![
+            8 => (any::<bool>(), arb_key()).prop_map(|(first, key)| Step::Key(first, key)),
+            2 => (any::<bool>(), place(), place()).prop_map(|(first, anchor, head)| Step::Select(first, anchor, head)),
+            1 => Just(Step::Sync),
+        ]
+    }
+
+    fn place(editor: &Editor, (block, unit): (usize, usize)) -> Option<Position> {
+        let tree = editor.doc().tree();
+        let schema = editor.doc().schema();
+        let texts: Vec<_> =
+            tree.iter().filter(|node| schema.spec(&node.kind).text != TextKind::None).collect();
+        let node = texts.get(block % texts.len().max(1))?;
+        let units = node.text.units();
+        let offset = units[..unit % (units.len() + 1)].iter().map(|unit| unit.kind.len()).sum();
+        Some(Position::new(node.id.clone(), offset, Affinity::After))
+    }
+
+    fn sync(a: &mut Editor, b: &mut Editor) {
+        let to_b = a.doc().encode_update(Some(&b.doc().state_vector())).unwrap();
+        let to_a = b.doc().encode_update(Some(&a.doc().state_vector())).unwrap();
+        b.apply_update(&to_b).unwrap();
+        a.apply_update(&to_a).unwrap();
+    }
+
+    /// The rule of the block buffer, with every command in play.
+    fn sound(editor: &Editor) -> Result<(), TestCaseError> {
+        let doc = editor.doc();
+        prop_assert!(doc.tree().is_valid(doc.schema()));
+        if let Some(buffer) = editor.buffer() {
+            let kind = doc.kind(buffer.block()).unwrap_or_default();
+            if doc.schema().spec(&kind).text == TextKind::Rich {
+                let stored = doc.inline(buffer.block());
+                prop_assert_eq!(
+                    Some(parse_inline(buffer.text()).content),
+                    stored,
+                    "buffer {:?}",
+                    buffer.text()
+                );
+            }
+            prop_assert!(editor.selection().is_some());
+        }
+        Ok(())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(300))]
+
+        /// Two people press keys in the same document and sync now and
+        /// then. No key fails, the tree stays valid, each buffer stays in
+        /// step with its block, and both end up with the same document.
+        #[test]
+        fn any_keys_on_two_replicas_keep_the_document_sound(steps in prop::collection::vec(arb_step(), 0..40)) {
+            let mut a = load("# Title\n\nfirst **bold** |text\n\n- one\n  - two\n- [ ] three\n\n> quote\n\n```\ncode\n```\n\n---\n\nlast");
+            let mut b = Editor::new(Doc::new(Arc::new(Schema::core())));
+            sync(&mut a, &mut b);
+            let start = place(&b, (0, 0)).unwrap();
+            b.focus(&start).unwrap();
+
+            for step in steps {
+                match step {
+                    Step::Key(first, key) => {
+                        let editor = if first { &mut a } else { &mut b };
+                        if editor.buffer().is_some() {
+                            press(editor, key);
+                        }
+                    }
+                    Step::Select(first, anchor, head) => {
+                        let editor = if first { &mut a } else { &mut b };
+                        if let (Some(anchor), Some(head)) = (place(editor, anchor), place(editor, head)) {
+                            editor.select(&Selection { anchor, head }).unwrap();
+                        }
+                    }
+                    Step::Sync => sync(&mut a, &mut b),
+                }
+                sound(&a)?;
+                sound(&b)?;
+            }
+            sync(&mut a, &mut b);
+            sound(&a)?;
+            sound(&b)?;
+            prop_assert_eq!(a.doc().tree().to_blocks(), b.doc().tree().to_blocks());
+        }
+    }
+}

@@ -90,6 +90,24 @@ impl LinkRefs {
     }
 }
 
+/// Read the text of a block that takes no marks, such as code. Every
+/// character is content and nothing is syntax.
+pub fn parse_plain(src: &str) -> ParsedInline {
+    let units = src
+        .char_indices()
+        .map(|(at, ch)| UnitSpan {
+            content: at as u32,
+            len: ch.len_utf8() as u32,
+            src: at..at + ch.len_utf8(),
+        })
+        .collect();
+    ParsedInline {
+        content: Inline::plain(src),
+        map: OffsetMap { units, buffer_len: src.len() },
+        constructs: Vec::new(),
+    }
+}
+
 pub fn parse_inline(src: &str) -> ParsedInline {
     parse_inline_with(src, &LinkRefs::default())
 }

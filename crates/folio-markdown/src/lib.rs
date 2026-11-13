@@ -12,5 +12,7 @@ pub use file::{SaveError, load, save};
 
 pub use inline::atom;
 pub use inline::map::OffsetMap;
-pub use inline::parse::{Construct, ConstructKind, LinkRefs, ParsedInline, parse_inline, parse_inline_with};
+pub use inline::parse::{
+    Construct, ConstructKind, LinkRefs, ParsedInline, parse_inline, parse_inline_with, parse_plain,
+};
 pub use inline::serialize::serialize_inline;
