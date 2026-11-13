@@ -102,14 +102,38 @@ Concurrent edits can produce a tree the schema forbids. Every reader sees the tr
 - An id with no block entry is skipped. A concurrent delete beats a concurrent move.
 - A block whose parent does not accept it moves up to the nearest ancestor that does, placed right after the subtree it came from.
 - A block of unknown kind keeps its kind and renders as an opaque source block.
-- A block entry that no parent lists is ignored.
+- A block entry that no parent lists is ignored. If the caret is in such a block after a merge, the editor closes the buffer.
 - A container with a missing required child, such as a table without rows, gets an empty child with an id derived from the parent's. This rule arrives with tables.
 
 Repair lives in `folio-model`, so no view code can see an invalid tree.
 
+Writes follow the repaired tree too. Deleting a block deletes what the tree shows below it. A block that a second parent also lists after a concurrent move, and that the tree shows elsewhere, is left alone.
+
 ### Undo
 
-The Yrs `UndoManager` tracks transactions with the local origin. Typing bursts and commands form groups. Each stack item stores the selection before and after. Remote edits never enter the stack.
+The Yrs `UndoManager` tracks transactions with the local origin. Remote edits never enter the stack.
+
+The editor decides where a group ends. A command is one group. Typing joins one group until a word starts, a command runs or the selection moves, so undo takes back a word at a time. A host that wants groups by time ends them from a timer. Next to each group the editor keeps the selection before and after it, and undo and redo put it back.
+
+## Editing commands
+
+The selection is a pair of positions, anchor and head, which may be in different blocks. The buffer belongs to the head's block. The ends of a range hold on to the text between them, so a selection stays around its text when markers appear next to it.
+
+| Key | At a caret | Special cases |
+| --- | --- | --- |
+| Enter | Splits the block. The second half is a paragraph, or a list item after a list item | An empty list item moves out one level or becomes a paragraph. An empty last paragraph leaves its quote. Code takes a line break. Behind an item with children the new item is the first child |
+| Backspace at the start | Joins the block to the one before | A heading or a top-level list item becomes a paragraph first. A nested item moves out. The first block of a quote leaves the quote. A divider in front is removed |
+| Delete at the end | Joins the next block to this one | A divider behind is removed |
+| Tab, Shift+Tab | Makes the block the last child of the one before, or moves it out behind its parent | On the way out the siblings below come along as children, so no line moves on the screen |
+| Move up, move down | Swaps the block with a sibling | |
+
+A selection across blocks is deleted by joining the end of the last block to the start of the first. Children of a deleted block that lie behind the selection move up behind the first block.
+
+Markdown typed at the start of a paragraph changes the block: `# ` to `###### ` make a heading, `- `, `* ` and `+ ` a list item, `1. ` a numbered item, `> ` a quote. `[ ] ` at the start of a list item makes it a task. A paragraph that says ` ```rust ` becomes a code block on Enter, and `---` becomes a divider. The typed characters are their own undo group, so one undo brings them back as text.
+
+A mark toggle turns the mark on over the selection, or off when all of it has the mark. Blanks at both ends of the selection keep their marks as they are, so the result can be written with Markdown markers.
+
+Commands are written as scenarios: a Markdown document with `|` for the caret and `«` for the anchor, a list of keys, and the document expected afterwards. `a|b` and Enter give two paragraphs with the caret in front of `b`.
 
 ## Markdown
 
@@ -207,6 +231,7 @@ Wasm plugins are a host concern. A native mindstream client would connect its pl
 - A corpus test saves and reloads real files. It runs over this repository's documents in CI and over any folder named in `FOLIO_CORPUS`.
 - Property tests generate arbitrary inline content, marks without syntax and crossing marks included, and require `parse(serialize(c)) == c`.
 - Property tests let two replicas type, format and sync in random order. They require that the replicas converge, that repair yields a valid tree and that each document equals `parse(buffer)` after every step.
+- A property test lets two replicas press any keys, undo and redo included, select across blocks and sync in random order, with the same requirements and the rule that no key fails.
 
 ## Known limits
 
@@ -216,5 +241,8 @@ Wasm plugins are a host concern. A native mindstream client would connect its pl
 - Import follows CommonMark with a few deliberate differences, listed at the top of `crates/folio-markdown/tests/commonmark.rs`. The ones a user may notice: nested emphasis of the same kind is one emphasis, bullet lists with different markers merge, and unused link reference definitions are dropped.
 - A lazy continuation line gets its full prefix on save. In rare cases that changes how an opaque block reads, so import takes such a block the way its source reads on its own.
 - Names that stand for two characters, such as `&NotEqualTilde;`, are not read as character references.
-- `Doc::tree` and block moves read the whole document. Slice 7 adds an index.
+- `Doc::tree`, block moves and block removal read the whole document, and every command reads the tree once. Slice 7 adds an index.
+- A mark toggle needs a selection. Marks for the next typed character at a caret come with the first window.
+- Tab, Shift+Tab and the block moves act on the block with the caret, not on every block of a selection.
+- Undo restores the selection as plain positions. After a merge changed the same blocks it can be off by what the merge added.
 - The inline parser does not yet use the CommonMark `openers_bottom` bound, so a paragraph made of thousands of unmatched delimiters parses in quadratic time.

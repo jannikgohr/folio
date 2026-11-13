@@ -58,9 +58,12 @@ Status: done. 603 of the 652 spec examples import as the spec says and the rest 
 
 Exit test: a scenario suite covers each command at the start, middle and end of a block, and with a selection that spans blocks.
 
+Status: done. `crates/folio-editor/tests/scenarios.rs` holds the suite and a property test that lets two replicas press any keys. That test found that deleting a block also deleted blocks another parent listed after a concurrent move. Removal now follows the repaired tree. Left for the first window: marks at a caret, and Tab and block moves over a multi-block selection.
+
 ### Slice 5: first window
 
 - `folio-view`: Parley layout per block, caret and selection geometry, hit testing, reveal decorations from buffer constructs
+- Marks at a caret for the next typed character, Tab and block moves over a selection of several blocks, caret movement between blocks
 - `folio-masonry`: one widget with keyboard and pointer input, scrolling, clipboard
 - A demo binary that opens and saves a Markdown file
 
