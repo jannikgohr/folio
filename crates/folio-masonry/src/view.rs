@@ -41,7 +41,19 @@ struct Piece {
 pub struct Shown {
     pub text: String,
     pub styles: Vec<(Range<usize>, Style)>,
+    /// The pictures the text shows: where each stands in the shown text
+    /// and the `src` of its image.
+    pub pictures: Vec<(usize, String)>,
     pieces: Vec<Piece>,
+}
+
+/// What stands in the text for an image whose picture is drawn: nothing
+/// to see, and one place for the caret on each side.
+const PICTURE: &str = "\u{2060}";
+
+fn picture_src<'a>(atom: &'a Atom, has_picture: &dyn Fn(&str) -> bool) -> Option<&'a str> {
+    let src = atom.attrs.get("src").filter(|_| atom.kind == folio_markdown::atom::IMAGE)?;
+    has_picture(src).then_some(src.as_str())
 }
 
 impl Shown {
@@ -90,6 +102,12 @@ impl Shown {
     /// A block without the caret: its content, with atoms as labels. The
     /// source offsets are content offsets.
     pub fn of_content(content: &Inline) -> Shown {
+        Shown::of_content_with(content, &|_| false)
+    }
+
+    /// The same, with a picture in the place of every image that
+    /// `has_picture` knows the `src` of.
+    pub fn of_content_with(content: &Inline, has_picture: &dyn Fn(&str) -> bool) -> Shown {
         let mut shown = Shown::default();
         let mut offset = 0;
         for span in content.spans() {
@@ -100,9 +118,17 @@ impl Shown {
                     offset += text.len();
                 }
                 Span::Atom { atom, .. } => {
-                    shown.push(&label(atom), offset..offset + 1, false);
+                    match picture_src(atom, has_picture) {
+                        Some(src) => {
+                            shown.pictures.push((start, src.to_owned()));
+                            shown.push(PICTURE, offset..offset + 1, false);
+                        }
+                        None => {
+                            shown.push(&label(atom), offset..offset + 1, false);
+                            shown.styles.push((start..shown.text.len(), Style::Link));
+                        }
+                    }
                     offset += 1;
-                    shown.styles.push((start..shown.text.len(), Style::Link));
                 }
             }
             mark_styles(span.marks(), start..shown.text.len(), &mut shown.styles);
@@ -122,6 +148,17 @@ impl Shown {
     /// construct the selection does not touch hidden. The source offsets
     /// are buffer offsets.
     pub fn of_buffer(text: &str, parsed: &ParsedInline, selection: Range<usize>) -> Shown {
+        Shown::of_buffer_with(text, parsed, selection, &|_| false)
+    }
+
+    /// The same, with pictures. An image the selection touches shows its
+    /// source and its picture behind it.
+    pub fn of_buffer_with(
+        text: &str,
+        parsed: &ParsedInline,
+        selection: Range<usize>,
+        has_picture: &dyn Fn(&str) -> bool,
+    ) -> Shown {
         let units = parsed.content.units();
         let unit_at = |source: &Range<usize>| {
             parsed.map.sources().position(|other| other == source).and_then(|index| units.get(index))
@@ -131,6 +168,8 @@ impl Shown {
         let mut swaps: Vec<(Range<usize>, String)> = Vec::new();
         let mut revealed: Vec<Range<usize>> = Vec::new();
         let mut atoms: Vec<Range<usize>> = Vec::new();
+        // The source offset each picture stands at.
+        let mut pictures: Vec<(usize, String)> = Vec::new();
         for construct in &parsed.constructs {
             let range = &construct.range;
             if swaps.iter().any(|(swapped, _)| swapped.start <= range.start && range.end <= swapped.end) {
@@ -138,8 +177,19 @@ impl Shown {
                 continue;
             }
             let touched = selection.start <= range.end && range.start <= selection.end;
+            let picture = match (&construct.kind, unit_at(range).map(|unit| unit.kind)) {
+                (ConstructKind::Atom(_), Some(UnitKind::Atom(atom))) => picture_src(atom, has_picture),
+                _ => None,
+            };
             match &construct.kind {
-                ConstructKind::Atom(_) if touched => atoms.push(range.clone()),
+                ConstructKind::Atom(_) if touched => {
+                    atoms.push(range.clone());
+                    pictures.extend(picture.map(|src| (range.end, src.to_owned())));
+                }
+                ConstructKind::Atom(_) if picture.is_some() => {
+                    swaps.push((range.clone(), PICTURE.to_owned()));
+                    pictures.extend(picture.map(|src| (range.start, src.to_owned())));
+                }
                 ConstructKind::Atom(_) => {
                     let text = match unit_at(range).map(|unit| unit.kind) {
                         Some(UnitKind::Atom(atom)) => label(atom),
@@ -183,6 +233,7 @@ impl Shown {
         for atom in atoms {
             shown.style(atom, Style::Link);
         }
+        shown.pictures = pictures.into_iter().map(|(source, src)| (shown.to_shown(source), src)).collect();
         shown
     }
 
@@ -192,6 +243,11 @@ impl Shown {
         let shown_at = self.to_shown(at);
         let len = preedit.len();
         self.text.insert_str(shown_at, preedit);
+        for (index, _) in &mut self.pictures {
+            if *index >= shown_at {
+                *index += len;
+            }
+        }
         for (range, _) in &mut self.styles {
             if range.start >= shown_at {
                 range.start += len;

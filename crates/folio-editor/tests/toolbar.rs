@@ -88,3 +88,37 @@ fn the_popover_makes_changes_and_removes_links() {
     popover.commit(&mut editor).unwrap();
     assert_eq!(show(&editor), "«text|\n");
 }
+
+#[test]
+fn an_image_goes_in_at_the_caret() {
+    use folio_editor::{Assets, Picture};
+
+    struct Keeps(bool);
+    impl Assets for Keeps {
+        fn picture(&self, _: &str) -> Option<Picture> {
+            None
+        }
+
+        fn store(&self, name: &str, bytes: &[u8]) -> Option<String> {
+            self.0.then(|| format!("assets/{}-{name}", bytes.len()))
+        }
+    }
+
+    let mut editor = load("see | here");
+    editor.insert_image("a b.png", "a [dot]").unwrap();
+    assert_eq!(show(&editor), "see ![a \\[dot\\]](<a b.png>)| here\n");
+    assert!(editor.undo());
+
+    // A stored file is referred to the way the host says.
+    assert!(editor.insert_asset(&Keeps(true), "shot.png", &[1, 2, 3]).unwrap());
+    assert_eq!(show(&editor), "see ![](assets/3-shot.png)| here\n");
+    assert!(!editor.insert_asset(&Keeps(false), "shot.png", &[]).unwrap());
+
+    // What is selected gives way, and code takes the source as text.
+    let mut editor = load("«old| text");
+    editor.insert_image("x.png", "").unwrap();
+    assert_eq!(show(&editor), "![](x.png)| text\n");
+    let mut editor = load("```\n|\n```");
+    editor.insert_image("x.png", "").unwrap();
+    assert_eq!(show(&editor), "```\n![](x.png)|\n```\n");
+}

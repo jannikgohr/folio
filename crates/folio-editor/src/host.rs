@@ -1,6 +1,7 @@
 //! What the editor asks its host for, beyond completion.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 /// What a stretch of code is, for coloring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -31,4 +32,28 @@ pub trait Highlighter {
 /// its findings to [`Editor::set_diagnostics`](crate::Editor::set_diagnostics).
 pub trait Checker {
     fn check(&self, segment: &crate::Segment) -> Vec<crate::Finding>;
+}
+
+/// A picture as pixels: `width * height` of them, row by row, four bytes
+/// each for red, green, blue and alpha, with alpha not multiplied in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<Vec<u8>>,
+}
+
+/// The files a note refers to. Folio reads no image formats and knows no
+/// folders. The host does both.
+pub trait Assets {
+    /// The picture for the `src` of an image, if the host has it at hand.
+    /// A view asks every time it lays the image out, so the host keeps
+    /// what it decoded. For a picture that is still loading it answers
+    /// `None`, and the view shows the image as text until it is asked to
+    /// look again.
+    fn picture(&self, src: &str) -> Option<Picture>;
+
+    /// Keep a file the user brought, such as a pasted picture, and say
+    /// how a note refers to it. `None` when the host cannot keep it.
+    fn store(&self, name: &str, bytes: &[u8]) -> Option<String>;
 }

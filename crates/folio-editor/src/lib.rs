@@ -20,7 +20,7 @@ pub use complete::{
 pub use diagnostics::{ATOM, Diagnostic, Finding, Segment, Severity};
 pub use editor::{Editor, Selection};
 pub use folio_markdown::{InlineSyntax, Syntax};
-pub use host::{Checker, Highlighter, Token};
+pub use host::{Assets, Checker, Highlighter, Picture, Token};
 pub use search::{FindBar, Match, SearchOptions};
 pub use slash::BlockCommand;
 pub use table::{TableAction, TableAxis, TableMenu, TablePosition};

@@ -258,7 +258,7 @@ The controls of a table are a menu as well. The editor says which actions apply 
 The editor asks the host for everything outside the document.
 
 - Note lookup and user lookup for completion
-- Asset resolution and storage for pasted files
+- Asset resolution and storage for pasted files: `Assets::picture` gives the pixels for the `src` of an image and `Assets::store` keeps a file and says how a note refers to it. Folio reads no image formats and knows no folders. A picture stands in the text where its image is, at its own size but no wider than the text. An image the host has no picture for shows its alt text. While the caret is at an image its source shows next to the picture
 - Diagnostics with ranges, severity and fixes
 - Navigation when a link is activated
 - Code highlighting: the host names the tokens of a code block. Folio ships no highlighter of its own for now

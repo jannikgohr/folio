@@ -688,3 +688,82 @@ fn a_block_is_dragged_by_its_handle() {
     assert_eq!(state(&harness), "- three\n  - four\n\none\n\n«two|\n\nfive\n");
     let _ = harness.render();
 }
+
+/// The host hands over pixels, and an image in a note shows them.
+#[test]
+fn images_show_their_pictures() {
+    use std::cell::RefCell;
+    use std::sync::Arc;
+
+    use folio_editor::{Assets, Picture};
+
+    /// Two pictures, a small one and one wider than the window, and a
+    /// record of what was stored.
+    struct Files {
+        small: Picture,
+        wide: Picture,
+        stored: RefCell<Vec<String>>,
+    }
+    impl Assets for Files {
+        fn picture(&self, src: &str) -> Option<Picture> {
+            match src {
+                "small.png" | "kept/new.png" => Some(self.small.clone()),
+                "wide.png" => Some(self.wide.clone()),
+                _ => None,
+            }
+        }
+
+        fn store(&self, name: &str, _: &[u8]) -> Option<String> {
+            self.stored.borrow_mut().push(name.to_owned());
+            Some(format!("kept/{name}"))
+        }
+    }
+    let solid = |width: u32, height: u32, color: [u8; 4]| Picture {
+        width,
+        height,
+        rgba: Arc::new(color.repeat((width * height) as usize)),
+    };
+    let files = Files {
+        small: solid(60, 40, [220, 40, 40, 255]),
+        wide: solid(2000, 500, [40, 90, 220, 255]),
+        stored: RefCell::default(),
+    };
+    let note = "first\n\nsee ![a dot](small.png) here\n\n![wide](wide.png)\n\n![gone](missing.png)";
+    let view = NewWidget::new(FolioView::new(open(note), None).with_assets(files));
+    let mut harness = TestHarness::create_with_size(default_property_set(), view, Size::new(500.0, 400.0));
+    let root = harness.root_id();
+    harness.focus_on(Some(root));
+    let image = harness.render();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/folio-images.png");
+    image.save(out).unwrap();
+
+    // The small picture stands in the sentence at its own size. The wide
+    // one is as wide as the text and keeps its shape. An image the host
+    // has no picture for stays a label.
+    let rects = harness.root_widget().picture_rects();
+    assert_eq!(rects.len(), 2);
+    assert_eq!((rects[0].width(), rects[0].height()), (60.0, 40.0));
+    assert!(rects[1].width() < 450.0 && rects[1].width() > 400.0, "{:?}", rects[1]);
+    assert!((rects[1].width() / rects[1].height() - 4.0).abs() < 0.05);
+    assert!(rects[0].y1 <= rects[1].y0, "what is below moved down");
+    let texts = shown(&harness);
+    assert_eq!(texts[1], "see \u{2060} here");
+    assert_eq!(texts[3], "gone");
+
+    // With the caret next to the image its source shows, and the picture
+    // stays.
+    named(&mut harness, NamedKey::ArrowDown);
+    for _ in 0..4 {
+        named(&mut harness, NamedKey::ArrowRight);
+    }
+    let _ = harness.render();
+    assert_eq!(shown(&harness)[1], "see ![a dot](small.png) here");
+    assert_eq!(harness.root_widget().picture_rects().len(), 2);
+    // The source can be edited where it stands, and the picture follows.
+    named(&mut harness, NamedKey::ArrowRight);
+    named(&mut harness, NamedKey::ArrowRight);
+    named(&mut harness, NamedKey::Delete);
+    let _ = harness.render();
+    assert_eq!(shown(&harness)[1], "see ![ dot](small.png) here");
+    assert_eq!(harness.root_widget().picture_rects().len(), 2);
+}
