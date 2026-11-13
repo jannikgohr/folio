@@ -50,11 +50,30 @@ pub struct Editor {
     redone: Vec<Step>,
     /// The last change was typing, so more typing joins its undo group.
     typing: bool,
+    /// Whether an opening bracket brings its closing one, see
+    /// [`Editor::set_auto_pair`].
+    pub(crate) auto_pair: bool,
 }
 
 impl Editor {
     pub fn new(doc: Doc) -> Self {
-        Editor { doc, buffer: None, far_anchor: None, undone: Vec::new(), redone: Vec::new(), typing: false }
+        Editor {
+            doc,
+            buffer: None,
+            far_anchor: None,
+            undone: Vec::new(),
+            redone: Vec::new(),
+            typing: false,
+            auto_pair: true,
+        }
+    }
+
+    /// Turn the pairing of brackets on or off. It is on at the start: `(`,
+    /// `[` and `{` bring their closing bracket or wrap the selection, a
+    /// closing bracket typed in front of the same one steps over it, and
+    /// Backspace inside an empty pair takes both. Code is left alone.
+    pub fn set_auto_pair(&mut self, on: bool) {
+        self.auto_pair = on;
     }
 
     pub fn doc(&self) -> &Doc {

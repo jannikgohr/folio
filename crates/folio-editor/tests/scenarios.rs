@@ -271,6 +271,42 @@ fn a_character_is_what_a_person_sees_as_one() {
     }
 }
 
+/// Ported from the auto-pair tests of mindstream-notes.
+#[test]
+fn brackets_come_in_pairs() {
+    check(&[
+        ("|", &[Type("(")], "(|)"),
+        ("|", &[Type("{")], "{|}"),
+        // Typing `[` twice builds the start of a wikilink.
+        ("|", &[Type("[[")], "[[|]]"),
+        // A selection is wrapped and stays selected.
+        ("«hello| world", &[Type("(")], "(«hello|) world"),
+        // A closing bracket in front of the same one steps over it.
+        ("(|)", &[Type(")")], "()|"),
+        ("(|]", &[Type(")")], "()|]"),
+        ("(|", &[Type(")")], "()|"),
+        ("«(|)", &[Type(")")], ")|)"),
+        ("|", &[Type("(a)")], "(a)|"),
+        // Other input is typed as it is.
+        ("|", &[Type("a<")], "a<|"),
+        // Code is left alone, prose next to code is not.
+        ("```\n|\n```", &[Type("(")], "```\n(|\n```"),
+        ("`a|b`", &[Type("(")], "`a(|b`"),
+        ("`a` |", &[Type("(")], "`a` (|)"),
+        // One key takes an empty pair.
+        ("(|)", &[Backspace], "|"),
+        ("|()", &[Delete], "|"),
+        ("(|]", &[Backspace], "|]"),
+        ("()|", &[Backspace], "(|"),
+        ("a|", &[Backspace], "|"),
+        ("«(|)", &[Backspace], "|)"),
+        ("```\n(|)\n```", &[Backspace], "```\n|)\n```"),
+        ("(|\n)", &[Backspace], "|\n)"),
+        // Undo takes the pair back as one.
+        ("a |", &[Type("("), Undo], "a |"),
+    ]);
+}
+
 #[test]
 fn words_move_select_and_delete() {
     check(&[

@@ -283,3 +283,39 @@ fn a_large_note_lays_out_only_what_is_on_the_screen() {
         assert!(typed.as_millis() < 8, "a key took {typed:?}");
     }
 }
+
+#[test]
+fn the_find_bar_takes_the_keyboard() {
+    let mut harness = harness("one two\n\ntwo three two");
+    press(&mut harness, Key::Character("f".into()), Modifiers::CONTROL);
+    harness.keyboard_type_chars("two");
+    assert_eq!(state(&harness), "|one two\n\ntwo three two\n", "typing goes to the bar");
+    {
+        let root = harness.root_widget();
+        let bar = root.find_bar().unwrap();
+        assert_eq!((bar.query.as_str(), bar.matches().len()), ("two", 3));
+    }
+
+    named(&mut harness, NamedKey::Enter);
+    assert_eq!(state(&harness), "one «two|\n\ntwo three two\n");
+    named(&mut harness, NamedKey::Enter);
+    assert_eq!(state(&harness), "one two\n\n«two| three two\n");
+    press(&mut harness, Key::Named(NamedKey::Enter), Modifiers::SHIFT);
+    assert_eq!(state(&harness), "one «two|\n\ntwo three two\n");
+
+    // Tab goes to the replacement, Enter replaces and moves on.
+    named(&mut harness, NamedKey::Tab);
+    harness.keyboard_type_chars("2");
+    named(&mut harness, NamedKey::Enter);
+    assert_eq!(state(&harness), "one 2\n\n«two| three two\n");
+    press(&mut harness, Key::Named(NamedKey::Enter), Modifiers::CONTROL);
+    assert_eq!(state(&harness), "one 2\n\n2 three 2|\n");
+    // Undo still works while the bar is open, and Escape closes it.
+    press(&mut harness, Key::Character("z".into()), Modifiers::CONTROL);
+    assert_eq!(state(&harness), "one 2\n\n«two| three two\n");
+    named(&mut harness, NamedKey::Escape);
+    assert!(harness.root_widget().find_bar().is_none());
+    harness.keyboard_type_chars("x");
+    assert_eq!(state(&harness), "one 2\n\nx| three two\n");
+    let _ = harness.render();
+}

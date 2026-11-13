@@ -17,7 +17,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use folio_editor::{BufferSelection, Editor, Selection};
+use folio_editor::{BufferSelection, Editor, FindBar, Selection};
 use folio_markdown::{attr, import, save};
 use folio_model::{
     Affinity, AttrValue, BlockId, Doc, IdMap, Inline, MarkValue, Node, Origin, Parent, Position, Schema,
@@ -172,6 +172,8 @@ pub struct FolioView {
     /// What Ctrl+C or Ctrl+X took, until the event handler hands it on.
     copied: Option<String>,
     actions: Vec<FolioAction>,
+    /// The find bar, while it is open. It takes the keyboard.
+    find: Option<FindBar>,
     /// The accessibility node of each block on the screen, and Parley's
     /// record of the text runs below it.
     access: HashMap<BlockId, (NodeId, LayoutAccessibility)>,
@@ -203,6 +205,7 @@ impl FolioView {
             unsaved: false,
             copied: None,
             actions: Vec::new(),
+            find: None,
             access: HashMap::new(),
             laid_out: 0,
         }
@@ -229,6 +232,11 @@ impl FolioView {
     /// How many blocks have a layout right now.
     pub fn laid_count(&self) -> usize {
         self.laid.len()
+    }
+
+    /// The find bar, while it is open.
+    pub fn find_bar(&self) -> Option<&FindBar> {
+        self.find.as_ref()
     }
 
     /// How far the document is scrolled, in pixels.
@@ -693,8 +701,56 @@ impl FolioView {
         }
     }
 
+    /// Handle a key while the find bar is open. Returns `None` for a key
+    /// the bar leaves to the document, such as undo.
+    fn find_key(&mut self, key: &Key, shift: bool, command: bool, alt: bool) -> Option<bool> {
+        let bar = self.find.as_mut()?;
+        let done = match key {
+            Key::Named(NamedKey::Escape) => {
+                self.find = None;
+                Ok(())
+            }
+            Key::Named(NamedKey::Enter) if command => bar.replace_all(&mut self.editor).map(drop),
+            Key::Named(NamedKey::Enter) if bar.in_replacement && !shift => bar.replace(&mut self.editor),
+            Key::Named(NamedKey::Enter) => bar.step(&mut self.editor, !shift),
+            Key::Named(NamedKey::Tab) => {
+                bar.in_replacement = !bar.in_replacement;
+                Ok(())
+            }
+            Key::Named(NamedKey::Backspace) => {
+                bar.backspace(&self.editor);
+                Ok(())
+            }
+            // Alt with a letter switches an option, as the letters in the
+            // bar say.
+            Key::Character(c) if alt => {
+                match c.to_lowercase().as_str() {
+                    "c" => bar.options.case_sensitive ^= true,
+                    "w" => bar.options.whole_word ^= true,
+                    "r" => bar.options.regex ^= true,
+                    "p" => bar.options.preserve_case ^= true,
+                    _ => return Some(false),
+                }
+                bar.search(&self.editor);
+                Ok(())
+            }
+            Key::Character(c) if command && c.eq_ignore_ascii_case("f") => Ok(()),
+            Key::Character(_) if command => return None,
+            Key::Character(text) => {
+                bar.insert(text, &self.editor);
+                Ok(())
+            }
+            _ => return Some(true),
+        };
+        self.report(done);
+        Some(true)
+    }
+
     /// Handle a key. Returns whether it meant something.
-    fn key(&mut self, key: &Key, shift: bool, command: bool) -> bool {
+    fn key(&mut self, key: &Key, shift: bool, command: bool, alt: bool) -> bool {
+        if let Some(handled) = self.find_key(key, shift, command, alt) {
+            return handled;
+        }
         let keep_column = matches!(key, Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown));
         if !keep_column {
             self.column = None;
@@ -709,6 +765,14 @@ impl FolioView {
                 "i" => self.editor.toggle_mark(mark::EM).map(drop),
                 "e" => self.editor.toggle_mark(mark::CODE).map(drop),
                 "a" => self.editor.select_all(),
+                "f" => {
+                    // The bar starts with what is selected, if that is a
+                    // piece of one line.
+                    let selected = self.editor.selected_markdown();
+                    let query = if selected.contains('\n') { String::new() } else { selected };
+                    self.find = Some(FindBar::new(query, &self.editor));
+                    Ok(())
+                }
                 "c" | "x" => {
                     let text = self.editor.selected_markdown();
                     let cut = c.eq_ignore_ascii_case("x") && !text.is_empty();
@@ -776,6 +840,10 @@ impl FolioView {
     /// tell the host what happened.
     fn changed(&mut self, ctx: &mut EventCtx<'_>) {
         self.follow_caret = true;
+        if let Some(bar) = &mut self.find {
+            // The document may have changed under the matches.
+            bar.search(&self.editor);
+        }
         self.refresh(ctx);
         if let Some(caret) = self.caret_rect() {
             // The input method puts its window next to the caret.
@@ -944,7 +1012,8 @@ impl Widget for FolioView {
                 } else {
                     event.modifiers.ctrl() && !event.modifiers.alt()
                 };
-                self.key(&event.key, event.modifiers.shift(), command)
+                let alt = event.modifiers.alt() && !event.modifiers.ctrl();
+                self.key(&event.key, event.modifiers.shift(), command, alt)
             }
             TextEvent::Ime(Ime::Preedit(text, caret)) => {
                 let caret = caret.map_or(text.len(), |(_, end)| end.min(text.len()));
@@ -953,14 +1022,24 @@ impl Widget for FolioView {
             }
             TextEvent::Ime(Ime::Commit(text)) => {
                 self.preedit = None;
-                let inserted = self.editor.insert(text);
-                self.report(inserted);
+                match &mut self.find {
+                    Some(bar) => bar.insert(text, &self.editor),
+                    None => {
+                        let inserted = self.editor.insert(text);
+                        self.report(inserted);
+                    }
+                }
                 true
             }
             TextEvent::Ime(Ime::Disabled) => self.preedit.take().is_some(),
             TextEvent::ClipboardPaste(text) => {
-                let pasted = self.editor.paste(text);
-                self.report(pasted);
+                match &mut self.find {
+                    Some(bar) => bar.insert(text.lines().next().unwrap_or(""), &self.editor),
+                    None => {
+                        let pasted = self.editor.paste(text);
+                        self.report(pasted);
+                    }
+                }
                 true
             }
             _ => false,
@@ -1073,6 +1152,33 @@ impl Widget for FolioView {
             }
         }
 
+        // What the find bar found, the current match in a stronger color.
+        if let Some(bar) = &self.find {
+            for (number, found) in bar.matches().iter().enumerate() {
+                let Some(row) = self.row_of(&found.block).map(|index| &self.rows[index]) else { continue };
+                let Some(laid) = self.laid.get(&row.id).filter(|_| on_screen(&row)) else { continue };
+                let place = |offset: u32, affinity: Affinity| {
+                    let position = Position::new(found.block.clone(), offset, affinity);
+                    Cursor::from_byte_index(
+                        &laid.layout,
+                        self.shown_offset(row, laid, &position),
+                        Default::default(),
+                    )
+                };
+                let range = masonry::parley::Selection::new(
+                    place(found.range.start, Affinity::After),
+                    place(found.range.end, Affinity::Before),
+                );
+                let color = match bar.current() == Some(number) {
+                    true => Color::from_rgb8(0xff, 0xb3, 0x47),
+                    false => Color::from_rgb8(0xff, 0xe9, 0x9a),
+                };
+                for (rect, _) in range.geometry(&laid.layout) {
+                    fill(scene, color, bounding_box_to_rect(rect) + Vec2::new(row.x, row.y) + up);
+                }
+            }
+        }
+
         for row in self.rows.iter().filter(on_screen) {
             if let Marker::Task(checked) = row.marker {
                 // Drawn, since not every font has the box characters.
@@ -1099,6 +1205,40 @@ impl Widget for FolioView {
         }
         if focused && let Some(caret) = self.caret_rect() {
             fill(scene, accent, caret);
+        }
+        if let Some(bar) = &self.find {
+            // The bar itself: two lines in a box at the top right.
+            let count = match bar.current() {
+                Some(current) => format!("{} of {}", current + 1, bar.matches().len()),
+                None => "no match".to_owned(),
+            };
+            let on = |on: bool, label: &str| if on { label.to_uppercase() } else { label.to_owned() };
+            let options = format!(
+                "{} {} {} {}",
+                on(bar.options.case_sensitive, "alt+c case"),
+                on(bar.options.whole_word, "alt+w word"),
+                on(bar.options.regex, "alt+r regex"),
+                on(bar.options.preserve_case, "alt+p keep case"),
+            );
+            let caret = |here: bool| if here { "▏" } else { "" };
+            let lines = [
+                format!("Find: {}{}   {count}", bar.query, caret(!bar.in_replacement)),
+                format!("Replace: {}{}", bar.replacement, caret(bar.in_replacement)),
+                options,
+            ];
+            let (width, height) = (420.0_f64.min(self.size.width - 24.0), LINE * 3.0 + 12.0);
+            let panel = Rect::new(self.size.width - width - 16.0, 8.0, self.size.width - 16.0, 8.0 + height);
+            scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &panel.to_rounded_rect(6.0));
+            scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, line, None, &panel.to_rounded_rect(6.0));
+            let (fcx, lcx) = ctx.text_contexts();
+            for (index, text) in lines.iter().enumerate() {
+                let dim: Vec<(Range<usize>, Style)> =
+                    if index == 2 { vec![(0..text.len(), Style::Dim)] } else { Vec::new() };
+                let size = if index == 2 { 12.0 } else { 14.0 };
+                let layout = Self::text_layout(fcx, lcx, text, size, &dim, width - 20.0);
+                let at = (panel.x0 + 10.0, panel.y0 + 6.0 + LINE * index as f64);
+                render_text(scene, Affine::translate(at), &layout, &brushes, true);
+            }
         }
         if let Some(thumb) = self.thumb() {
             let alpha = if self.thumb_grip.is_some() { 0xb0 } else { 0x70 };

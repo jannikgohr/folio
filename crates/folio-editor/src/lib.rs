@@ -5,6 +5,8 @@ mod buffer;
 mod commands;
 mod editor;
 pub mod scenario;
+mod search;
 
 pub use buffer::{BlockBuffer, BufferSelection, EditorError, Refresh};
 pub use editor::{Editor, Selection};
+pub use search::{FindBar, Match, SearchOptions};

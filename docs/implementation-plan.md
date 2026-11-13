@@ -122,8 +122,8 @@ Still slow, and known: a change to the shape of the document, such as Enter, rea
 - A Markdown spelling for block kinds and attributes that extensions add, so a save does not refuse them
 - Wikilinks and mentions with completion popups and host lookup traits
 - Diagnostics from the host, drawn as underlines that follow edits, with fixes
-- Find and replace
-- Task items and auto-pairing
+- Find and replace (done: matching in the content with case, whole word, regular expression and keep-case options, a find bar as a state machine in `folio-editor`, drawn by the widget)
+- Task items and auto-pairing (done: `(`, `[` and `{` pair, wrap a selection and delete as a pair, outside code)
 - Tables with inline cells, and `\|` as an escape again
 - Code highlighting behind a host trait
 
