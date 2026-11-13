@@ -13,6 +13,7 @@ use yrs::{
     Options, Out, ReadTxn, StateVector, Text, TextPrelim, TextRef, Transact, TransactionMut, Update,
 };
 
+use crate::block::Block;
 use crate::diff::{Op, diff};
 use crate::inline::{Atom, Inline, MarkValue, Marks, UnitKind, is_name};
 use crate::position::{Affinity, Position, StickyPosition};
@@ -269,6 +270,17 @@ impl Edit<'_> {
         }
         let index = index.min(children.len(&self.txn));
         children.insert(&mut self.txn, index, id.as_str());
+        Ok(id)
+    }
+
+    /// Insert a block and everything below it. See [`Edit::insert_block`]
+    /// for the index.
+    pub fn insert_tree(&mut self, parent: Parent<'_>, index: u32, block: &Block) -> Result<BlockId> {
+        let new = NewBlock { kind: block.kind.clone(), attrs: block.attrs.clone(), text: block.text.clone() };
+        let id = self.insert_block(parent, index, new)?;
+        for child in &block.children {
+            self.insert_tree(Parent::Block(&id), u32::MAX, child)?;
+        }
         Ok(id)
     }
 
