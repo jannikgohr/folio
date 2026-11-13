@@ -1,11 +1,12 @@
 //! The document: a Yrs doc holding a flat block map and child id arrays.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use yrs::types::Attrs as YAttrs;
 use yrs::types::text::YChange;
+use yrs::types::{Attrs as YAttrs, DeepObservable, Event, PathSegment};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{
@@ -15,11 +16,12 @@ use yrs::{
 };
 
 use crate::block::Block;
+use crate::cache::{Cache, Changes};
 use crate::diff::{Op, diff};
 use crate::inline::{Atom, Inline, MarkValue, Marks, UnitKind, is_name};
 use crate::position::{Affinity, Position, StickyPosition};
 use crate::schema::Schema;
-use crate::tree::{AttrValue, Attrs, BlockId, RawBlock, RawDoc, Tree, repair};
+use crate::tree::{AttrValue, Attrs, BlockId, IdSet, RawBlock, RawDoc, Tree, repair};
 
 const BLOCKS: &str = "blocks";
 const ROOT: &str = "root";
@@ -110,6 +112,18 @@ pub struct Doc {
     root: ArrayRef,
     schema: Arc<Schema>,
     undo: UndoManager,
+    /// The stored state and the repaired tree as plain values, so that a
+    /// reader does not go through Yrs for every block.
+    cache: RefCell<Cache>,
+    /// What changed in Yrs since the cache was last brought up to date.
+    /// Observers fill it on every transaction, local or not.
+    stale: Arc<Mutex<Stale>>,
+}
+
+#[derive(Default)]
+struct Stale {
+    blocks: IdSet,
+    root: bool,
 }
 
 impl Doc {
@@ -138,7 +152,32 @@ impl Doc {
         });
         undo.expand_scope(&ydoc, &blocks);
         undo.expand_scope(&ydoc, &root);
-        Doc { ydoc, blocks, root, schema, undo }
+
+        let stale = Arc::new(Mutex::new(Stale::default()));
+        let seen = stale.clone();
+        blocks.observe_deep("folio-cache", move |txn, events| {
+            let mut stale = seen.lock().expect("no reader panics while it holds the lock");
+            for event in events.iter() {
+                match event.path().front() {
+                    // Something inside a block: its text, children or attributes.
+                    Some(PathSegment::Key(id)) => {
+                        stale.blocks.insert(BlockId::new(id.clone()));
+                    }
+                    // The block map itself: blocks came or went.
+                    None => {
+                        if let Event::Map(event) = event {
+                            stale.blocks.extend(event.keys(txn).keys().map(|id| BlockId::new(id.clone())));
+                        }
+                    }
+                    Some(PathSegment::Index(_)) => {}
+                }
+            }
+        });
+        let seen = stale.clone();
+        root.observe_deep("folio-cache", move |_, _| {
+            seen.lock().expect("no reader panics while it holds the lock").root = true;
+        });
+        Doc { ydoc, blocks, root, schema, undo, cache: RefCell::default(), stale }
     }
 
     pub fn schema(&self) -> &Arc<Schema> {
@@ -147,12 +186,18 @@ impl Doc {
 
     /// Run a group of changes as one transaction.
     pub fn edit<R>(&mut self, origin: Origin, f: impl FnOnce(&mut Edit<'_>) -> R) -> R {
-        let mut edit = Edit { txn: self.ydoc.transact_mut_with(origin.as_str()), doc: self };
+        self.refresh();
+        let mut edit = Edit {
+            txn: self.ydoc.transact_mut_with(origin.as_str()),
+            doc: self,
+            touched: Vec::new(),
+            root_touched: false,
+        };
         f(&mut edit)
     }
 
-    /// The stored state without repair.
-    pub fn raw(&self) -> RawDoc {
+    /// Read the whole stored state from Yrs.
+    fn read_all(&self) -> RawDoc {
         let txn = self.ydoc.transact();
         let blocks = self
             .blocks
@@ -165,9 +210,64 @@ impl Doc {
         RawDoc { root: read_ids(&txn, &self.root), blocks }
     }
 
-    /// The repaired tree. This reads the whole document.
-    pub fn tree(&self) -> Tree {
-        repair(&self.raw(), &self.schema)
+    /// Bring the cache up to date: read again what the observers saw
+    /// change, and nothing else.
+    fn refresh(&self) {
+        let stale = std::mem::take(&mut *self.stale.lock().expect("no observer panics"));
+        let mut cache = self.cache.borrow_mut();
+        if !cache.loaded {
+            cache.load(self.read_all());
+            return;
+        }
+        if stale.blocks.is_empty() && !stale.root {
+            return;
+        }
+        let txn = self.ydoc.transact();
+        let changes = stale
+            .blocks
+            .into_iter()
+            .map(|id| {
+                let block = match self.blocks.get(&txn, id.as_str()) {
+                    Some(Out::YMap(map)) => Some(read_block(&txn, &map)),
+                    _ => None,
+                };
+                (id, block)
+            })
+            .collect();
+        let root = stale.root.then(|| read_ids(&txn, &self.root));
+        cache.update(changes, root, &self.schema);
+    }
+
+    /// The stored state without repair.
+    pub fn raw(&self) -> RawDoc {
+        self.refresh();
+        self.cache.borrow().raw.clone()
+    }
+
+    /// The repaired tree. It is built again only after a change.
+    pub fn tree(&self) -> Arc<Tree> {
+        self.refresh();
+        self.cached_tree()
+    }
+
+    /// What changed since the last call. A view asks this before it
+    /// draws, to know how much of the document it has to read again.
+    pub fn take_changes(&self) -> Changes {
+        self.refresh();
+        self.cache.borrow_mut().take_changes()
+    }
+
+    fn cached_tree(&self) -> Arc<Tree> {
+        self.cache.borrow_mut().tree(&self.schema)
+    }
+
+    /// Whether the cache agrees with what Yrs holds, and the tree that
+    /// was kept up to date step by step with one built from scratch. Tests
+    /// call this after every change.
+    #[doc(hidden)]
+    pub fn cache_is_current(&self) -> bool {
+        let fresh = self.read_all();
+        *self.tree() == repair(&fresh, &self.schema) && self.cache.borrow().raw == fresh
     }
 
     /// The stored inline content of one block.
@@ -271,6 +371,9 @@ fn invalid(error: impl fmt::Display) -> ModelError {
 pub struct Edit<'a> {
     txn: TransactionMut<'a>,
     doc: &'a Doc,
+    /// Blocks this transaction changed and the cache has not seen yet.
+    touched: Vec<BlockId>,
+    root_touched: bool,
 }
 
 impl Edit<'_> {
@@ -279,6 +382,35 @@ impl Edit<'_> {
             Some(Out::YMap(map)) => Ok(map),
             _ => Err(ModelError::UnknownBlock(id.clone())),
         }
+    }
+
+    fn touch(&mut self, parent: Parent<'_>) {
+        match parent {
+            Parent::Root => self.root_touched = true,
+            Parent::Block(id) => self.touched.push(id.clone()),
+        }
+    }
+
+    /// Bring the document's cache up to date with this transaction.
+    fn flush(&mut self) {
+        if self.touched.is_empty() && !self.root_touched {
+            return;
+        }
+        let mut seen = IdSet::default();
+        let changes = self
+            .touched
+            .drain(..)
+            .filter(|id| seen.insert(id.clone()))
+            .map(|id| {
+                let block = match self.doc.blocks.get(&self.txn, id.as_str()) {
+                    Some(Out::YMap(map)) => Some(read_block(&self.txn, &map)),
+                    _ => None,
+                };
+                (id, block)
+            })
+            .collect();
+        let root = std::mem::take(&mut self.root_touched).then(|| read_ids(&self.txn, &self.doc.root));
+        self.doc.cache.borrow_mut().update(changes, root, &self.doc.schema);
     }
 
     fn children(&self, parent: Parent<'_>) -> Result<ArrayRef> {
@@ -291,52 +423,66 @@ impl Edit<'_> {
         }
     }
 
-    /// Insert a block at `index` among the parent's children. An index past
-    /// the end appends.
-    pub fn insert_block(&mut self, parent: Parent<'_>, index: u32, block: NewBlock) -> Result<BlockId> {
-        let children = self.children(parent)?;
+    /// Create a block that no parent lists yet.
+    fn create(&mut self, kind: &str, attrs: &Attrs, text: &Inline) -> Result<BlockId> {
         let id = BlockId::random();
-        let map = self.doc.blocks.insert(
-            &mut self.txn,
-            id.as_str(),
-            MapPrelim::from([(KIND, Any::from(block.kind.as_str()))]),
-        );
-        for (key, value) in &block.attrs {
+        let map =
+            self.doc.blocks.insert(&mut self.txn, id.as_str(), MapPrelim::from([(KIND, Any::from(kind))]));
+        for (key, value) in attrs {
             map.insert(&mut self.txn, format!("{ATTR_PREFIX}{key}"), attr_to_any(value));
         }
         map.insert(&mut self.txn, TEXT, TextPrelim::new(""));
         map.insert(&mut self.txn, CHILDREN, ArrayPrelim::default());
-        if !block.text.is_empty() {
-            self.set_inline(&id, &block.text)?;
+        if !text.is_empty() {
+            self.set_inline(&id, text)?;
         }
+        self.touched.push(id.clone());
+        Ok(id)
+    }
+
+    /// Insert a block at `index` among the parent's children. An index past
+    /// the end appends.
+    pub fn insert_block(&mut self, parent: Parent<'_>, index: u32, block: NewBlock) -> Result<BlockId> {
+        let children = self.children(parent)?;
+        let id = self.create(&block.kind, &block.attrs, &block.text)?;
         let index = index.min(children.len(&self.txn));
         children.insert(&mut self.txn, index, id.as_str());
+        self.touch(parent);
         Ok(id)
     }
 
     /// Insert a block and everything below it. See [`Edit::insert_block`]
     /// for the index.
     pub fn insert_tree(&mut self, parent: Parent<'_>, index: u32, block: &Block) -> Result<BlockId> {
-        let new = NewBlock { kind: block.kind.clone(), attrs: block.attrs.clone(), text: block.text.clone() };
-        let id = self.insert_block(parent, index, new)?;
-        for child in &block.children {
-            self.insert_tree(Parent::Block(&id), u32::MAX, child)?;
+        Ok(self.insert_trees(parent, index, std::slice::from_ref(block))?.remove(0))
+    }
+
+    /// Insert several blocks in a row, each with everything below it. A
+    /// whole file goes in this way, with one write per list of children.
+    pub fn insert_trees(&mut self, parent: Parent<'_>, index: u32, blocks: &[Block]) -> Result<Vec<BlockId>> {
+        let children = self.children(parent)?;
+        let ids = blocks.iter().map(|block| self.create_tree(block)).collect::<Result<Vec<_>>>()?;
+        let index = index.min(children.len(&self.txn));
+        children.insert_range(&mut self.txn, index, ids.iter().map(BlockId::as_str));
+        self.touch(parent);
+        Ok(ids)
+    }
+
+    fn create_tree(&mut self, block: &Block) -> Result<BlockId> {
+        let id = self.create(&block.kind, &block.attrs, &block.text)?;
+        if !block.children.is_empty() {
+            let below =
+                block.children.iter().map(|child| self.create_tree(child)).collect::<Result<Vec<_>>>()?;
+            let children = self.children(Parent::Block(&id))?;
+            children.insert_range(&mut self.txn, 0, below.iter().map(BlockId::as_str));
         }
         Ok(id)
     }
 
     /// The repaired tree as this transaction sees it.
-    fn tree(&self) -> Tree {
-        let blocks = self
-            .doc
-            .blocks
-            .iter(&self.txn)
-            .filter_map(|(id, value)| match value {
-                Out::YMap(map) => Some((BlockId::new(id), read_block(&self.txn, &map))),
-                _ => None,
-            })
-            .collect();
-        repair(&RawDoc { root: read_ids(&self.txn, &self.doc.root), blocks }, &self.doc.schema)
+    fn tree(&mut self) -> Arc<Tree> {
+        self.flush();
+        self.doc.cached_tree()
     }
 
     /// Delete a block and everything below it.
@@ -356,6 +502,7 @@ impl Edit<'_> {
         for id in &doomed {
             self.unlink(id);
             self.doc.blocks.remove(&mut self.txn, id.as_str());
+            self.touched.push(id.clone());
         }
         Ok(())
     }
@@ -373,11 +520,13 @@ impl Edit<'_> {
         self.unlink(id);
         let index = index.min(children.len(&self.txn));
         children.insert(&mut self.txn, index, id.as_str());
+        self.touch(parent);
         Ok(())
     }
 
     pub fn set_kind(&mut self, id: &BlockId, kind: &str) -> Result<()> {
         self.block(id)?.insert(&mut self.txn, KIND, kind);
+        self.touched.push(id.clone());
         Ok(())
     }
 
@@ -393,6 +542,7 @@ impl Edit<'_> {
                 map.remove(&mut self.txn, &key);
             }
         }
+        self.touched.push(id.clone());
         Ok(())
     }
 
@@ -434,17 +584,34 @@ impl Edit<'_> {
             }
         }
         debug_assert_eq!(&read_inline(&self.txn, &text), target);
+        self.touched.push(id.clone());
         Ok(())
     }
 
-    /// Remove every reference to the block from every child list.
+    /// Remove every reference to the block from every child list. The
+    /// cache says which lists hold one.
     fn unlink(&mut self, id: &BlockId) {
-        let mut arrays = vec![self.doc.root.clone()];
-        for (_, value) in self.doc.blocks.iter(&self.txn) {
-            if let Out::YMap(map) = value
-                && let Some(Out::YArray(array)) = map.get(&self.txn, CHILDREN)
-            {
+        self.flush();
+        let (in_root, parents) = {
+            let cache = self.doc.cache.borrow();
+            let parents: Vec<BlockId> = cache
+                .raw
+                .blocks
+                .iter()
+                .filter(|(_, block)| block.children.contains(id))
+                .map(|(parent, _)| parent.clone())
+                .collect();
+            (cache.raw.root.contains(id), parents)
+        };
+        let mut arrays = Vec::new();
+        if in_root {
+            arrays.push(self.doc.root.clone());
+            self.root_touched = true;
+        }
+        for parent in parents {
+            if let Ok(array) = self.children(Parent::Block(&parent)) {
                 arrays.push(array);
+                self.touched.push(parent);
             }
         }
         for array in arrays {
@@ -460,7 +627,7 @@ impl Edit<'_> {
     /// Whether `id` is `ancestor` or sits somewhere below it in the
     /// repaired tree. The stored child lists can say otherwise after
     /// concurrent moves, and readers never see those.
-    fn is_within(&self, id: &BlockId, ancestor: &BlockId) -> bool {
+    fn is_within(&mut self, id: &BlockId, ancestor: &BlockId) -> bool {
         if id == ancestor {
             return true;
         }

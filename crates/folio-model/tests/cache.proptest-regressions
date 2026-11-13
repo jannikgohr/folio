@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d02e1957e34eb15ad57a9553ce2ffc3203273208d0bbb4a8f3b4e040946ec5f8 # shrinks to ops = [(false, Insert { parent: None, index: 0, kind: "paragraph" }), (false, Insert { parent: None, index: 0, kind: "paragraph" }), (false, Insert { parent: None, index: 0, kind: "paragraph" }), (false, Sync), (true, Move { block: 3, parent: None, index: 0 }), (false, Move { block: 3, parent: None, index: 0 }), (false, Sync), (true, Remove(3)), (true, Undo)]
