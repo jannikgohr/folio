@@ -13,6 +13,10 @@ pub mod attr {
     pub const START: &str = "start";
     /// Present on a task item.
     pub const CHECKED: &str = "checked";
+    /// How the columns of a table are aligned: one letter per column, `l`
+    /// for left, `c` for center, `r` for right and `-` for no alignment.
+    /// Absent when no column has one.
+    pub const ALIGN: &str = "align";
     /// The info string of a code block, such as its language.
     pub const INFO: &str = "info";
 }

@@ -279,9 +279,7 @@ impl Parser<'_> {
     /// an escape.
     fn escaped(&self, index: usize) -> Option<char> {
         match (self.byte(index), self.byte(index + 1)) {
-            // `\|` stays as it is. In a table it keeps a pipe inside its
-            // cell, and until Folio models tables their rows are text.
-            (Some(b'\\'), Some(next)) if next.is_ascii_punctuation() && next != b'|' => Some(next as char),
+            (Some(b'\\'), Some(next)) if next.is_ascii_punctuation() => Some(next as char),
             _ => None,
         }
     }

@@ -9,6 +9,7 @@ mod editor;
 mod host;
 pub mod scenario;
 mod search;
+mod table;
 
 pub use buffer::{BlockBuffer, BufferSelection, EditorError, Refresh};
 pub use complete::{CompletionItem, CompletionMenu, CompletionSource, Trigger, TriggerKind, find_trigger};

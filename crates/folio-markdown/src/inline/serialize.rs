@@ -31,7 +31,7 @@ const WRAPS: [&str; 5] = [mark::LINK, mark::EM, mark::STRONG, mark::STRIKE, mark
 const SPECIAL: &str = "\\`*_~[]!<&@";
 
 /// Characters that can start a block at the start of a line.
-const LINE_START: &str = "#>+-=";
+const LINE_START: &str = "#>+-=|:";
 
 /// How many times the serializer may parse a text to find the escapes it
 /// can take back, and how many bytes all those parses may read together.

@@ -54,6 +54,8 @@ const HEADING_SIZES: [f32; 6] = [30.0, 25.0, 21.0, 18.0, 16.0, 16.0];
 /// caret movement finds its next block ready.
 const MARGIN: f64 = 600.0;
 const SCROLLBAR: f64 = 10.0;
+/// The space between the text of a table cell and the lines around it.
+const CELL_PAD: f64 = 8.0;
 
 const DIM: usize = 1;
 const LINK: usize = 2;
@@ -109,6 +111,10 @@ struct Row {
     /// The top edge, counted from the top of the document.
     y: f64,
     height: f64,
+    /// How wide the block's text may be.
+    width: f64,
+    /// The block is a table cell. Cells of one row stand side by side.
+    cell: bool,
     text: TextKind,
     /// The block's content, to make what it shows without the tree.
     content: Inline,
@@ -151,6 +157,22 @@ struct Laid {
     marker: Option<Layout<BrushIndex>>,
 }
 
+/// What placing the blocks of a document gives.
+struct Placed {
+    rows: Vec<Row>,
+    bars: Vec<Bar>,
+    grids: Vec<Grid>,
+}
+
+/// The lines of a table.
+struct Grid {
+    x: f64,
+    width: f64,
+    columns: usize,
+    /// The cells of each row of the table, as a range of rows.
+    bands: Vec<Range<usize>>,
+}
+
 /// A vertical bar in front of a quote, from its first row to its last.
 struct Bar {
     x: f64,
@@ -167,6 +189,7 @@ pub struct FolioView {
     /// Where each block's row is.
     index: IdMap<usize>,
     bars: Vec<Bar>,
+    grids: Vec<Grid>,
     /// The shape of the document the rows were made from, see
     /// [`folio_model::Changes`].
     shape: u64,
@@ -222,6 +245,7 @@ impl FolioView {
             rows: Vec::new(),
             index: IdMap::default(),
             bars: Vec::new(),
+            grids: Vec::new(),
             shape: u64::MAX,
             laid: IdMap::default(),
             heights: IdMap::default(),
@@ -371,15 +395,7 @@ impl FolioView {
 
     /// Place every block: one row each, top to bottom. Heights are the
     /// measured ones where there are any.
-    fn place(
-        &self,
-        nodes: &[Node],
-        left: f64,
-        y: &mut f64,
-        rows: &mut Vec<Row>,
-        bars: &mut Vec<Bar>,
-        schema: &Schema,
-    ) {
+    fn place(&self, nodes: &[Node], left: f64, y: &mut f64, placed: &mut Placed, schema: &Schema) {
         let mut number = 0;
         for node in nodes {
             let is_item = node.kind == kind::LIST_ITEM;
@@ -400,6 +416,8 @@ impl FolioView {
                 x,
                 y: *y,
                 height: 0.0,
+                width: self.size.width - x - PADDING - SCROLLBAR,
+                cell: false,
                 text,
                 content: node.text.clone(),
                 shaded: matches!(node.kind.as_str(), kind::CODE_BLOCK | kind::OPAQUE | kind::FRONTMATTER),
@@ -423,18 +441,69 @@ impl FolioView {
             };
             *y += row.height;
             let has_own_line = row.height > 0.0;
-            let first = rows.len();
-            rows.push(row);
+            let first = placed.rows.len();
+            let width = row.width;
+            placed.rows.push(row);
+            if node.kind == kind::TABLE {
+                // The cells of a row stand side by side, in columns of one
+                // width. A row is as tall as its tallest cell.
+                let columns = node.children.iter().map(|row| row.children.len()).max().unwrap_or(0).max(1);
+                let column = width / columns as f64;
+                let mut grid = Grid { x, width, columns, bands: Vec::new() };
+                let plain = |id: &BlockId, y: f64| Row {
+                    id: id.clone(),
+                    x,
+                    y,
+                    height: 0.0,
+                    width,
+                    cell: false,
+                    text: TextKind::None,
+                    content: Inline::new(),
+                    shaded: false,
+                    info: None,
+                    divider: false,
+                    marker: Marker::None,
+                    level: None,
+                };
+                for table_row in &node.children {
+                    placed.rows.push(plain(&table_row.id, *y));
+                    let start = placed.rows.len();
+                    let mut tallest = LINE;
+                    for (index, cell) in table_row.children.iter().enumerate() {
+                        let cell_width = column - CELL_PAD * 2.0;
+                        let height = match self.heights.get(&cell.id) {
+                            Some(height) => *height,
+                            None => Self::estimate(cell, TextKind::Rich, FONT_SIZE, cell_width),
+                        };
+                        tallest = tallest.max(height);
+                        placed.rows.push(Row {
+                            x: x + column * index as f64 + CELL_PAD,
+                            y: *y + CELL_PAD,
+                            height,
+                            width: cell_width,
+                            cell: true,
+                            text: TextKind::Rich,
+                            content: cell.text.clone(),
+                            ..plain(&cell.id, 0.0)
+                        });
+                    }
+                    grid.bands.push(start..placed.rows.len());
+                    *y += tallest + CELL_PAD * 2.0;
+                }
+                placed.grids.push(grid);
+                *y += GAP;
+                continue;
+            }
             if !node.children.is_empty() {
                 if has_own_line {
                     *y += GAP / 2.0;
                 }
                 let inner = if node.kind == kind::QUOTE { left + INDENT * 0.75 } else { x };
-                self.place(&node.children, inner, y, rows, bars, schema);
+                self.place(&node.children, inner, y, placed, schema);
                 *y -= GAP;
             }
             if node.kind == kind::QUOTE {
-                bars.push(Bar { x: left + 4.0, first, last: rows.len() - 1 });
+                placed.bars.push(Bar { x: left + 4.0, first, last: placed.rows.len() - 1 });
             }
             *y += GAP;
         }
@@ -486,9 +555,12 @@ impl FolioView {
     fn read_tree(&mut self) {
         let tree = self.editor.doc().tree();
         let schema = self.editor.doc().schema().clone();
-        let (mut rows, mut bars) = (Vec::with_capacity(self.rows.len()), Vec::new());
+        let mut placed =
+            Placed { rows: Vec::with_capacity(self.rows.len()), bars: Vec::new(), grids: Vec::new() };
         let mut y = PADDING;
-        self.place(&tree.blocks, PADDING, &mut y, &mut rows, &mut bars, &schema);
+        self.place(&tree.blocks, PADDING, &mut y, &mut placed, &schema);
+        let Placed { rows, bars, grids } = placed;
+        self.grids = grids;
         self.index = rows.iter().enumerate().map(|(index, row)| (row.id.clone(), index)).collect();
         self.rows = rows;
         self.bars = bars;
@@ -571,7 +643,7 @@ impl FolioView {
             for index in &wanted {
                 let row = &self.rows[*index];
                 let shown = self.shown(row);
-                let width = self.size.width - row.x - PADDING - SCROLLBAR;
+                let width = row.width;
                 let size = row.font_size();
                 let mut hasher = DefaultHasher::new();
                 (&shown.text, &shown.styles, size.to_bits(), width.to_bits()).hash(&mut hasher);
@@ -599,6 +671,13 @@ impl FolioView {
             }
             if grown.is_empty() || round == 3 {
                 break;
+            }
+            if grown.iter().any(|(index, _)| self.rows[*index].cell) {
+                // A cell that grew may make its whole row taller, which
+                // moving the rows below it cannot say. Place them all again,
+                // with the heights that are measured now.
+                self.read_tree();
+                continue;
             }
             // Move everything below a row that changed its height. This
             // touches each row once and nothing else, so it stays cheap in
@@ -683,8 +762,21 @@ impl FolioView {
     /// The block and the place in its text under a point of the widget.
     fn hit(&self, point: Point) -> Option<(usize, usize)> {
         let y = point.y + self.scroll;
-        let texts = || self.rows.iter().enumerate().filter(|(_, row)| self.laid.contains_key(&row.id));
-        let (index, row) = texts().find(|(_, row)| y < row.y + row.height).or_else(|| texts().next_back())?;
+        // The block the point is in, or the nearest one. Table cells stand
+        // side by side, so both directions count.
+        let away = |row: &Row| {
+            let across = (row.x - point.x).max(point.x - (row.x + row.width)).max(0.0);
+            let down = (row.y - y).max(y - (row.y + row.height)).max(0.0);
+            // Being in the right line matters more than being in the
+            // right column.
+            down * 4.0 + across
+        };
+        let (index, row) = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| self.laid.contains_key(&row.id))
+            .min_by(|(_, a), (_, b)| away(a).total_cmp(&away(b)))?;
         let layout = &self.laid.get(&row.id)?.layout;
         let cursor = Cursor::from_point(layout, (point.x - row.x) as f32, (y - row.y) as f32);
         Some((index, cursor.index()))
@@ -727,12 +819,24 @@ impl FolioView {
         let (target, y) = if y >= row.y && y < row.y + row.height {
             (current, y)
         } else {
-            let mut texts = self.rows.iter().enumerate().filter(|(_, row)| self.laid.contains_key(&row.id));
-            let next = if down {
-                texts.find(|(index, _)| *index > current)
-            } else {
-                texts.rfind(|(index, _)| *index < current)
+            // The nearest line of blocks above or below, and in it the
+            // block under the caret. In a table that is the cell above or
+            // below, not the next cell of the same row.
+            let texts = || self.rows.iter().enumerate().filter(|(_, row)| self.laid.contains_key(&row.id));
+            let beyond = |other: &Row| if down { other.y > row.y + 0.5 } else { other.y < row.y - 0.5 };
+            let line = texts()
+                .filter(|(_, other)| beyond(other))
+                .map(|(_, other)| other.y)
+                .min_by(|a, b| if down { a.total_cmp(b) } else { b.total_cmp(a) });
+            let under = |other: &Row| {
+                let x = f64::from(x);
+                (other.x - x).max(x - (other.x + other.width)).max(0.0)
             };
+            let next = line.and_then(|line| {
+                texts()
+                    .filter(|(_, other)| (other.y - line).abs() < 0.5)
+                    .min_by(|(_, a), (_, b)| under(a).total_cmp(&under(b)))
+            });
             match next {
                 Some((index, row)) => (index, if down { row.y + 1.0 } else { row.y + row.height - 1.0 }),
                 None => return,
@@ -1243,6 +1347,35 @@ impl Widget for FolioView {
             let (first, last) = (&self.rows[bar.first], &self.rows[bar.last]);
             if last.y + last.height >= top && first.y <= bottom {
                 fill(scene, line, Rect::new(bar.x, first.y, bar.x + 3.0, last.y + last.height) + up);
+            }
+        }
+        for grid in &self.grids {
+            // A table: a line above each row and between the columns, and
+            // a shade behind the head.
+            let Some(last) = grid.bands.last() else { continue };
+            let top_of =
+                |band: &Range<usize>| self.rows.get(band.start).map_or(0.0, |cell| cell.y - CELL_PAD);
+            let bottom_of = |band: &Range<usize>| {
+                let tallest = self.rows[band.clone()].iter().map(|cell| cell.height).fold(LINE, f64::max);
+                top_of(band) + tallest + CELL_PAD * 2.0
+            };
+            let (table_top, table_bottom) = (top_of(&grid.bands[0]), bottom_of(last));
+            if table_bottom < top || table_top > bottom {
+                continue;
+            }
+            let head = Rect::new(grid.x, table_top, grid.x + grid.width, bottom_of(&grid.bands[0]));
+            fill(scene, Color::from_rgb8(0xf3, 0xf4, 0xf6), head + up);
+            let mut rule = |from: (f64, f64), to: (f64, f64)| {
+                let rule = Line::new((from.0, from.1 - self.scroll), (to.0, to.1 - self.scroll));
+                scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, line, None, &rule);
+            };
+            for band in &grid.bands {
+                rule((grid.x, top_of(band)), (grid.x + grid.width, top_of(band)));
+            }
+            rule((grid.x, table_bottom), (grid.x + grid.width, table_bottom));
+            for column in 0..=grid.columns {
+                let x = grid.x + grid.width * column as f64 / grid.columns as f64;
+                rule((x, table_top), (x, table_bottom));
             }
         }
         for row in self.rows.iter().filter(on_screen) {

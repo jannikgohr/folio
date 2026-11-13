@@ -37,6 +37,14 @@ fn opaque(text: &str) -> Block {
     Block::new(kind::OPAQUE).text(Inline::plain(text))
 }
 
+/// A table from its alignment and the texts of its cells, row by row.
+fn table(align: &str, rows: &[&[&str]]) -> Block {
+    let cell = |text: &&str| Block::new(kind::TABLE_CELL).text(Inline::plain(text));
+    let row = |cells: &&[&str]| Block::new(kind::TABLE_ROW).children(cells.iter().map(cell).collect());
+    let block = Block::new(kind::TABLE).children(rows.iter().map(row).collect());
+    if align.is_empty() { block } else { block.attr(attr::ALIGN, align) }
+}
+
 fn quote(children: Vec<Block>) -> Block {
     Block::new(kind::QUOTE).children(children)
 }
@@ -83,21 +91,27 @@ fn files_and_blocks_match() {
                 item("plain"),
             ],
         ),
-        ("-\n- a\n", vec![item(""), item("a")]),
+        ("- <br>\n- a\n", vec![item(""), item("a")]),
         (
             "- a\n\n  para\n\n  ```\n  x\n  ```\n- b\n",
             vec![item("a").child(p("para")).child(code("", "x")), item("b")],
         ),
         ("- <br>\n\n  para\n", vec![item("").child(p("para"))]),
         ("- a\n\n  2. b\n", vec![item("a").child(numbered("b").attr(attr::START, 2i64))]),
-        ("- a\n\n  -\n", vec![item("a").child(item(""))]),
+        ("- a\n\n  - <br>\n", vec![item("a").child(item(""))]),
         ("10. a\n    - b\n", vec![numbered("a").attr(attr::START, 10i64).child(item("b"))]),
         ("> a\n> b\n>\n> - c\n>   d\n", vec![quote(vec![p("a\nb"), item("c\nd")])]),
         (">\n", vec![quote(vec![])]),
         ("> > a\n", vec![quote(vec![quote(vec![p("a")])])]),
         ("<div>\nhi\n</div>\n\na\n", vec![opaque("<div>\nhi\n</div>"), p("a")]),
         ("[^1]: A note\n    on two lines\n", vec![opaque("[^1]: A note\n    on two lines")]),
-        ("| a | b |\n| --- | --- |\n| 1 | 2 |\n", vec![p("| a | b |\n| --- | --- |\n| 1 | 2 |")]),
+        ("| a | b |\n| --- | --- |\n| 1 | 2 |\n", vec![table("", &[&["a", "b"], &["1", "2"]])]),
+        ("| a | b | c |\n| :--- | :---: | ---: |\n", vec![table("lcr", &[&["a", "b", "c"]])]),
+        ("| a |  |\n| --- | --- |\n|  |  |\n", vec![table("", &[&["a", ""], &["", ""]])]),
+        (
+            "> - x\n>\n>   | a |\n>   | --- |\n>   | b |\n",
+            vec![quote(vec![item("x").child(table("", &[&["a"], &["b"]]))])],
+        ),
     ];
     for (markdown, blocks) in cases {
         assert_eq!(import(markdown), blocks, "importing {markdown:?}");
@@ -156,12 +170,41 @@ fn import_normalizes() {
         ("[a][ref] and [ref]\n\n[ref]: /url \"t\"\n", "[a](/url \"t\") and [ref](/url \"t\")\n"),
         ("a &copy; b\n", "a © b\n"),
         ("- [ ]\n", "- [ ] <br>\n"),
+        ("-\n- a\n", "- <br>\n- a\n"),
     ];
     for (markdown, normalized) in cases {
         let blocks = import(markdown);
         assert_eq!(export(&blocks), normalized, "normalizing {markdown:?}");
         assert_eq!(import(normalized), blocks, "reading back {normalized:?}");
     }
+}
+
+#[test]
+fn table_cells_hold_inline_content_on_one_line() {
+    // A pipe in a cell is escaped, also inside code, and read back.
+    let blocks = import("| a \\| b | `x\\|y` |\n|---|---|\n| **c** | [[N\\|label]] |\n");
+    let cells: Vec<String> = blocks[0]
+        .children
+        .iter()
+        .flat_map(|row| &row.children)
+        .map(|cell| folio_markdown::serialize_inline(&cell.text))
+        .collect();
+    assert_eq!(cells, ["a | b", "`x|y`", "**c**", "[[N|label]]"]);
+    assert_eq!(export(&blocks), "| a \\| b | `x\\|y` |\n| --- | --- |\n| **c** | [[N\\|label]] |\n");
+
+    // What a cell cannot hold as it is gets a spelling that fits a line.
+    let odd = table("", &[&["two\nlines", " padded ", "back\\|slash"]]);
+    let markdown = export(std::slice::from_ref(&odd));
+    assert_eq!(markdown, "| two&#10;lines | &#32;padded&#32; | back\\\\\\|slash |\n| --- | --- | --- |\n");
+    assert_eq!(import(&markdown), vec![odd]);
+
+    // Rows of different lengths are filled up, as the file would read back.
+    let ragged = table("r", &[&["a", "b"], &["c"]]);
+    assert_eq!(export(std::slice::from_ref(&ragged)), "| a | b |\n| ---: | --- |\n| c |  |\n");
+    assert_eq!(canonical(&[ragged]), [table("r-", &[&["a", "b"], &["c", ""]])]);
+    // Text that looks like a table stays a paragraph.
+    assert_eq!(export(&[p("a | b\n- | -")]), "a | b\n\\- | -\n");
+    assert_eq!(export(&[p("| a |\n|---|")]), "| a |\n\\|---|\n");
 }
 
 #[test]
@@ -262,6 +305,18 @@ fn arb_block() -> impl Strategy<Value = Block> {
         1 => prop::sample::select(vec!["<div>\nx\n</div>", "<!-- c -->", "[^1]: n\n    m", "<pre>\n\n</pre>"])
             .prop_map(opaque),
     ];
+    let cells = prop::collection::vec(prop::collection::vec(arb_text(), 1..4), 1..4);
+    let leaf = prop_oneof![
+        8 => leaf,
+        1 => (cells, "[lcr-]{0,3}").prop_map(|(rows, align)| {
+            let row = |cells: Vec<Inline>| {
+                let cells = cells.into_iter().map(|text| Block::new(kind::TABLE_CELL).text(text)).collect();
+                Block::new(kind::TABLE_ROW).children(cells)
+            };
+            let block = Block::new(kind::TABLE).children(rows.into_iter().map(row).collect());
+            if align.is_empty() { block } else { block.attr(attr::ALIGN, align.as_str()) }
+        }),
+    ];
     leaf.prop_recursive(4, 24, 4, |inner| {
         let children = prop::collection::vec(inner, 0..4);
         prop_oneof![
@@ -305,7 +360,7 @@ proptest! {
     /// Import takes any text, and what it makes of it survives a save.
     #[test]
     fn any_file_settles_after_one_save(
-        markdown in "([ab \n#>+=.)*_`~<&;:|\\[\\]\\\\-]|    |\n\n|- |1. |> |```\n|---\n|<div>|\\[a\\]: b\n|\\[\\^1\\]: n\n|\\[ \\] |<br>){0,24}"
+        markdown in "([ab \n#>+=.)*_`~<&;:|\\[\\]\\\\-]|    |\n\n|- |1. |> |```\n|---\n|<div>|\\[a\\]: b\n|\\[\\^1\\]: n\n|\\[ \\] |<br>|\\|-\\||\\| a \\|\n|-\\|-\n){0,24}"
     ) {
         let blocks = import(&markdown);
         prop_assert_eq!(&canonical(&blocks), &blocks, "import gives canonical blocks");

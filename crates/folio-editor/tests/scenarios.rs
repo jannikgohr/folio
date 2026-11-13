@@ -307,6 +307,100 @@ fn brackets_come_in_pairs() {
     ]);
 }
 
+/// In a document with a table the caret is `‸`, since the pipe is taken.
+#[test]
+fn keys_move_through_a_table() {
+    const TABLE: &str = "| a‸ | b |\n| --- | --- |\n| c | d |";
+    check(&[
+        (TABLE, &[Tab], "| a | b‸ |\n| --- | --- |\n| c | d |"),
+        (TABLE, &[Tab, Tab, Tab], "| a | b |\n| --- | --- |\n| c | d‸ |"),
+        (TABLE, &[Tab, Tab, ShiftTab], "| a | b‸ |\n| --- | --- |\n| c | d |"),
+        (TABLE, &[ShiftTab], TABLE),
+        // Behind the last cell the table grows by a row.
+        (TABLE, &[Tab, Tab, Tab, Tab, Type("e")], "| a | b |\n| --- | --- |\n| c | d |\n| e‸ |  |"),
+        // Enter goes down the column, and adds a row at the bottom.
+        (TABLE, &[Enter], "| a | b |\n| --- | --- |\n| c‸ | d |"),
+        (TABLE, &[Enter, Enter, Type("x")], "| a | b |\n| --- | --- |\n| c | d |\n| x‸ |  |"),
+        // A cell stays a cell.
+        ("| ‸a | b |\n| --- | --- |", &[Backspace], "| ‸a | b |\n| --- | --- |"),
+        (TABLE, &[Delete], TABLE),
+        (TABLE, &[Up, Down], TABLE),
+        (TABLE, &[Type(" **x**")], "| a **x‸** | b |\n| --- | --- |\n| c | d |"),
+        (TABLE, &[Paste("two\n\nblocks")], "| atwo blocks‸ | b |\n| --- | --- |\n| c | d |"),
+        // Ctrl+Enter leaves the table.
+        (TABLE, &[CtrlEnter, Type("x")], "| a | b |\n| --- | --- |\n| c | d |\n\nx‸"),
+        (TABLE, &[CtrlShiftEnter, Type("x")], "x‸\n\n| a | b |\n| --- | --- |\n| c | d |"),
+        // Behind a table Backspace goes into its last cell.
+        ("| a |\n| --- |\n\n‸", &[Backspace], "| a‸ |\n| --- |"),
+        ("| a |\n| --- |\n\n‸x", &[Backspace], "| a‸ |\n| --- |\n\nx"),
+    ]);
+}
+
+#[test]
+fn a_selection_takes_text_out_of_a_table_but_no_cells() {
+    check(&[
+        (
+            "x«y\n\n| ab | c |\n| --- | --- |\n| d‸e | f |",
+            &[Backspace],
+            "x‸\n\n|  |  |\n| --- | --- |\n| e | f |",
+        ),
+        ("| a«b | c |\n| --- | --- |\n| d‸e | f |", &[Type("z")], "| az‸ |  |\n| --- | --- |\n| e | f |"),
+    ]);
+}
+
+#[test]
+fn a_line_of_pipes_becomes_a_table() {
+    check(&[
+        ("x\n\n|", &[Type("| a | b |"), Enter, Type("1")], "x\n\n| a | b |\n| --- | --- |\n| 1‸ |  |"),
+        ("|", &[Type("|a|"), Enter], "| a |\n| --- |\n| ‸ |"),
+        // A line that is no row of cells is split as usual.
+        ("|", &[Type("a | b"), Enter], "a | b\n\n|"),
+    ]);
+}
+
+#[test]
+fn rows_and_columns_come_and_go() {
+    let table = "| a‸ | b |\n| :--- | ---: |\n| c | d |";
+    let run = |action: fn(&mut Editor)| {
+        let mut editor = load(table);
+        action(&mut editor);
+        assert!(editor.doc().tree().is_valid(editor.doc().schema()));
+        show(&editor).trim_end().to_owned()
+    };
+    assert_eq!(run(|e| e.table_insert_row(true).unwrap()), "| a | b |\n| :--- | ---: |\n| ‸ |  |\n| c | d |");
+    // Nothing goes above the head.
+    assert_eq!(
+        run(|e| e.table_insert_row(false).unwrap()),
+        "| a | b |\n| :--- | ---: |\n| ‸ |  |\n| c | d |"
+    );
+    assert_eq!(
+        run(|e| e.table_insert_column(true).unwrap()),
+        "| a | ‸ | b |\n| :--- | --- | ---: |\n| c |  | d |"
+    );
+    assert_eq!(
+        run(|e| e.table_insert_column(false).unwrap()),
+        "| ‸ | a | b |\n| --- | :--- | ---: |\n|  | c | d |"
+    );
+    assert_eq!(run(|e| e.table_delete_column().unwrap()), "| b‸ |\n| ---: |\n| d |");
+    assert_eq!(run(|e| e.table_delete_row().unwrap()), "| c‸ | d |\n| :--- | ---: |");
+    // The last row or column takes the table with it.
+    assert_eq!(
+        run(|e| {
+            e.table_delete_row().unwrap();
+            e.table_delete_row().unwrap();
+        }),
+        "|"
+    );
+    assert_eq!(
+        run(|e| {
+            e.table_delete_column().unwrap();
+            e.table_delete_column().unwrap();
+            e.undo();
+        }),
+        "| b‸ |\n| ---: |\n| d |"
+    );
+}
+
 #[test]
 fn words_move_select_and_delete() {
     check(&[
@@ -396,11 +490,11 @@ mod random {
 
     fn arb_key() -> impl Strategy<Value = Key> {
         prop_oneof![
-            4 => prop::sample::select(vec!["a", " ", "*", "# ", "- ", "> ", "1. ", "[ ] ", "`", "é", "```", "---"])
+            4 => prop::sample::select(vec!["a", " ", "*", "# ", "- ", "> ", "1. ", "[ ] ", "`", "é", "```", "---", "|a|b|"])
                 .prop_map(Key::Type),
             2 => Just(Key::Enter),
             1 => Just(Key::CtrlEnter),
-            1 => prop::sample::select(vec!["x", "a\n\n- b\n  - c", "# h", "```\nc\n```\n\n> q"]).prop_map(Key::Paste),
+            1 => prop::sample::select(vec!["x", "a\n\n- b\n  - c", "# h", "```\nc\n```\n\n> q", "| t |\n|---|\n| u |"]).prop_map(Key::Paste),
             1 => Just(Key::Cut),
             1 => Just(Key::WordLeft),
             1 => Just(Key::SelectWordRight),
@@ -477,7 +571,7 @@ mod random {
         /// step with its block, and both end up with the same document.
         #[test]
         fn any_keys_on_two_replicas_keep_the_document_sound(steps in prop::collection::vec(arb_step(), 0..40)) {
-            let mut a = load("# Title\n\nfirst **bold** |text\n\n- one\n  - two\n- [ ] three\n\n> quote\n\n```\ncode\n```\n\n---\n\nlast");
+            let mut a = load("# Title\n\nfirst **bold** |text\n\n- one\n  - two\n- [ ] three\n\n> quote\n\n```\ncode\n```\n\n---\n\n| h1 | h2 |\n| --- | --- |\n| c1 | c2 |\n\nlast");
             let mut b = Editor::new(Doc::new(Arc::new(Schema::core())));
             sync(&mut a, &mut b);
             let start = place(&b, (0, 0)).unwrap();

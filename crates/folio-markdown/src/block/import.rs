@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use folio_model::{AttrValue, Attrs, Block, Inline, kind};
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag};
 
 use super::{EMPTY, attr};
 use crate::inline::parse::{LinkRefs, parse_inline_with};
@@ -100,9 +100,8 @@ fn frontmatter(src: &str) -> Option<(&str, &str)> {
 
 fn read(src: &str) -> (Vec<Raw>, LinkRefs) {
     // Footnote definitions are on so that `[^1]: word` is not taken for a
-    // link reference definition. Tables stay off: until Folio models them,
-    // a table is a paragraph that keeps its text.
-    let parser = Parser::new_ext(src, Options::ENABLE_FOOTNOTES);
+    // link reference definition.
+    let parser = Parser::new_ext(src, Options::ENABLE_FOOTNOTES | Options::ENABLE_TABLES);
     let mut refs = LinkRefs::new();
     for (label, def) in parser.reference_definitions().iter() {
         refs.insert(label, def.dest.to_string(), def.title.as_ref().map(|title| title.to_string()));
@@ -200,6 +199,42 @@ impl<'a> Reader<'a> {
                     out.push(Raw { children, ..Raw::new(kind::QUOTE, RawText::None) });
                 }
                 Tag::List(start) => self.list(start, &mut out),
+                Tag::Table(alignments) => {
+                    let mut table = Raw::new(kind::TABLE, RawText::None);
+                    let align: String = alignments
+                        .iter()
+                        .map(|alignment| match alignment {
+                            Alignment::Left => 'l',
+                            Alignment::Center => 'c',
+                            Alignment::Right => 'r',
+                            Alignment::None => '-',
+                        })
+                        .collect();
+                    if align.chars().any(|c| c != '-') {
+                        table = table.attr(attr::ALIGN, align.as_str());
+                    }
+                    // The head and each row below it: a list of cells.
+                    while let Some((Event::Start(Tag::TableHead | Tag::TableRow), _)) =
+                        self.events.get(self.at)
+                    {
+                        self.at += 1;
+                        let mut row = Raw::new(kind::TABLE_ROW, RawText::None);
+                        while let Some((Event::Start(Tag::TableCell), cell)) =
+                            self.events.get(self.at).cloned()
+                        {
+                            self.at += 1;
+                            self.skip_inline();
+                            self.at += 1;
+                            row.children.push(Raw::source(kind::TABLE_CELL, cell_source(&self.src[cell])));
+                        }
+                        // The end of the row.
+                        self.at += 1;
+                        table.children.push(row);
+                    }
+                    // The end of the table.
+                    self.at += 1;
+                    out.push(table);
+                }
                 Tag::CodeBlock(code) => {
                     let mut block = Raw::new(kind::CODE_BLOCK, RawText::Plain(self.verbatim()));
                     if matches!(code, CodeBlockKind::Fenced(_)) {
@@ -428,6 +463,13 @@ impl<'a> Reader<'a> {
         }
         lines.join("\n")
     }
+}
+
+/// The inline source of a table cell: what stands between its pipes,
+/// without the blanks around it. In a cell `\|` is a pipe, also inside
+/// code, so it is one before the inline parser sees it.
+fn cell_source(raw: &str) -> String {
+    raw.trim_matches(blank).replace("\\|", "|")
 }
 
 /// Split a task marker off the text of a list item: `[ ]` or `[x]` with a

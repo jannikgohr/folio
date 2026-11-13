@@ -432,3 +432,35 @@ fn the_hosts_checker_runs_on_what_is_on_the_screen() {
     press(&mut harness, Key::Character(".".into()), Modifiers::CONTROL);
     assert_eq!(state(&harness), "the| first\n\nsecond\n\n```\nteh code\n```\n");
 }
+
+#[test]
+fn a_table_is_a_grid_of_cells() {
+    let mut harness = harness("| one | two |\n| --- | --- |\n| three | four |\n\nafter");
+    assert_eq!(shown(&harness), ["one", "two", "three", "four", "after"]);
+    assert_eq!(state(&harness), "| ‸one | two |\n| --- | --- |\n| three | four |\n\nafter\n");
+    // Down goes to the cell below, not to the next cell of the row.
+    named(&mut harness, NamedKey::ArrowDown);
+    assert_eq!(state(&harness), "| one | two |\n| --- | --- |\n| ‸three | four |\n\nafter\n");
+    named(&mut harness, NamedKey::Tab);
+    assert_eq!(state(&harness), "| one | two |\n| --- | --- |\n| three | four‸ |\n\nafter\n");
+    named(&mut harness, NamedKey::ArrowUp);
+    assert_eq!(state(&harness), "| one | two‸ |\n| --- | --- |\n| three | four |\n\nafter\n");
+    // A click lands in the cell under it.
+    harness.mouse_move(Point::new(450.0, 100.0));
+    harness.mouse_button_press(PointerButton::Primary);
+    harness.mouse_button_release(PointerButton::Primary);
+    assert_eq!(state(&harness), "| one | two |\n| --- | --- |\n| three | four‸ |\n\nafter\n");
+    // A cell that wraps makes its row taller and moves what is below.
+    harness.keyboard_type_chars(
+        &" and a lot more text so that this cell has to wrap onto another line".repeat(2),
+    );
+    let _ = harness.render();
+    named(&mut harness, NamedKey::ArrowDown);
+    named(&mut harness, NamedKey::ArrowDown);
+    named(&mut harness, NamedKey::ArrowDown);
+    harness.keyboard_type_chars("x");
+    assert!(state(&harness).ends_with("\n\nafterx‸\n"), "{}", state(&harness));
+    let image = harness.render();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/folio-table.png");
+    image.save(out).unwrap();
+}
