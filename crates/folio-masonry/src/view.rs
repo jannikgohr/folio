@@ -22,6 +22,8 @@ pub enum Style {
     Link,
     /// Text that is still being composed by an input method.
     Composing,
+    /// A piece of code the host's highlighter named.
+    Code(folio_editor::Token),
 }
 
 /// A stretch of the shown text and the source it stands for. The source is
@@ -98,7 +100,7 @@ impl Shown {
                     offset += text.len();
                 }
                 Span::Atom { atom, .. } => {
-                    shown.push(label(atom), offset..offset + 1, false);
+                    shown.push(&label(atom), offset..offset + 1, false);
                     offset += 1;
                     shown.styles.push((start..shown.text.len(), Style::Link));
                 }
@@ -140,7 +142,7 @@ impl Shown {
                 ConstructKind::Atom(_) if touched => atoms.push(range.clone()),
                 ConstructKind::Atom(_) => {
                     let text = match unit_at(range).map(|unit| unit.kind) {
-                        Some(UnitKind::Atom(atom)) => label(atom).to_owned(),
+                        Some(UnitKind::Atom(atom)) => label(atom),
                         _ => String::new(),
                     };
                     swaps.push((range.clone(), text));
@@ -236,11 +238,15 @@ impl Shown {
 }
 
 /// What an atom shows while its source is hidden.
-fn label(atom: &Atom) -> &str {
+fn label(atom: &Atom) -> String {
+    if let (folio_markdown::atom::MENTION, Some(user)) = (atom.kind.as_str(), atom.attrs.get("user")) {
+        return format!("@{user}");
+    }
     ["label", "target", "alt", "src", "source"]
         .iter()
         .find_map(|key| atom.attrs.get(*key))
         .map_or(atom.kind.as_str(), String::as_str)
+        .to_owned()
 }
 
 fn mark_styles(marks: &Marks, range: Range<usize>, styles: &mut Vec<(Range<usize>, Style)>) {

@@ -28,7 +28,7 @@ use super::parse::{ConstructKind, ParsedInline, autolink, parse_inline};
 const WRAPS: [&str; 5] = [mark::LINK, mark::EM, mark::STRONG, mark::STRIKE, mark::CODE];
 
 /// Characters that can start or end syntax in running text.
-const SPECIAL: &str = "\\`*_~[]!<&";
+const SPECIAL: &str = "\\`*_~[]!<&@";
 
 /// Characters that can start a block at the start of a line.
 const LINE_START: &str = "#>+-=";
@@ -789,6 +789,10 @@ fn atom_source(atom: &Atom) -> Option<String> {
             out.push(')');
         }
         atom::HTML => out.push_str(get("source")?),
+        atom::MENTION => {
+            out.push('@');
+            out.push_str(get("user")?);
+        }
         _ => return None,
     }
     Some(out)

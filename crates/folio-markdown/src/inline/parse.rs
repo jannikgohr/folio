@@ -9,6 +9,8 @@
 //! serializer falls back to these where the markers cannot say what it
 //! needs, so every content has a spelling.
 //!
+//! `@name` at the start of a word is a mention.
+//!
 //! Any other complete HTML tag or comment, and a tag from the list above
 //! that finds no partner, is an atom that keeps its source.
 //! `<https://example.com>` and `<me@example.com>` are links. Character
@@ -304,6 +306,17 @@ impl Parser<'_> {
                         i += 1;
                     }
                 },
+                b'@' => match self.mention(i) {
+                    Some(end) => {
+                        let atom = Atom::new(atom::MENTION).with("user", &self.src[i + 1..end]);
+                        self.items.push(Item::Node(Node::Atom { atom, src: i..end }));
+                        i = end;
+                    }
+                    None => {
+                        self.push_unit('@', i..i + 1);
+                        i += 1;
+                    }
+                },
                 b'`' => i = self.code_span(i),
                 b'*' | b'_' | b'~' => {
                     let len = self.run_len(i, byte);
@@ -413,6 +426,25 @@ impl Parser<'_> {
             _ => (left, right),
         };
         Delim { ch, range: start..start + len, orig: len, can_open, can_close }
+    }
+
+    /// The end of the mention that starts with the `@` at `start`: a user
+    /// name of letters, digits, `_`, `-` and `.` behind an `@` that starts
+    /// a word. An `@` inside a word is an email address or the like.
+    fn mention(&self, start: usize) -> Option<usize> {
+        let before = self.src[..start].chars().next_back();
+        if !before.is_none_or(|c| c.is_whitespace() || "([{\"'>*_~".contains(c)) {
+            return None;
+        }
+        let name = &self.src[start + 1..];
+        let len = name
+            .char_indices()
+            .find(|(_, c)| !(c.is_alphanumeric() || "_-.".contains(*c)))
+            .map_or(name.len(), |(at, _)| at);
+        // A dot or a dash at the end is punctuation behind the name.
+        let name = name[..len].trim_end_matches(['.', '-']);
+        let starts_right = name.chars().next().is_some_and(char::is_alphanumeric);
+        (starts_right && name.chars().count() <= 64).then_some(start + 1 + name.len())
     }
 
     /// Handle a `<` that starts none of the tags that stand for marks: an

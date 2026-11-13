@@ -41,6 +41,7 @@ Markdown markers alone cannot do this. Emphasis cannot start or end at a space, 
 | strike | `~~a~~` | `<del>a</del>` |
 | code | `` `a` `` | `<code>a</code>` |
 | link | `[a](href "title")` | `<span data-mark="link" data-href="…">a</span>` |
+| mention | `@alice` | `<span data-atom="mention" data-user="alice"></span>` |
 | any other mark | | `<span data-mark="name" data-key="value">a</span>` |
 | any atom without syntax | | `<span data-atom="kind" data-key="value"></span>` |
 | any character | `a`, `\*` | `&#42;` |
@@ -86,7 +87,7 @@ Names of marks, atom kinds and attributes are an ASCII letter followed by letter
 
 Each change to a block's text is its own Yrs call: remove, insert with attributes, or format. `Text::apply_delta` would do it in one, but in Yrs 0.28 a deletion inside a delta records formats that lie behind it as already in effect, and the next insert in the same delta gets the wrong marks.
 
-Wikilinks, mentions, images and inline math are embeds in the Y text. An atom is one unit and cannot be half-selected. Two people who change the same atom at once get last writer wins. Links with free text labels are a mark over real text.
+Wikilinks, mentions, images and inline math are embeds in the Y text. A mention is `@` and a user name at the start of a word, so every such word in a note is one, whether the user exists or not. An `@` inside a word, as in an email address, is text. An atom is one unit and cannot be half-selected. Two people who change the same atom at once get last writer wins. Links with free text labels are a mark over real text.
 
 List items are blocks with children. There is no list container. Adjacent items of the same kind form a list when rendered and exported. Indent and outdent are moves.
 
@@ -223,7 +224,7 @@ The editor asks the host for everything outside the document.
 - Asset resolution and storage for pasted files
 - Diagnostics with ranges, severity and fixes
 - Navigation when a link is activated
-- Code highlighting, with a default behind a feature flag
+- Code highlighting: the host names the tokens of a code block. Folio ships no highlighter of its own for now
 - Rendering for math and other source blocks
 
 Wasm plugins are a host concern. A native mindstream client would connect its plugin runtime to these traits.
