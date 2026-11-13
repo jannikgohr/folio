@@ -1,6 +1,6 @@
 [package]
 name = "folio-markdown"
-description = "Markdown for Folio: the inline parser and serializer behind the block buffer."
+description = "Markdown for Folio: the inline parser and serializer behind the block buffer, and import and export of files."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,9 +8,12 @@ publish.workspace = true
 
 [dependencies]
 folio-model.workspace = true
+pulldown-cmark.workspace = true
+entities.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

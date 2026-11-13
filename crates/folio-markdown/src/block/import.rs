@@ -1,0 +1,442 @@
+//! Markdown to blocks. `pulldown-cmark` finds the block structure. The
+//! text of each block goes through Folio's inline parser as source, with
+//! the line prefixes of its containers taken off.
+
+use std::ops::Range;
+
+use folio_model::{AttrValue, Attrs, Block, Inline, kind};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
+
+use super::{EMPTY, attr};
+use crate::inline::parse::{LinkRefs, parse_inline_with};
+
+/// A block as it stands in the file, before inline parsing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Raw {
+    pub kind: &'static str,
+    pub attrs: Attrs,
+    pub text: RawText,
+    pub children: Vec<Raw>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RawText {
+    None,
+    /// Inline Markdown.
+    Source(String),
+    /// Text taken as it is.
+    Plain(String),
+}
+
+impl Raw {
+    fn new(kind: &'static str, text: RawText) -> Self {
+        Raw { kind, attrs: Attrs::new(), text, children: Vec::new() }
+    }
+
+    pub(crate) fn source(kind: &'static str, source: impl Into<String>) -> Self {
+        Raw::new(kind, RawText::Source(source.into()))
+    }
+
+    pub(crate) fn attr(mut self, key: &str, value: impl Into<AttrValue>) -> Self {
+        self.attrs.insert(key.to_owned(), value.into());
+        self
+    }
+}
+
+/// Read a Markdown file. This never fails: what Folio does not model comes
+/// back as opaque blocks or as text.
+pub fn import(markdown: &str) -> Vec<Block> {
+    let (raw, refs) = import_raw(markdown);
+    raw.into_iter().map(|raw| finish(raw, &refs)).collect()
+}
+
+fn finish(raw: Raw, refs: &LinkRefs) -> Block {
+    let text = match raw.text {
+        RawText::None => Inline::new(),
+        RawText::Source(source) => parse_inline_with(&source, refs).content,
+        RawText::Plain(text) => Inline::plain(&text),
+    };
+    Block {
+        kind: raw.kind.to_owned(),
+        attrs: raw.attrs,
+        text,
+        children: raw.children.into_iter().map(|child| finish(child, refs)).collect(),
+    }
+}
+
+pub(crate) fn import_raw(markdown: &str) -> (Vec<Raw>, LinkRefs) {
+    let normalized;
+    let src = if markdown.contains('\r') {
+        normalized = markdown.replace("\r\n", "\n").replace('\r', "\n");
+        &normalized
+    } else {
+        markdown
+    };
+    // Frontmatter opens the file and is cut off before the block parser
+    // runs, which would also look for it inside quotes.
+    match frontmatter(src) {
+        Some((text, rest)) => {
+            let (mut blocks, refs) = read(rest);
+            blocks.insert(0, Raw::new(kind::FRONTMATTER, RawText::Plain(text.to_owned())));
+            (blocks, refs)
+        }
+        None => read(src),
+    }
+}
+
+/// Split `---`, some lines and `---` off the start of a file. The first
+/// line of frontmatter is not empty, which tells it from a divider.
+fn frontmatter(src: &str) -> Option<(&str, &str)> {
+    let body = src.strip_prefix("---\n").filter(|body| !body.starts_with('\n'))?;
+    let mut at = 0;
+    for line in body.split_inclusive('\n') {
+        if line.trim_end_matches('\n') == "---" {
+            return Some((body[..at].strip_suffix('\n')?, &body[at + line.len()..]));
+        }
+        at += line.len();
+    }
+    None
+}
+
+fn read(src: &str) -> (Vec<Raw>, LinkRefs) {
+    // Footnote definitions are on so that `[^1]: word` is not taken for a
+    // link reference definition. Tables stay off: until Folio models them,
+    // a table is a paragraph that keeps its text.
+    let parser = Parser::new_ext(src, Options::ENABLE_FOOTNOTES);
+    let mut refs = LinkRefs::new();
+    for (label, def) in parser.reference_definitions().iter() {
+        refs.insert(label, def.dest.to_string(), def.title.as_ref().map(|title| title.to_string()));
+    }
+    let events: Vec<(Event<'_>, Range<usize>)> = parser.into_offset_iter().collect();
+    let mut reader = Reader { src, events, at: 0, quotes: 0, boundary: 0, inner_refs: LinkRefs::new() };
+    let blocks = reader.blocks(src.len());
+    refs.merge(reader.inner_refs);
+    (blocks, refs)
+}
+
+struct Reader<'a> {
+    src: &'a str,
+    events: Vec<(Event<'a>, Range<usize>)>,
+    at: usize,
+    /// How many quotes enclose the current position.
+    quotes: usize,
+    /// Where the previous block ended. Text that stands directly in a
+    /// list item has no event of its own, so its start is found from here.
+    boundary: usize,
+    /// Link reference definitions found inside blocks that keep their
+    /// source.
+    inner_refs: LinkRefs,
+}
+
+fn is_block(tag: &Tag<'_>) -> bool {
+    !matches!(
+        tag,
+        Tag::Emphasis
+            | Tag::Strong
+            | Tag::Strikethrough
+            | Tag::Superscript
+            | Tag::Subscript
+            | Tag::Link { .. }
+            | Tag::Image { .. }
+    )
+}
+
+fn blank(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\x0b' | '\x0c')
+}
+
+impl<'a> Reader<'a> {
+    /// Read blocks up to the end of the enclosing container, which ends at
+    /// `end` in the source.
+    fn blocks(&mut self, end: usize) -> Vec<Raw> {
+        let mut out: Vec<Raw> = Vec::new();
+        while let Some((event, range)) = self.events.get(self.at).cloned() {
+            let tag = match event {
+                Event::End(_) => {
+                    self.at += 1;
+                    break;
+                }
+                Event::Rule => {
+                    self.at += 1;
+                    self.boundary = range.end;
+                    out.push(Raw::new(kind::DIVIDER, RawText::None));
+                    continue;
+                }
+                Event::Start(tag) if is_block(&tag) => tag,
+                // Inline content directly in a list item: a paragraph of a
+                // tight list.
+                _ => {
+                    let starts = self.skip_inline();
+                    let next = self.events.get(self.at).map_or(end, |(event, range)| match event {
+                        Event::End(_) => end,
+                        _ => range.start,
+                    });
+                    let start = self.boundary
+                        + self.src[self.boundary..next]
+                            .find(|c: char| !blank(c) && c != '\n' && c != '>')
+                            .unwrap_or(next - self.boundary);
+                    out.push(Raw::source(kind::PARAGRAPH, self.text_lines(start..next, &starts)));
+                    self.boundary = next;
+                    continue;
+                }
+            };
+            self.at += 1;
+            match tag {
+                Tag::Paragraph => {
+                    let starts = self.skip_inline();
+                    self.at += 1;
+                    out.push(Raw::source(kind::PARAGRAPH, self.text_lines(range.clone(), &starts)));
+                }
+                Tag::Heading { level, .. } => {
+                    let starts = self.skip_inline();
+                    self.at += 1;
+                    let source = self.heading(range.clone(), &starts);
+                    out.push(Raw::source(kind::HEADING, source).attr(attr::LEVEL, level as i64));
+                }
+                Tag::BlockQuote(_) => {
+                    self.quotes += 1;
+                    let children = self.blocks(range.end);
+                    self.quotes -= 1;
+                    out.push(Raw { children, ..Raw::new(kind::QUOTE, RawText::None) });
+                }
+                Tag::List(start) => self.list(start, &mut out),
+                Tag::CodeBlock(code) => {
+                    let mut block = Raw::new(kind::CODE_BLOCK, RawText::Plain(self.verbatim()));
+                    if matches!(code, CodeBlockKind::Fenced(_)) {
+                        let line = self.src[range.clone()].lines().next().unwrap_or("");
+                        let fence = line.chars().next().unwrap_or('`');
+                        let info = line.trim_start_matches(fence).trim_matches(blank);
+                        if !info.is_empty() {
+                            block = block.attr(attr::INFO, info);
+                        }
+                    }
+                    out.push(block);
+                }
+                Tag::HtmlBlock => {
+                    // Up to three blanks may stand in front of the block.
+                    // Kept, they would push it into another container when
+                    // it is written out again.
+                    let html = self.verbatim();
+                    let html = html.trim_start_matches(blank).to_owned();
+                    out.push(match html.as_str() {
+                        EMPTY => Raw::source(kind::PARAGRAPH, ""),
+                        _ => Raw::new(kind::OPAQUE, RawText::Plain(html)),
+                    });
+                }
+                // A footnote definition, or anything a later version of the
+                // parser adds: keep the source.
+                _ => {
+                    self.skip_block();
+                    let source = self.raw_lines(range.clone());
+                    // A lazy line reads differently once it is written out
+                    // with its full prefix. Take the block as its source
+                    // reads on its own, so that a save changes nothing.
+                    let alone = source.len() >= self.src.trim_end().len();
+                    let opaque = Raw::new(kind::OPAQUE, RawText::Plain(source.clone()));
+                    if alone {
+                        out.push(opaque);
+                    } else {
+                        let (blocks, refs) = read(&source);
+                        self.inner_refs.merge(refs);
+                        if blocks == [opaque.clone()] {
+                            out.push(opaque);
+                        } else {
+                            out.extend(blocks);
+                        }
+                    }
+                }
+            }
+            self.boundary = range.end;
+        }
+        out
+    }
+
+    /// Skip inline events up to the next block event. Returns where each
+    /// skipped event starts.
+    fn skip_inline(&mut self) -> Vec<usize> {
+        let mut starts = Vec::new();
+        let mut depth = 0usize;
+        while let Some((event, range)) = self.events.get(self.at) {
+            match event {
+                Event::Rule => break,
+                Event::Start(tag) if is_block(tag) => break,
+                Event::Start(_) => depth += 1,
+                Event::End(_) if depth == 0 => break,
+                Event::End(_) => depth -= 1,
+                _ => {}
+            }
+            starts.push(range.start);
+            self.at += 1;
+        }
+        starts
+    }
+
+    /// Skip to behind the end of the block whose start event was just read.
+    fn skip_block(&mut self) {
+        let mut depth = 0usize;
+        while let Some((event, _)) = self.events.get(self.at) {
+            self.at += 1;
+            match event {
+                Event::Start(_) => depth += 1,
+                Event::End(_) if depth == 0 => break,
+                Event::End(_) => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+
+    /// The text of a code or HTML block, which the block parser
+    /// hands out line by line with the container prefixes removed. The last
+    /// line ending is not part of the text.
+    fn verbatim(&mut self) -> String {
+        let mut text = String::new();
+        while let Some((event, _)) = self.events.get(self.at) {
+            self.at += 1;
+            match event {
+                Event::Text(part) | Event::Html(part) => text.push_str(part),
+                Event::End(_) => break,
+                _ => {}
+            }
+        }
+        if text.ends_with('\n') {
+            text.pop();
+        }
+        text
+    }
+
+    fn list(&mut self, start: Option<u64>, out: &mut Vec<Raw>) {
+        let mut first = true;
+        while let Some((Event::Start(Tag::Item), range)) = self.events.get(self.at).cloned() {
+            self.at += 1;
+            // The item starts with up to three blanks, then its marker.
+            let item = &self.src[range.clone()];
+            let marker = item.trim_start_matches(blank);
+            let marker_len = match start {
+                Some(_) => marker.bytes().take_while(u8::is_ascii_digit).count() + 1,
+                None => 1,
+            };
+            self.boundary = range.end - marker.len() + marker_len.min(marker.len());
+            let mut children = self.blocks(range.end);
+            self.boundary = range.end;
+
+            let mut item = Raw::source(kind::LIST_ITEM, "");
+            if let Some(number) = start {
+                item = item.attr(attr::ORDERED, true);
+                let follows_ordered = out.last().is_some_and(|last| {
+                    last.kind == kind::LIST_ITEM && last.attrs.contains_key(attr::ORDERED)
+                });
+                if first && (number != 1 || follows_ordered) {
+                    item = item.attr(attr::START, number as i64);
+                }
+            }
+            // The first paragraph of an item is the item's own text.
+            if children.first().is_some_and(|child| child.kind == kind::PARAGRAPH)
+                && let RawText::Source(source) = children.remove(0).text
+            {
+                let (checked, rest) = task(&source);
+                if let Some(checked) = checked {
+                    item = item.attr(attr::CHECKED, checked);
+                }
+                item.text = RawText::Source(if rest == EMPTY { String::new() } else { rest.to_owned() });
+            }
+            item.children = children;
+            out.push(item);
+            first = false;
+        }
+        // The end of the list.
+        self.at += 1;
+    }
+
+    /// The inline source of a heading that covers `range`.
+    fn heading(&self, range: Range<usize>, starts: &[usize]) -> String {
+        let text = self.src[range.clone()].trim_end_matches('\n');
+        let hashes = text.bytes().take_while(|b| *b == b'#').count();
+        let atx =
+            (1..=6).contains(&hashes) && text[hashes..].chars().next().is_none_or(|c| blank(c) || c == '\n');
+        if !atx {
+            // A setext heading: every line but the underline.
+            let underline = text.rfind('\n').unwrap_or(text.len());
+            return self.text_lines(range.start..range.start + underline, starts);
+        }
+        let line = text[hashes..].trim_matches(blank);
+        let open = line.trim_end_matches('#');
+        // A closing run of `#` counts only after a blank.
+        if open.len() < line.len() && (open.is_empty() || open.ends_with(blank)) {
+            open.trim_end_matches(blank).to_owned()
+        } else {
+            line.to_owned()
+        }
+    }
+
+    /// Take up to as many quote markers off the start of a line as there
+    /// are enclosing quotes. A lazy line has fewer. `at` is where the line
+    /// starts in the source and `starts` tells content from markers: no
+    /// inline event starts at a marker.
+    fn strip_quotes(&self, mut line: &'a str, mut at: usize, starts: &[usize]) -> &'a str {
+        for _ in 0..self.quotes {
+            let rest = line.trim_start_matches(blank);
+            let marker = at + line.len() - rest.len();
+            if !rest.starts_with('>') || starts.contains(&marker) {
+                break;
+            }
+            let rest = &rest[1..];
+            let rest = rest.strip_prefix(' ').unwrap_or(rest);
+            at += line.len() - rest.len();
+            line = rest;
+        }
+        line
+    }
+
+    /// The inline source of a text block that covers `range`: its lines
+    /// without the prefixes of the enclosing containers and without blanks
+    /// in front. Blanks at the end of the last line go as well.
+    fn text_lines(&self, range: Range<usize>, starts: &[usize]) -> String {
+        let mut lines = Vec::new();
+        let mut at = range.start;
+        for (index, line) in self.src[range].split('\n').enumerate() {
+            let stripped = if index == 0 { line } else { self.strip_quotes(line, at, starts) };
+            lines.push(stripped.trim_start_matches(blank));
+            at += line.len() + 1;
+        }
+        while lines.last().is_some_and(|line| line.trim_matches(blank).is_empty()) {
+            lines.pop();
+        }
+        let mut text = lines.join("\n");
+        text.truncate(text.trim_end_matches(blank).len());
+        text
+    }
+
+    /// The source of a block that covers `range`, kept as it is except for
+    /// the prefixes of the enclosing containers.
+    fn raw_lines(&self, range: Range<usize>) -> String {
+        let line_start = self.src[..range.start].rfind('\n').map_or(0, |at| at + 1);
+        // How far the block is indented inside its containers.
+        let indent = self.strip_quotes(&self.src[line_start..range.start], line_start, &[]).len();
+        let mut lines = Vec::new();
+        let mut at = range.start;
+        for (index, line) in self.src[range].split('\n').enumerate() {
+            let mut stripped = if index == 0 { line } else { self.strip_quotes(line, at, &[]) };
+            if index > 0 {
+                let blanks = stripped.len() - stripped.trim_start_matches(' ').len();
+                stripped = &stripped[blanks.min(indent)..];
+            }
+            lines.push(stripped);
+            at += line.len() + 1;
+        }
+        while lines.last().is_some_and(|line| line.trim_matches(blank).is_empty()) {
+            lines.pop();
+        }
+        lines.join("\n")
+    }
+}
+
+/// Split a task marker off the text of a list item: `[ ]` or `[x]` with a
+/// blank or nothing behind it.
+fn task(source: &str) -> (Option<bool>, &str) {
+    let checked = match source.as_bytes() {
+        [b'[', b' ', b']'] | [b'[', b' ', b']', b' ' | b'\t', ..] => false,
+        [b'[', b'x' | b'X', b']'] | [b'[', b'x' | b'X', b']', b' ' | b'\t', ..] => true,
+        _ => return (None, source),
+    };
+    (Some(checked), source[3..].trim_start_matches(blank))
+}

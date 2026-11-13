@@ -121,19 +121,36 @@ fn tags_are_marks_and_spans_carry_the_rest() {
         ),
         (r#"<span data-mark="link" data-href="a&#10;b">t</span>"#, "t{link(href=a\nb)}"),
         (r#"x<span data-atom="math" data-src="a&lt;b"></span>y"#, "x|<math src=a<b>|y"),
-        // What does not pair up, or is not one of these tags, stays text.
-        ("<em>unclosed", "<em>unclosed"),
-        ("closed</em>", "closed</em>"),
-        ("<em></em>", "<em></em>"),
-        ("<strong>a<em>b</strong>c</em>", "a<em>b{strong}|c</em>"),
-        ("a < b > c <div>", "a < b > c <div>"),
-        ("<em class=\"x\">a</em>", "<em class=\"x\">a</em>"),
-        (r"\<em>a</em>", "<em>a</em>"),
+        // What does not pair up, or is not one of these tags, is raw HTML.
+        ("<em>unclosed", "<html source=<em>>|unclosed"),
+        ("closed</em>", "closed|<html source=</em>>"),
+        ("<em></em>", "<html source=<em>>|<html source=</em>>"),
+        (
+            "<strong>a<em>b</strong>c</em>",
+            "a{strong}|<html source=<em>>{strong}|b{strong}|c|<html source=</em>>",
+        ),
+        ("a < b > c <1>", "a < b > c <1>"),
+        ("<em class=\"x\">a</em>", "<html source=<em class=\"x\">>|a|<html source=</em>>"),
+        ("<https://a.b/c_d>", "https://a.b/c_d{link(href=https://a.b/c_d)}"),
+        ("<me@a.b>", "me@a.b{link(href=mailto:me@a.b)}"),
+        ("a &amp; b &#42;c&#x2a; &nope; &", "a & b *c* &nope; &"),
+        ("[a](b&amp;c \"&copy;\")", "a{link(href=b&c title=©)}"),
+        ("<!-- c -->x<br/>", "<html source=<!-- c -->>|x|<html source=<br/>>"),
+        (r"\<em>a</em>", "<em>a|<html source=</em>>"),
         ("`<em>a</em>`", "<em>a</em>{code}"),
-        (r#"<span data-mark="1x">a</span>"#, r#"<span data-mark="1x">a</span>"#),
-        (r#"<span data-atom="math">x</span>"#, r#"<span data-atom="math">x</span>"#),
+        (
+            r#"<span data-mark="1x">a</span>"#,
+            r#"<html source=<span data-mark="1x">>|a|<html source=</span>>"#,
+        ),
+        (
+            r#"<span data-atom="math">x</span>"#,
+            r#"<html source=<span data-atom="math">>|x|<html source=</span>>"#,
+        ),
         // An opening tag inside a link cannot close outside it.
-        ("[a<em>b](u)c</em>", "a<em>b{link(href=u)}|c</em>"),
+        (
+            "[a<em>b](u)c</em>",
+            "a{link(href=u)}|<html source=<em>>{link(href=u)}|b{link(href=u)}|c|<html source=</em>>",
+        ),
     ];
     for (src, expected) in cases {
         assert_eq!(parsed(src), expected.replace("\\n", "\n"), "parsing {src:?}");
@@ -151,6 +168,7 @@ fn constructs_name_their_markers() {
                 ConstructKind::Mark(name) => name.clone(),
                 ConstructKind::Atom(kind) => kind.clone(),
                 ConstructKind::Escape => "escape".to_owned(),
+                ConstructKind::Entity => "entity".to_owned(),
             };
             let src = r"a **b** \* [[N]]";
             (kind, construct.markers.iter().map(|range| &src[range.clone()]).collect())
@@ -230,7 +248,7 @@ fn serializer_escapes_only_what_would_parse() {
     assert_eq!(serialize_inline(&Inline::plain("`code`")), r"\`code`");
     assert_eq!(serialize_inline(&Inline::plain(r"a\*b")), r"a\\*b");
     assert_eq!(serialize_inline(&Inline::plain("a_b *c")), "a_b *c");
-    assert_eq!(serialize_inline(&Inline::plain("<em>not em</em>")), r"\<em>not em</em>");
+    assert_eq!(serialize_inline(&Inline::plain("<em>not em</em>")), r"\<em>not em\</em>");
 }
 
 /// Where the markers cannot say it, a tag does. Nothing is dropped.
@@ -369,7 +387,10 @@ fn arb_value() -> impl Strategy<Value = MarkValue> {
 fn arb_marks() -> impl Strategy<Value = Marks> {
     let name =
         prop::sample::select(vec![mark::STRONG, mark::EM, mark::STRIKE, mark::CODE, mark::LINK, "note"]);
-    let link = prop::option::of(("[a-b()<> \\\\\"]{0,4}", prop::option::of("[a-b\" \\\\]{0,3}")));
+    let link = prop::option::of((
+        "([a-b()<> \\\\\"&;#1]{0,4}|https://a.b|mailto:a@b.c)",
+        prop::option::of("[a-b\" \\\\&;]{0,3}"),
+    ));
     (prop::collection::btree_map(name, arb_value(), 0..4), link).prop_map(|(marks, link)| {
         let mut marks: Marks = marks.into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
         // A well-formed link, more often than chance would give one.
@@ -401,14 +422,18 @@ fn arb_atom() -> impl Strategy<Value = Atom> {
             None => atom,
         }
     });
-    let other = ("(math|wikilink|image)", prop::collection::btree_map("[a-c]", "[a-b<>&\"]{0,3}", 0..3))
+    let other = (
+        "(math|wikilink|image|html)",
+        prop::collection::btree_map("(source|[a-c])", "(<br>|</em>|[a-b<>&\"]{0,3})", 0..3),
+    )
         .prop_map(|(kind, attrs)| Atom { kind, attrs });
     prop_oneof![wikilink, image, other]
 }
 
 fn arb_inline() -> impl Strategy<Value = Inline> {
     let piece = prop_oneof![
-        5 => "[ab *_~`\\[\\]()!<>/&\\\\é\n]{1,5}".prop_map(Ok),
+        5 => "[ab *_~`\\[\\]()!<>/&;#1\\\\é\n]{1,5}".prop_map(Ok),
+        1 => "(&amp;|&#42;|<br>|<em>|</em>|<!-- c -->|https://a.b|a@b.c|<https://a.b>|\\\\\\|)".prop_map(Ok),
         1 => arb_atom().prop_map(Err),
     ];
     prop::collection::vec((piece, arb_marks()), 0..6).prop_map(|pieces| {
@@ -425,7 +450,8 @@ fn arb_inline() -> impl Strategy<Value = Inline> {
 
 /// Text as someone might type it, tags included.
 const TYPED: &str = concat!(
-    "([ab *_~`\\[\\]()!\\\\|é<>/]|<em>|</em>|<strong>|</strong>|<code>|</code>|</span>",
+    "([ab *_~`\\[\\]()!\\\\|é<>/&;#1]|<em>|</em>|<strong>|</strong>|<code>|</code>|</span>",
+    "|&amp;|&NotEqualTilde;|&#x41;|<br>|<!-- c -->|<https://a.b>|<a@b.c>|<a href=\"x\">",
     "|<span data-mark=\"note\">|<span data-mark=\"note\" data-k=\"a&amp;\">",
     "|<span data-atom=\"math\" data-src=\"x\"></span>){0,24}",
 );
