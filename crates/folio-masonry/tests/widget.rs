@@ -904,3 +904,82 @@ fn a_file_changed_on_disk_is_taken_in() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Two views share a document: each hands its changes to the host, and
+/// the host carries them to the other.
+#[test]
+fn two_views_share_a_document() {
+    use folio_masonry::{FolioAction, open_replica};
+
+    let new = |editor| {
+        let view = NewWidget::new(FolioView::new(editor, None).with_sharing());
+        let mut harness =
+            TestHarness::create_with_size(default_property_set(), view, Size::new(500.0, 300.0));
+        let root = harness.root_id();
+        harness.focus_on(Some(root));
+        harness
+    };
+    // The updates a view has for the other one.
+    let updates = |harness: &mut TestHarness<FolioView>| {
+        let mut updates = Vec::new();
+        while let Some((action, _)) = harness.pop_action::<FolioAction>() {
+            if let FolioAction::Update(update) = action {
+                updates.push(update);
+            }
+        }
+        updates
+    };
+    let carry = |from: &mut TestHarness<FolioView>, to: &mut TestHarness<FolioView>| {
+        let sent = updates(from);
+        for update in &sent {
+            to.edit_root_widget(|mut view| FolioView::apply_update(&mut view, update));
+        }
+        sent.len()
+    };
+
+    let mut left = new(open("# Shared\n\nfirst"));
+    // The other one starts with nothing and gets the whole document.
+    let mut right = new(open_replica(folio_markdown::Syntax::standard()));
+    let whole = left.root_widget().editor().doc().encode_update(None).unwrap();
+    right.edit_root_widget(|mut view| FolioView::apply_update(&mut view, &whole));
+    let _ = right.render();
+    assert_eq!(state(&right), "# |Shared\n\nfirst\n");
+
+    // Typing on one side shows on the other, and nothing comes back.
+    named(&mut left, NamedKey::ArrowDown);
+    named(&mut left, NamedKey::End);
+    left.keyboard_type_chars(" line");
+    assert!(carry(&mut left, &mut right) > 0);
+    assert_eq!(state(&right), "# |Shared\n\nfirst line\n");
+    assert_eq!(carry(&mut right, &mut left), 0, "what came from the other side is not sent back");
+
+    // Both type at once, each at its own place, and both end up with
+    // the same text.
+    right.keyboard_type_chars("Our ");
+    left.keyboard_type_chars("!");
+    named(&mut left, NamedKey::Enter);
+    left.keyboard_type_chars("second");
+    carry(&mut left, &mut right);
+    carry(&mut right, &mut left);
+    let _ = (left.render(), right.render());
+    assert_eq!(state(&left), "# Our Shared\n\nfirst line!\n\nsecond|\n");
+    assert_eq!(state(&right), "# Our |Shared\n\nfirst line!\n\nsecond\n");
+
+    // Undo on one side takes back only what that side did.
+    press(&mut right, Key::Character("z".into()), Modifiers::CONTROL);
+    carry(&mut right, &mut left);
+    assert_eq!(state(&left), "# Shared\n\nfirst line!\n\nsecond|\n");
+}
+
+/// Taking text away is a change to save, as much as adding some.
+#[test]
+fn deleting_marks_the_document_unsaved() {
+    use folio_masonry::FolioAction;
+
+    let mut harness = harness("some text");
+    named(&mut harness, NamedKey::End);
+    while harness.pop_action::<FolioAction>().is_some() {}
+    named(&mut harness, NamedKey::Backspace);
+    let said = harness.pop_action::<FolioAction>().map(|(action, _)| action);
+    assert_eq!(said, Some(FolioAction::Status { unsaved: true, message: None }));
+}

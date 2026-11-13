@@ -145,7 +145,7 @@ Status: done. The tests of these mindstream-notes plugins run against Folio: aut
 - Math with `mitex` and Typst (done: `$x$` in a line is a `math` atom and `$$` lines hold a `math` block, typed and left like code. The widget asks the host's `MathRenderer` for pictures. A formula in a line stands on the line of the text around it. The demo implements the trait with MiTeX and Typst behind the `demo` feature)
 - External file changes diffed into the tree (done: `Editor::sync_blocks` compares new blocks with the tree and writes only what differs, so blocks that stayed keep their identity and the caret stays in its text. The widget looks at the file at every key and click. It takes a changed file in when nothing is unsaved, and tells the user otherwise. On the one megabyte note a file with three changed places takes 60 ms)
 - Android `InputConnection` bridge, soft keyboard, touch selection handles
-- A sync example with two processes
+- A sync example with two processes (done: `folio-demo note.md --listen 127.0.0.1:7878` and `folio-demo --connect 127.0.0.1:7878` edit one document over a socket. The document keeps the updates of its own changes for the host, and the widget hands them out and takes the other side's in)
 
 ## Later
 
