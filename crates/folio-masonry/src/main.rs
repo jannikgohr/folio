@@ -225,10 +225,11 @@ fn main() {
         },
         None => SAMPLE.to_owned(),
     };
-    // The demo that connects without a file of its own starts with
-    // nothing and gets the document of the other one.
-    let editor_state = match (&role, &path) {
-        (Some(share::Role::Connect(_)), None) => open_replica(folio_markdown::Syntax::standard()),
+    // The demo that connects starts with nothing and gets the document
+    // of the other one. A file name then only says where Ctrl+S writes.
+    // What the file holds does not go in, or both would have it twice.
+    let editor_state = match &role {
+        Some(share::Role::Connect(_)) => open_replica(folio_markdown::Syntax::standard()),
         _ => open(&markdown),
     };
     let title = match &path {

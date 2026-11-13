@@ -983,3 +983,62 @@ fn deleting_marks_the_document_unsaved() {
     let said = harness.pop_action::<FolioAction>().map(|(action, _)| action);
     assert_eq!(said, Some(FolioAction::Status { unsaved: true, message: None }));
 }
+
+/// A selection that ends at the edge of a block covers the markers that
+/// stand there, and the mouse does not undo what the toolbar is for.
+#[test]
+fn a_selection_reaches_the_markers_at_its_edge() {
+    use folio_editor::ToolbarItem;
+
+    let mut harness = harness("<https://a.b/c>\n\nsecond block");
+    // From the end of the second block up to the start of the first.
+    named(&mut harness, NamedKey::ArrowDown);
+    named(&mut harness, NamedKey::End);
+    press(&mut harness, Key::Named(NamedKey::ArrowUp), Modifiers::SHIFT);
+    press(&mut harness, Key::Named(NamedKey::Home), Modifiers::SHIFT);
+    assert!(state(&harness).ends_with("second block«\n"), "{}", state(&harness));
+    assert_eq!(shown(&harness)[0], "<https://a.b/c>", "the caret is at the link, so its markers show");
+    let image = harness.render();
+    // Right at the left edge of the text, where the `<` stands, the
+    // ground is the blue of a selection.
+    let pixel = image.get_pixel(33, 36).0;
+    assert!(pixel[2] > 240 && pixel[0] < 215, "{pixel:?}");
+
+    // A press on a button of the toolbar, with the pointer moving a
+    // little before it lets go, leaves the selection as it is.
+    let mut harness = self::harness("some plain words");
+    press(&mut harness, Key::Named(NamedKey::ArrowRight), Modifiers::CONTROL | Modifiers::SHIFT);
+    let button = |harness: &TestHarness<FolioView>, item: ToolbarItem| {
+        let rects = harness.root_widget().toolbar_rects();
+        rects.into_iter().find(|(other, _)| *other == item).expect("the toolbar is shown").1.center()
+    };
+    let bold = button(&harness, ToolbarItem::Bold);
+    harness.mouse_move(bold);
+    harness.mouse_button_press(PointerButton::Primary);
+    harness.mouse_move(bold + masonry::kurbo::Vec2::new(3.0, 2.0));
+    harness.mouse_button_release(PointerButton::Primary);
+    assert_eq!(state(&harness), "**«some|** plain words\n");
+
+    // The link popover stays open under a click, and closes with one
+    // next to it. The selection is the same after both.
+    let link = button(&harness, ToolbarItem::Link);
+    harness.mouse_move(link);
+    harness.mouse_button_press(PointerButton::Primary);
+    harness.mouse_move(link + masonry::kurbo::Vec2::new(2.0, 2.0));
+    harness.mouse_button_release(PointerButton::Primary);
+    let panel = harness.root_widget().link_popover_rect().expect("the popover is open");
+    harness.mouse_move(panel.center());
+    harness.mouse_button_press(PointerButton::Primary);
+    harness.mouse_move(panel.center() + masonry::kurbo::Vec2::new(30.0, 0.0));
+    harness.mouse_button_release(PointerButton::Primary);
+    assert!(harness.root_widget().link_popover().is_open());
+    harness.keyboard_type_chars("https://a.b");
+    named(&mut harness, NamedKey::Enter);
+    assert_eq!(state(&harness), "[**«some|**](https://a.b) plain words\n");
+    press(&mut harness, Key::Character("k".into()), Modifiers::CONTROL);
+    harness.mouse_move(Point::new(400.0, 250.0));
+    harness.mouse_button_press(PointerButton::Primary);
+    harness.mouse_button_release(PointerButton::Primary);
+    assert!(!harness.root_widget().link_popover().is_open());
+    assert_eq!(state(&harness), "[**«some|**](https://a.b) plain words\n");
+}
