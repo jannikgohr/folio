@@ -1,4 +1,4 @@
-use folio_markdown::{ConstructKind, parse_inline, serialize_inline};
+use folio_markdown::{ConstructKind, InlineSyntax, Syntax, parse_inline, serialize_inline};
 use folio_model::{Affinity, Atom, Inline, MarkValue, Marks, Span, mark};
 use proptest::prelude::*;
 
@@ -423,8 +423,8 @@ fn arb_atom() -> impl Strategy<Value = Atom> {
         }
     });
     let other = (
-        "(math|wikilink|image|html|mention)",
-        prop::collection::btree_map("(source|user|[a-c])", "(<br>|</em>|bob|a.b|[a-b<>&\"]{0,3})", 0..3),
+        "(math|wikilink|image|html|mention|tag)",
+        prop::collection::btree_map("(source|user|name|[a-c])", "(<br>|</em>|bob|a.b|[a-b<>&\"]{0,3})", 0..3),
     )
         .prop_map(|(kind, attrs)| Atom { kind, attrs });
     prop_oneof![wikilink, image, other]
@@ -467,6 +467,24 @@ proptest! {
         prop_assert!(content.is_valid());
         let out = serialize_inline(&content);
         prop_assert_eq!(parse_inline(&out).content, content, "via {:?}", out);
+    }
+
+    /// The same with other rules: none, one an extension brings, and one
+    /// that answers nonsense.
+    #[test]
+    fn any_syntax_is_exact(content in arb_inline(), which in 0..3usize) {
+        let syntax = [Syntax::core(), Syntax::standard().with(Hashtags), Syntax::core().with(Broken)][which].clone();
+        let out = syntax.serialize_inline(&content);
+        prop_assert_eq!(syntax.parse_inline(&out).content, content, "via {:?}", out);
+    }
+
+    #[test]
+    fn typed_text_survives_reopening_in_any_syntax(src in TYPED, which in 0..3usize) {
+        let syntax = [Syntax::core(), Syntax::standard().with(Hashtags), Syntax::core().with(Broken)][which].clone();
+        let content = syntax.parse_inline(&src).content;
+        prop_assert!(content.is_valid());
+        let out = syntax.serialize_inline(&content);
+        prop_assert_eq!(syntax.parse_inline(&out).content, content, "{:?} via {:?}", src, out);
     }
 
     /// Whatever was typed, opening the block again shows the same content.
@@ -535,4 +553,77 @@ fn an_at_sign_in_front_of_a_name_is_a_mention() {
     assert_eq!(serialize_inline(&Inline::plain("@alice")), r"\@alice");
     mention.push_text("x", &Marks::new());
     assert_eq!(serialize_inline(&mention), r#"<span data-atom="mention" data-user="alice"></span>x"#);
+}
+
+/// `#name`: what an extension might add.
+struct Hashtags;
+
+impl InlineSyntax for Hashtags {
+    fn starts(&self) -> &str {
+        "#"
+    }
+
+    fn read(&self, src: &str, at: usize) -> Option<(Atom, usize)> {
+        let name = &src[at + 1..];
+        let len = name.find(|c: char| !c.is_alphanumeric()).unwrap_or(name.len());
+        (len > 0).then(|| (Atom::new("tag").with("name", &name[..len]), at + 1 + len))
+    }
+
+    fn write(&self, atom: &Atom) -> Option<String> {
+        (atom.kind == "tag").then(|| format!("#{}", atom.attrs.get("name").map_or("", String::as_str)))
+    }
+}
+
+/// A rule that keeps none of its promises.
+struct Broken;
+
+impl InlineSyntax for Broken {
+    fn starts(&self) -> &str {
+        "*é\\<"
+    }
+
+    fn read(&self, src: &str, at: usize) -> Option<(Atom, usize)> {
+        match src.as_bytes()[at] {
+            // Ends where it starts, inside a character, and past the end.
+            b'*' => Some((Atom::new("star"), at)),
+            b'<' if src[at..].starts_with("<é") => Some((Atom::new("cut"), at + 2)),
+            b'<' if src[at..].starts_with("<b") => Some((Atom::new("no name"), at + 2)),
+            b'<' => Some((Atom::new("far"), src.len() + 1)),
+            _ => None,
+        }
+    }
+
+    fn write(&self, atom: &Atom) -> Option<String> {
+        Some(format!("*{}*", atom.kind))
+    }
+}
+
+#[test]
+fn rules_add_syntax_and_the_core_has_none() {
+    let core = Syntax::core();
+    assert_eq!(core.parse_inline("[[a]] @bob").content, Inline::plain("[[a]] @bob"));
+    let mut link = Inline::new();
+    link.push_atom(Atom::new("wikilink").with("target", "a"), &Marks::new());
+    assert_eq!(serialize_inline(&link), "[[a]]");
+    assert_eq!(core.serialize_inline(&link), "<span data-atom=\"wikilink\" data-target=\"a\"></span>");
+    // Without the rule an at sign needs no backslash.
+    assert_eq!(core.serialize_inline(&Inline::plain("@bob")), "@bob");
+    assert_eq!(serialize_inline(&Inline::plain("@bob")), "\\@bob");
+
+    let tags = Syntax::standard().with(Hashtags);
+    let parsed = tags.parse_inline("see #rust and [[a]]");
+    let kinds: Vec<&str> = parsed
+        .content
+        .spans()
+        .iter()
+        .filter_map(|span| match span {
+            Span::Atom { atom, .. } => Some(atom.kind.as_str()),
+            Span::Text { .. } => None,
+        })
+        .collect();
+    assert_eq!(kinds, ["tag", "wikilink"]);
+    assert_eq!(tags.serialize_inline(&parsed.content), "see #rust and [[a]]");
+    // Text that the rule would read is escaped, and only there.
+    assert_eq!(tags.serialize_inline(&Inline::plain("#1 # x")), "\\#1 # x");
+    assert_eq!(serialize_inline(&Inline::plain("#1 # x")), "#1 # x");
 }

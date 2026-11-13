@@ -9,7 +9,8 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag};
 
 use super::export::canonical;
 use super::{EMPTY, attr, wrap};
-use crate::inline::parse::{LinkRefs, parse_inline_with};
+use crate::inline::parse::{LinkRefs, parse};
+use crate::inline::syntax::Syntax;
 
 /// A block as it stands in the file, before inline parsing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,24 +48,35 @@ impl Raw {
 /// Read a Markdown file. This never fails: what Folio does not model comes
 /// back as opaque blocks or as text.
 pub fn import(markdown: &str) -> Vec<Block> {
+    Syntax::standard_ref().import(markdown)
+}
+
+impl Syntax {
+    /// Read a Markdown file with this inline syntax, see [`import`].
+    pub fn import(&self, markdown: &str) -> Vec<Block> {
+        import_with(markdown, self)
+    }
+}
+
+fn import_with(markdown: &str, syntax: &Syntax) -> Vec<Block> {
     let (raw, refs) = import_raw(markdown);
-    let blocks: Vec<Block> = raw.into_iter().map(|raw| finish(raw, &refs)).collect();
+    let blocks: Vec<Block> = raw.into_iter().map(|raw| finish(raw, &refs, syntax)).collect();
     // A block in the spelling for what Markdown has no syntax for can say
     // anything about its attributes. Only such a file needs this pass.
     if markdown.contains(wrap::CLOSE) { canonical(&blocks) } else { blocks }
 }
 
-fn finish(raw: Raw, refs: &LinkRefs) -> Block {
+fn finish(raw: Raw, refs: &LinkRefs, syntax: &Syntax) -> Block {
     let text = match raw.text {
         RawText::None => Inline::new(),
-        RawText::Source(source) => parse_inline_with(&source, refs).content,
+        RawText::Source(source) => parse(&source, refs, syntax).content,
         RawText::Plain(text) => Inline::plain(&text),
     };
     Block {
         kind: raw.kind,
         attrs: raw.attrs,
         text,
-        children: raw.children.into_iter().map(|child| finish(child, refs)).collect(),
+        children: raw.children.into_iter().map(|child| finish(child, refs, syntax)).collect(),
     }
 }
 

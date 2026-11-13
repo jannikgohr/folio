@@ -21,7 +21,7 @@ use folio_editor::{
     BufferSelection, Checker, CompletionMenu, CompletionSource, Editor, FindBar, Highlighter, Selection,
     Severity, Token,
 };
-use folio_markdown::{attr, import, save};
+use folio_markdown::{Syntax, attr};
 use folio_model::{
     Affinity, AttrValue, BlockId, Doc, IdMap, Inline, MarkValue, Node, Origin, Parent, Position, Schema,
     TextKind, kind, mark,
@@ -875,7 +875,7 @@ impl FolioView {
     fn save(&mut self) {
         let message = match &self.path {
             None => "No file to save to".to_owned(),
-            Some(path) => match save(path, &self.editor.doc().tree().to_blocks()) {
+            Some(path) => match self.editor.syntax().save(path, &self.editor.doc().tree().to_blocks()) {
                 Ok(()) => {
                     self.saved = self.editor.doc().state_vector();
                     self.unsaved = false;
@@ -1139,17 +1139,23 @@ impl FolioView {
 
 /// Open an editor on a Markdown text with the caret in its first block.
 pub fn open(markdown: &str) -> Editor {
+    open_with(markdown, Syntax::standard())
+}
+
+/// The same with the inline syntax of the host, which is also the syntax
+/// the file is saved in.
+pub fn open_with(markdown: &str, syntax: Syntax) -> Editor {
     let mut doc = Doc::new(Arc::new(Schema::core()));
-    let mut blocks = import(markdown);
+    let mut blocks = syntax.import(markdown);
     if blocks.is_empty() {
-        blocks = import("<br>");
+        blocks = syntax.import("<br>");
     }
     doc.edit(Origin::System, |edit| edit.insert_trees(Parent::Root, 0, &blocks))
         .expect("an imported file is a valid document");
     let tree = doc.tree();
     let first = tree.iter().find(|node| doc.schema().spec(&node.kind).text != TextKind::None);
     let caret = first.map(|node| Position::new(node.id.clone(), 0, Affinity::After));
-    let mut editor = Editor::new(doc);
+    let mut editor = Editor::with_syntax(doc, syntax);
     if let Some(caret) = caret {
         editor.focus(&caret).expect("the block was just read from the tree");
     }

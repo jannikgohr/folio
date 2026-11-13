@@ -220,7 +220,7 @@ impl Editor {
         };
         // The importer knows what a head row is, so ask it.
         let markdown = format!("|{inner}|\n|{}\n", "---|".repeat(inner.matches('|').count() + 1));
-        let mut blocks = folio_markdown::import(&markdown);
+        let mut blocks = self.syntax.import(&markdown);
         let [table] = blocks.as_mut_slice() else { return Ok(false) };
         if table.kind != kind::TABLE {
             return Ok(false);

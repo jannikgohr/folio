@@ -8,15 +8,38 @@ use std::fmt;
 
 use folio_model::{AttrValue, Block, Inline, kind};
 
-use super::import::{Raw, RawText, import, import_raw};
+use super::import::{Raw, RawText, import_raw};
 use super::{EMPTY, attr, wrap};
 use crate::inline::serialize::{Shape, serialize_text};
+use crate::inline::syntax::Syntax;
 
 /// Write blocks as a Markdown file. The result always imports, and for
 /// almost any blocks it imports to the same blocks, see [`export_checked`].
 pub fn export(blocks: &[Block]) -> String {
+    Syntax::standard_ref().export(blocks)
+}
+
+impl Syntax {
+    /// Write blocks as a Markdown file with this inline syntax, see
+    /// [`export`].
+    pub fn export(&self, blocks: &[Block]) -> String {
+        export_with(blocks, self)
+    }
+
+    /// Write blocks as a Markdown file and make sure the file reads back
+    /// as the same blocks, see [`export_checked`].
+    pub fn export_checked(&self, blocks: &[Block]) -> Result<String, ExportError> {
+        let markdown = self.export(blocks);
+        match first_difference(&canonical(blocks), &self.import(&markdown)) {
+            Some(path) => Err(ExportError { path }),
+            None => Ok(markdown),
+        }
+    }
+}
+
+fn export_with(blocks: &[Block], syntax: &Syntax) -> String {
     let mut lines = Vec::new();
-    write_blocks(&canonical(blocks), true, &mut lines);
+    write_blocks(&canonical(blocks), true, syntax, &mut lines);
     let mut out = lines.join("\n");
     if !out.is_empty() {
         out.push('\n');
@@ -42,11 +65,7 @@ impl std::error::Error for ExportError {}
 /// Write blocks as a Markdown file and make sure the file reads back as
 /// the same blocks, compared in their [`canonical`] form.
 pub fn export_checked(blocks: &[Block]) -> Result<String, ExportError> {
-    let markdown = export(blocks);
-    match first_difference(&canonical(blocks), &import(&markdown)) {
-        Some(path) => Err(ExportError { path }),
-        None => Ok(markdown),
-    }
+    Syntax::standard_ref().export_checked(blocks)
 }
 
 fn first_difference(expected: &[Block], actual: &[Block]) -> Option<Vec<usize>> {
@@ -234,7 +253,7 @@ fn native(block: &Block, first: bool) -> bool {
     }
 }
 
-fn write_blocks(blocks: &[Block], root: bool, out: &mut Vec<String>) {
+fn write_blocks(blocks: &[Block], root: bool, syntax: &Syntax, out: &mut Vec<String>) {
     let mut numbering: Option<Numbering> = None;
     let mut previous: Option<(&Block, bool)> = None;
     for (index, block) in blocks.iter().enumerate() {
@@ -265,16 +284,16 @@ fn write_blocks(blocks: &[Block], root: bool, out: &mut Vec<String>) {
             out.push(String::new());
         }
         if native {
-            write_block(block, numbering.as_ref(), out);
+            write_block(block, numbering.as_ref(), syntax, out);
         } else {
-            write_wrapped(block, out);
+            write_wrapped(block, syntax, out);
         }
         previous = Some((block, native));
     }
 }
 
 /// Write a block in the spelling of [`wrap`].
-fn write_wrapped(block: &Block, out: &mut Vec<String>) {
+fn write_wrapped(block: &Block, syntax: &Syntax, out: &mut Vec<String>) {
     let Some(open) = wrap::open_tag(block) else {
         // No spelling at all. The check after the export reports it.
         out.extend(block.text.plain_text().split('\n').map(str::to_owned));
@@ -290,11 +309,11 @@ fn write_wrapped(block: &Block, out: &mut Vec<String>) {
             && !plain.chars().any(|c| c.is_control() && c != '\n')
             && Inline::plain(&plain) == block.text;
         let kind = if as_code { kind::CODE_BLOCK } else { kind::PARAGRAPH };
-        write_block(&Block::new(kind).text(block.text.clone()), None, out);
+        write_block(&Block::new(kind).text(block.text.clone()), None, syntax, out);
         out.push(String::new());
     }
     if !block.children.is_empty() {
-        write_blocks(&block.children, false, out);
+        write_blocks(&block.children, false, syntax, out);
         out.push(String::new());
     }
     out.push(wrap::CLOSE.to_owned());
@@ -307,14 +326,14 @@ fn indent(lines: Vec<String>, first: &str, rest: &str, out: &mut Vec<String>) {
     }
 }
 
-fn write_block(block: &Block, numbering: Option<&Numbering>, out: &mut Vec<String>) {
+fn write_block(block: &Block, numbering: Option<&Numbering>, syntax: &Syntax, out: &mut Vec<String>) {
     match block.kind.as_str() {
         kind::PARAGRAPH => {
             if block.text.is_empty() {
                 out.push(EMPTY.to_owned());
             } else {
                 let fits = |text: &str| reads_as(text, &Raw::source(kind::PARAGRAPH, text));
-                out.extend(text(&block.text, &fits, false).split('\n').map(str::to_owned));
+                out.extend(text(&block.text, &fits, false, syntax).split('\n').map(str::to_owned));
             }
         }
         kind::HEADING => {
@@ -324,14 +343,14 @@ fn write_block(block: &Block, numbering: Option<&Numbering>, out: &mut Vec<Strin
             let mut line = "#".repeat(level(block));
             if !block.text.is_empty() {
                 line.push(' ');
-                line.push_str(&text(&block.text, &fits, true));
+                line.push_str(&text(&block.text, &fits, true, syntax));
             }
             out.push(line);
         }
-        kind::LIST_ITEM => write_item(block, numbering, out),
+        kind::LIST_ITEM => write_item(block, numbering, syntax, out),
         kind::QUOTE => {
             let mut lines = Vec::new();
-            write_blocks(&block.children, false, &mut lines);
+            write_blocks(&block.children, false, syntax, &mut lines);
             if lines.is_empty() {
                 lines.push(String::new());
             }
@@ -356,7 +375,8 @@ fn write_block(block: &Block, numbering: Option<&Numbering>, out: &mut Vec<Strin
             let columns = columns(block).max(1);
             let line = |cells: Vec<String>| format!("| {} |", cells.join(" | "));
             for (index, row) in block.children.iter().enumerate() {
-                let mut cells: Vec<String> = row.children.iter().map(|cell| cell_text(&cell.text)).collect();
+                let mut cells: Vec<String> =
+                    row.children.iter().map(|cell| cell_text(&cell.text, syntax)).collect();
                 cells.resize(columns, String::new());
                 out.push(line(cells));
                 if index == 0 {
@@ -381,7 +401,7 @@ fn write_block(block: &Block, numbering: Option<&Numbering>, out: &mut Vec<Strin
     }
 }
 
-fn write_item(block: &Block, numbering: Option<&Numbering>, out: &mut Vec<String>) {
+fn write_item(block: &Block, numbering: Option<&Numbering>, syntax: &Syntax, out: &mut Vec<String>) {
     let marker = match numbering {
         Some(numbering) => format!("{}{} ", numbering.number, numbering.delimiter),
         None => "- ".to_owned(),
@@ -401,7 +421,7 @@ fn write_item(block: &Block, numbering: Option<&Numbering>, out: &mut Vec<String
             let expected = Raw { text: RawText::Source(text.to_owned()), ..expected.clone() };
             reads_as(&format!("- {task}{}", text.replace('\n', "\n  ")), &expected)
         };
-        text(&block.text, &fits, false)
+        text(&block.text, &fits, false, syntax)
     } else {
         // An item without text gets the mark for no text. A bare `-` would
         // do in most places, but an item cannot start with an empty line
@@ -429,16 +449,16 @@ fn write_item(block: &Block, numbering: Option<&Numbering>, out: &mut Vec<String
         out.push(String::new());
     }
     let mut lines = Vec::new();
-    write_blocks(&block.children, false, &mut lines);
+    write_blocks(&block.children, false, syntax, &mut lines);
     indent(lines, &rest, &rest, out);
 }
 
-fn text(content: &Inline, fits: &dyn Fn(&str) -> bool, single_line: bool) -> String {
-    serialize_text(content, &Shape { fits, single_line })
+fn text(content: &Inline, fits: &dyn Fn(&str) -> bool, single_line: bool, syntax: &Syntax) -> String {
+    serialize_text(content, &Shape { fits, single_line }, syntax)
 }
 
 /// The text of a table cell: one line, with every pipe escaped.
-fn cell_text(content: &Inline) -> String {
+fn cell_text(content: &Inline, syntax: &Syntax) -> String {
     let fits = |text: &str| {
         let cell = Raw::source(kind::TABLE_CELL, text);
         let row = Raw { children: vec![cell], ..Raw::source(kind::TABLE_ROW, "") };
@@ -446,7 +466,7 @@ fn cell_text(content: &Inline) -> String {
         let table = Raw { children: vec![row], text: RawText::None, ..Raw::source(kind::TABLE, "") };
         reads_as(&format!("| {} |\n| --- |", text.replace('|', "\\|")), &table)
     };
-    text(content, &fits, true).replace('|', "\\|")
+    text(content, &fits, true, syntax).replace('|', "\\|")
 }
 
 /// Whether `markdown` imports as exactly this one block.
