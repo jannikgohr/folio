@@ -909,6 +909,19 @@ fn process_emphasis(src: &str, mut items: Vec<Item>) -> Vec<Node> {
         });
     }
 
+    // For each kind of closing run, the index below which no opener for it
+    // is left. Without this, text with many closing runs and nothing to
+    // close looks back over all of it for each one.
+    let mut bottoms = [0usize; 18];
+    let bottom_of = |closing: &Delim| {
+        let ch = match closing.ch {
+            b'*' => 0,
+            b'_' => 1,
+            _ => 2,
+        };
+        ch * 6 + usize::from(closing.can_open) * 3 + closing.orig % 3
+    };
+
     let mut closer = 0;
     while closer < items.len() {
         let Item::Delim(closing) = &items[closer] else {
@@ -919,13 +932,15 @@ fn process_emphasis(src: &str, mut items: Vec<Item>) -> Vec<Node> {
             closer += 1;
             continue;
         }
-        let opener = (0..closer).rev().find(|&index| match &items[index] {
+        let bottom = bottom_of(closing);
+        let opener = (bottoms[bottom]..closer).rev().find(|&index| match &items[index] {
             Item::Delim(opening) => {
                 opening.ch == closing.ch && opening.can_open && !breaks_rule_of_three(opening, closing)
             }
             _ => false,
         });
         let Some(opener) = opener else {
+            bottoms[bottom] = closer;
             if !closing.can_open {
                 // It can neither close anything nor open anything later.
                 let range = closing.range.clone();
@@ -948,6 +963,11 @@ fn process_emphasis(src: &str, mut items: Vec<Item>) -> Vec<Node> {
         closing.range.start += used;
         let closer_spent = closing.range.is_empty();
 
+        // The items behind the opener change places now, so what was known
+        // about them no longer holds.
+        for bottom in &mut bottoms {
+            *bottom = (*bottom).min(opener + 1);
+        }
         let children = items.drain(opener + 1..closer).map(|item| into_node(src, item)).collect();
         let name = match (ch, used) {
             (b'~', _) => mark::STRIKE,
