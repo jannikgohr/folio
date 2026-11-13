@@ -416,7 +416,11 @@ fn write_item(block: &Block, numbering: Option<&Numbering>, out: &mut Vec<String
     let Some(first) = block.children.first() else { return };
     // A list may follow the item's text directly when its first item can
     // interrupt a paragraph: it has text and is a bullet or number 1.
+    // After text with a pipe, a line of dashes, colons and pipes is the
+    // second line of a table, also behind a list marker.
+    let table = own.contains('|') && first.text.plain_text().chars().all(|c| "-:| \t".contains(c));
     let tight = !block.text.is_empty()
+        && !table
         && first.kind == kind::LIST_ITEM
         && native(first, false)
         && !first.text.is_empty()
