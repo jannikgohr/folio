@@ -2,9 +2,9 @@
 //! Masonry's test harness, and the editor's state comes out as a scenario.
 
 use folio_editor::scenario::show;
-use folio_masonry::{FolioView, open};
+use folio_masonry::{FolioAction, FolioView, open};
 use masonry::core::keyboard::{Key, KeyState, KeyboardEvent, Modifiers, NamedKey};
-use masonry::core::{NewWidget, PointerButton, TextEvent};
+use masonry::core::{Ime, NewWidget, PointerButton, TextEvent};
 use masonry::kurbo::{Point, Size};
 use masonry::testing::TestHarness;
 use masonry::theme::default_property_set;
@@ -104,4 +104,95 @@ fn up_at_the_start_of_code_opens_a_paragraph() {
     // Up in an ordinary first block does nothing.
     named(&mut harness, NamedKey::ArrowUp);
     assert_eq!(state(&harness), "|\n\n```\ncode\n```\n\nlast\n");
+}
+
+fn shown(harness: &TestHarness<FolioView>) -> Vec<String> {
+    harness.root_widget().shown_texts().into_iter().map(str::to_owned).collect()
+}
+
+#[test]
+fn markers_show_around_the_caret_only() {
+    let mut harness = harness("plain **bold** and [[Note|a note]]\n\nsecond *block*");
+    // The caret is at the start, away from every construct.
+    assert_eq!(shown(&harness), ["plain bold and a note", "second block"]);
+    for _ in 0..6 {
+        named(&mut harness, NamedKey::ArrowRight);
+    }
+    assert_eq!(shown(&harness), ["plain **bold** and a note", "second block"]);
+    named(&mut harness, NamedKey::End);
+    assert_eq!(shown(&harness), ["plain bold and [[Note|a note]]", "second block"]);
+    named(&mut harness, NamedKey::ArrowDown);
+    assert_eq!(shown(&harness), ["plain bold and a note", "second *block*"]);
+}
+
+#[test]
+fn only_changed_blocks_are_laid_out_again() {
+    let mut harness = harness("one\n\ntwo\n\nthree\n\n- four\n- five");
+    harness.keyboard_type_chars("x");
+    assert_eq!(harness.root_widget().laid_out(), 1, "typing touches one block");
+    named(&mut harness, NamedKey::ArrowRight);
+    assert_eq!(harness.root_widget().laid_out(), 0, "moving the caret touches none");
+    named(&mut harness, NamedKey::Enter);
+    assert_eq!(harness.root_widget().laid_out(), 2, "a split makes two");
+}
+
+#[test]
+fn a_click_ticks_a_task_and_the_clipboard_takes_markdown() {
+    let mut harness = harness("- [ ] buy some milk");
+    harness.mouse_move(Point::new(42.0, 44.0));
+    harness.mouse_button_press(PointerButton::Primary);
+    harness.mouse_button_release(PointerButton::Primary);
+    assert_eq!(state(&harness), "- [x] |buy some milk\n");
+
+    // The harness cannot click twice in a row, so the word is selected
+    // with the keyboard.
+    press(&mut harness, Key::Named(NamedKey::ArrowRight), Modifiers::CONTROL);
+    named(&mut harness, NamedKey::ArrowRight);
+    press(&mut harness, Key::Named(NamedKey::ArrowRight), Modifiers::CONTROL | Modifiers::SHIFT);
+    assert_eq!(state(&harness), "- [x] buy «some| milk\n");
+    press(&mut harness, Key::Character("c".into()), Modifiers::CONTROL);
+    assert_eq!(harness.clipboard_contents(), "some");
+    press(&mut harness, Key::Character("x".into()), Modifiers::CONTROL);
+    assert_eq!(state(&harness), "- [x] buy | milk\n");
+    harness.process_text_event(TextEvent::ClipboardPaste("**all**\n\n- the".to_owned()));
+    assert_eq!(state(&harness), "- [x] buy **all**\n- the| milk\n");
+}
+
+#[test]
+fn composed_text_shows_before_it_is_committed() {
+    let mut harness = harness("ab");
+    named(&mut harness, NamedKey::ArrowRight);
+    harness.process_text_event(TextEvent::Ime(Ime::Preedit("にほ".to_owned(), Some((6, 6)))));
+    assert_eq!(shown(&harness), ["aにほb"]);
+    assert_eq!(state(&harness), "a|b\n", "the document does not have it yet");
+    // Keys go to the input method while it composes.
+    named(&mut harness, NamedKey::Backspace);
+    assert_eq!(state(&harness), "a|b\n");
+    harness.process_text_event(TextEvent::Ime(Ime::Preedit(String::new(), None)));
+    harness.process_text_event(TextEvent::Ime(Ime::Commit("日本".to_owned())));
+    assert_eq!(shown(&harness), ["a日本b"]);
+    assert_eq!(state(&harness), "a日本|b\n");
+}
+
+#[test]
+fn the_host_hears_about_unsaved_changes_and_saves() {
+    let dir = std::env::temp_dir().join(format!("folio-widget-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("note.md");
+    let view = NewWidget::new(FolioView::new(open("a"), Some(path.clone())));
+    let mut harness = TestHarness::create_with_size(default_property_set(), view, Size::new(400.0, 300.0));
+    let root = harness.root_id();
+    harness.focus_on(Some(root));
+
+    harness.keyboard_type_chars("b");
+    let (action, _) = harness.pop_action::<FolioAction>().unwrap();
+    assert_eq!(action, FolioAction::Status { unsaved: true, message: None });
+    harness.keyboard_type_chars("c");
+    assert!(harness.pop_action::<FolioAction>().is_none(), "one notice per change of state");
+
+    press(&mut harness, Key::Character("s".into()), Modifiers::CONTROL);
+    let (action, _) = harness.pop_action::<FolioAction>().unwrap();
+    assert!(matches!(action, FolioAction::Status { unsaved: false, message: Some(_) }), "{action:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "bca\n");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

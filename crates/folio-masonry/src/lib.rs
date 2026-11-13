@@ -1,24 +1,29 @@
 //! The Folio editor as a Masonry widget.
 //!
-//! This is the first, simple version. Every block is laid out with Parley
-//! on each change. The block with the caret shows its Markdown source with
-//! the markers dimmed, every other block shows its content formatted.
+//! Every block is a Parley layout. A layout is kept until its block's shown
+//! text, styles or width change. The block with the caret shows the markers
+//! of the constructs the selection touches, every other block shows its
+//! content formatted. See [`view`].
 
+mod view;
+
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use folio_editor::{BufferSelection, Editor, Selection};
-use folio_markdown::{ConstructKind, attr, import, save};
+use folio_markdown::{attr, import, save};
 use folio_model::{
-    Affinity, AttrValue, BlockId, Doc, Inline, Node, Origin, Parent, Position, Schema, Span, TextKind, kind,
+    Affinity, AttrValue, BlockId, Doc, MarkValue, Node, Origin, Parent, Position, Schema, TextKind, kind,
     mark,
 };
 use masonry::accesskit::{Node as AccessNode, Role};
 use masonry::core::keyboard::{Key, KeyState, NamedKey};
 use masonry::core::{
-    AccessCtx, AccessEvent, BoxConstraints, BrushIndex, ChildrenIds, EventCtx, Ime, LayoutCtx, NoAction,
-    PaintCtx, PointerButton, PointerButtonEvent, PointerEvent, PointerUpdate, PropertiesMut, PropertiesRef,
+    AccessCtx, AccessEvent, BoxConstraints, BrushIndex, ChildrenIds, EventCtx, Ime, LayoutCtx, PaintCtx,
+    PointerButton, PointerButtonEvent, PointerEvent, PointerUpdate, PropertiesMut, PropertiesRef,
     RegisterCtx, TextEvent, Widget, render_text,
 };
 use masonry::kurbo::{Affine, BezPath, Line, Point, Rect, Size, Stroke, Vec2};
@@ -28,6 +33,8 @@ use masonry::peniko::{Brush, Color, Fill};
 use masonry::util::bounding_box_to_rect;
 use masonry::vello::Scene;
 use masonry::{TextAlign, TextAlignOptions};
+
+pub use view::{Shown, Style};
 
 const PADDING: f64 = 32.0;
 const INDENT: f64 = 26.0;
@@ -46,8 +53,15 @@ fn brushes() -> [Brush; 3] {
     ]
 }
 
-/// A style over a byte range of the text a block shows.
-type Styled = (Range<usize>, StyleProperty<'static, BrushIndex>);
+/// What the widget tells its host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FolioAction {
+    /// The document changed or was saved. `unsaved` says whether it differs
+    /// from the file, and `message` what a save reported.
+    Status { unsaved: bool, message: Option<String> },
+    /// A link was activated with Ctrl and a click.
+    OpenLink(String),
+}
 
 /// One block as it is drawn.
 struct Row {
@@ -56,16 +70,16 @@ struct Row {
     x: f64,
     y: f64,
     height: f64,
-    /// The laid out text, for blocks that have text.
-    layout: Option<Layout<BrushIndex>>,
+    /// What the block shows and how that maps to its source: the buffer
+    /// for the block with the caret, the content for the others.
+    shown: Shown,
+    /// The laid out text, for blocks that have text, and what it was made
+    /// from.
+    layout: Option<(u64, Layout<BrushIndex>)>,
     /// The bullet or number of a list item, drawn in front.
     marker: Option<Layout<BrushIndex>>,
     /// The box of a task and whether it is ticked.
     task: Option<bool>,
-    /// For a block that shows formatted content: where each unit starts in
-    /// the shown text and in the content, with the end as the last entry.
-    /// The block with the caret shows its buffer and needs no map.
-    map: Option<Vec<(usize, u32)>>,
 }
 
 impl Row {
@@ -73,17 +87,15 @@ impl Row {
         Rect::new(self.x, self.y, width - PADDING, self.y + self.height)
     }
 
-    /// The content offset of a place in the shown text.
-    fn to_content(&self, shown: usize) -> u32 {
-        let map = self.map.as_deref().unwrap_or(&[]);
-        let at = map.partition_point(|(start, _)| *start <= shown).saturating_sub(1);
-        map.get(at).map_or(0, |(_, content)| *content)
+    fn layout(&self) -> Option<&Layout<BrushIndex>> {
+        self.layout.as_ref().map(|(_, layout)| layout)
     }
 
-    fn to_shown(&self, content: u32) -> usize {
-        let map = self.map.as_deref().unwrap_or(&[]);
-        let at = map.partition_point(|(_, start)| *start < content);
-        map.get(at).or(map.last()).map_or(0, |(shown, _)| *shown)
+    /// Where the box of a task is drawn.
+    fn task_box(&self) -> Rect {
+        let side = 13.0;
+        let top = self.y + (f64::from(FONT_SIZE) * 1.5 - side) / 2.0;
+        Rect::new(self.x - side - 9.0, top, self.x - 9.0, top + side)
     }
 }
 
@@ -103,14 +115,24 @@ pub struct FolioView {
     bars: Vec<Bar>,
     width: f64,
     height: f64,
-    /// What the last save said.
-    status: String,
     /// The column that Up and Down try to keep.
     column: Option<f32>,
+    /// Text an input method is composing, and the caret inside it.
+    preedit: Option<(String, usize)>,
+    /// The document as it was last saved or loaded.
+    saved: Vec<u8>,
+    unsaved: bool,
+    /// What Ctrl+C or Ctrl+X took, until the event handler hands it on.
+    copied: Option<String>,
+    actions: Vec<FolioAction>,
+    /// How many layouts had to be made since the last event. Tests read
+    /// this.
+    laid_out: usize,
 }
 
 impl FolioView {
     pub fn new(editor: Editor, path: Option<PathBuf>) -> Self {
+        let saved = editor.doc().state_vector();
         FolioView {
             editor,
             path,
@@ -118,8 +140,13 @@ impl FolioView {
             bars: Vec::new(),
             width: 0.0,
             height: 0.0,
-            status: String::new(),
             column: None,
+            preedit: None,
+            saved,
+            unsaved: false,
+            copied: None,
+            actions: Vec::new(),
+            laid_out: 0,
         }
     }
 
@@ -127,12 +154,22 @@ impl FolioView {
         &self.editor
     }
 
+    /// The text every block shows, top to bottom.
+    pub fn shown_texts(&self) -> Vec<&str> {
+        self.rows.iter().filter(|row| row.layout.is_some()).map(|row| row.shown.text.as_str()).collect()
+    }
+
+    /// How many blocks had to be laid out again since the last event.
+    pub fn laid_out(&self) -> usize {
+        self.laid_out
+    }
+
     fn text_layout(
         fcx: &mut FontContext,
         lcx: &mut LayoutContext<BrushIndex>,
         text: &str,
         size: f32,
-        styles: &[Styled],
+        styles: &[(Range<usize>, Style)],
         width: f64,
     ) -> Layout<BrushIndex> {
         // Parley gives an empty text no line to put the caret on.
@@ -144,9 +181,21 @@ impl FolioView {
             GenericFamily::SystemUi,
         ))));
         for (range, style) in styles {
-            if range.start < range.end && range.end <= text.len() {
-                builder.push(style.clone(), range.clone());
+            if range.start >= range.end || range.end > text.len() {
+                continue;
             }
+            let property = match style {
+                Style::Bold => StyleProperty::FontWeight(FontWeight::BOLD),
+                Style::Italic => StyleProperty::FontStyle(FontStyle::Italic),
+                Style::Strike => StyleProperty::Strikethrough(true),
+                Style::Mono => {
+                    StyleProperty::FontStack(FontStack::Single(FontFamily::Generic(GenericFamily::Monospace)))
+                }
+                Style::Dim => StyleProperty::Brush(BrushIndex(DIM)),
+                Style::Link => StyleProperty::Brush(BrushIndex(LINK)),
+                Style::Composing => StyleProperty::Underline(true),
+            };
+            builder.push(property, range.clone());
         }
         let mut layout = builder.build(text);
         layout.break_all_lines(Some(width.max(40.0) as f32));
@@ -154,31 +203,54 @@ impl FolioView {
         layout
     }
 
-    /// Lay out every block again.
+    /// Bring the rows up to date with the document. Blocks whose text,
+    /// styles and width are as before keep their layout.
     fn rebuild(&mut self, fcx: &mut FontContext, lcx: &mut LayoutContext<BrushIndex>) {
         let tree = self.editor.doc().tree();
+        let mut old: HashMap<BlockId, (u64, Layout<BrushIndex>)> =
+            self.rows.drain(..).filter_map(|row| Some((row.id, row.layout?))).collect();
         let mut rows = Vec::new();
         let mut bars = Vec::new();
         let mut y = PADDING;
-        self.walk(&tree.blocks, PADDING, &mut y, &mut rows, &mut bars, fcx, lcx);
+        self.walk(&tree.blocks, PADDING, &mut y, &mut rows, &mut bars, &mut old, fcx, lcx);
         self.rows = rows;
         self.bars = bars;
         self.height = y + PADDING;
     }
 
+    /// What a block shows right now.
+    fn shown(&self, node: &Node, text_kind: TextKind) -> Shown {
+        let buffer = self.editor.buffer().filter(|buffer| buffer.block() == &node.id);
+        let mut shown = match (buffer, text_kind) {
+            (Some(buffer), TextKind::Rich) => {
+                Shown::of_buffer(buffer.text(), buffer.parsed(), buffer.selection().range())
+            }
+            (Some(buffer), _) => Shown::of_plain(buffer.text()),
+            (None, TextKind::Rich) => Shown::of_content(&node.text),
+            (None, _) => Shown::of_plain(&node.text.plain_text()),
+        };
+        if let (Some(buffer), Some((preedit, _))) = (buffer, &self.preedit) {
+            shown.compose(buffer.selection().head, preedit);
+        }
+        if node.kind == kind::HEADING {
+            shown.styles.push((0..shown.text.len(), Style::Bold));
+        }
+        shown
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn walk(
-        &self,
+        &mut self,
         nodes: &[Node],
         left: f64,
         y: &mut f64,
         rows: &mut Vec<Row>,
         bars: &mut Vec<Bar>,
+        old: &mut HashMap<BlockId, (u64, Layout<BrushIndex>)>,
         fcx: &mut FontContext,
         lcx: &mut LayoutContext<BrushIndex>,
     ) {
         let schema = self.editor.doc().schema().clone();
-        let focused = self.editor.buffer().map(|buffer| buffer.block().clone());
         let mut number = 0;
         for node in nodes {
             let is_item = node.kind == kind::LIST_ITEM;
@@ -196,16 +268,16 @@ impl FolioView {
                 x,
                 y: top,
                 height: 0.0,
+                shown: Shown::default(),
                 layout: None,
                 marker: None,
                 task: None,
-                map: None,
             };
             if let Some(checked) = node.attrs.get(attr::CHECKED).filter(|_| is_item) {
                 row.task = Some(checked == &AttrValue::Bool(true));
             } else if is_item {
                 let marker = if ordered { format!("{number}.") } else { "•".to_owned() };
-                let dim = (0..marker.len(), StyleProperty::Brush(BrushIndex(DIM)));
+                let dim = (0..marker.len(), Style::Dim);
                 row.marker = Some(Self::text_layout(fcx, lcx, &marker, FONT_SIZE, &[dim], INDENT * 3.0));
             }
             let text_kind = schema.spec(&node.kind).text;
@@ -218,45 +290,20 @@ impl FolioView {
                     }
                     _ => FONT_SIZE,
                 };
-                let mut styles: Vec<Styled> = Vec::new();
-                let buffer = self.editor.buffer().filter(|_| focused.as_ref() == Some(&node.id));
-                let text = match buffer {
-                    Some(buffer) => {
-                        let parsed = buffer.parsed();
-                        for (unit, source) in parsed.content.units().iter().zip(parsed.map.sources()) {
-                            mark_styles(unit.marks, source.clone(), &mut styles);
-                        }
-                        for construct in &parsed.constructs {
-                            let dim = StyleProperty::Brush(BrushIndex(DIM));
-                            match construct.kind {
-                                ConstructKind::Atom(_) => {
-                                    styles.push((
-                                        construct.range.clone(),
-                                        StyleProperty::Brush(BrushIndex(LINK)),
-                                    ));
-                                }
-                                _ => styles.extend(
-                                    construct.markers.iter().map(|range| (range.clone(), dim.clone())),
-                                ),
-                            }
-                        }
-                        buffer.text().to_owned()
-                    }
-                    None => {
-                        let (text, map) = shown(&node.text, &mut styles);
-                        row.map = Some(map);
-                        text
+                row.shown = self.shown(node, text_kind);
+                let width = self.width - x - PADDING;
+                let mut hasher = DefaultHasher::new();
+                (&row.shown.text, &row.shown.styles, size.to_bits(), width.to_bits()).hash(&mut hasher);
+                let key = hasher.finish();
+                let layout = match old.remove(&node.id) {
+                    Some((old_key, layout)) if old_key == key => layout,
+                    _ => {
+                        self.laid_out += 1;
+                        Self::text_layout(fcx, lcx, &row.shown.text, size, &row.shown.styles, width)
                     }
                 };
-                if node.kind == kind::HEADING {
-                    styles.push((0..text.len(), StyleProperty::FontWeight(FontWeight::BOLD)));
-                }
-                if text_kind == TextKind::Plain {
-                    styles.push((0..text.len(), monospace()));
-                }
-                let layout = Self::text_layout(fcx, lcx, &text, size, &styles, self.width - x - PADDING);
                 row.height = f64::from(layout.height());
-                row.layout = Some(layout);
+                row.layout = Some((key, layout));
             }
             *y += row.height;
             let has_own_line = row.height > 0.0;
@@ -266,14 +313,13 @@ impl FolioView {
                     *y += GAP / 2.0;
                 }
                 let inner = if node.kind == kind::QUOTE { left + INDENT * 0.75 } else { x };
-                self.walk(&node.children, inner, y, rows, bars, fcx, lcx);
+                self.walk(&node.children, inner, y, rows, bars, old, fcx, lcx);
                 *y -= GAP;
             }
             if node.kind == kind::QUOTE {
                 bars.push(Bar { x: left + 4.0, top, bottom: *y });
             }
-            *y += if is_item { GAP / 2.0 } else { GAP };
-            *y += if is_item { GAP / 2.0 } else { 0.0 };
+            *y += GAP;
         }
     }
 
@@ -281,19 +327,26 @@ impl FolioView {
         self.rows.iter().position(|row| &row.id == id)
     }
 
+    fn is_focused(&self, row: &Row) -> bool {
+        self.editor.buffer().is_some_and(|buffer| buffer.block() == &row.id)
+    }
+
     /// Where a position is in the text its block shows.
     fn shown_offset(&self, row: &Row, position: &Position) -> usize {
         match self.editor.buffer().filter(|buffer| buffer.block() == &row.id) {
-            Some(buffer) => buffer.parsed().map.to_buffer(position.offset, position.affinity),
-            None => row.to_shown(position.offset),
+            Some(buffer) => {
+                row.shown.to_shown(buffer.parsed().map.to_buffer(position.offset, position.affinity))
+            }
+            None => row.shown.to_shown(position.offset as usize),
         }
     }
 
     /// The document position of a place in the text a block shows.
     fn position(&self, row: &Row, shown: usize) -> Position {
+        let source = row.shown.to_source(shown);
         match self.editor.buffer().filter(|buffer| buffer.block() == &row.id) {
-            Some(buffer) => buffer.position(shown.min(buffer.text().len())),
-            None => Position::new(row.id.clone(), row.to_content(shown), Affinity::After),
+            Some(buffer) => buffer.position(source.min(buffer.text().len())),
+            None => Position::new(row.id.clone(), source as u32, Affinity::After),
         }
     }
 
@@ -301,8 +354,10 @@ impl FolioView {
     fn caret_rect(&self) -> Option<Rect> {
         let buffer = self.editor.buffer()?;
         let row = &self.rows[self.row_of(buffer.block())?];
-        let layout = row.layout.as_ref()?;
-        let cursor = Cursor::from_byte_index(layout, buffer.selection().head, Default::default());
+        let layout = row.layout()?;
+        let composing = self.preedit.as_ref().map_or(0, |(_, caret)| *caret);
+        let index = row.shown.to_shown(buffer.selection().head) + composing;
+        let cursor = Cursor::from_byte_index(layout, index, Default::default());
         Some(bounding_box_to_rect(cursor.geometry(layout, 1.5)) + Vec2::new(row.x, row.y))
     }
 
@@ -311,7 +366,7 @@ impl FolioView {
         let texts = || self.rows.iter().enumerate().filter(|(_, row)| row.layout.is_some());
         let (index, row) =
             texts().find(|(_, row)| point.y < row.y + row.height).or_else(|| texts().next_back())?;
-        let layout = row.layout.as_ref()?;
+        let layout = row.layout()?;
         let cursor = Cursor::from_point(layout, (point.x - row.x) as f32, (point.y - row.y) as f32);
         Some((index, cursor.index()))
     }
@@ -319,8 +374,22 @@ impl FolioView {
     /// Put the head of the selection at a place in a block. With `extend`
     /// the anchor stays.
     fn select_at(&mut self, row: usize, shown: usize, extend: bool) {
-        let head = self.position(&self.rows[row], shown);
-        let anchor = match self.editor.selection() {
+        let row = &self.rows[row];
+        let selection = self.editor.selection();
+        // Inside the block with the caret the buffer is more exact than a
+        // position: it tells the two sides of a marker apart.
+        let within = selection.as_ref().is_some_and(|selection| selection.anchor.block == row.id);
+        if self.is_focused(row) && (!extend || within) {
+            let head = row.shown.to_source(shown);
+            let anchor = match self.editor.buffer() {
+                Some(buffer) if extend => buffer.selection().anchor,
+                _ => head,
+            };
+            let _ = self.editor.set_selection(BufferSelection { anchor, head });
+            return;
+        }
+        let head = self.position(row, shown);
+        let anchor = match selection {
             Some(selection) if extend => selection.anchor,
             _ => head.clone(),
         };
@@ -350,20 +419,56 @@ impl FolioView {
             }
         };
         let row = &self.rows[target];
-        let Some(layout) = row.layout.as_ref() else { return };
+        let Some(layout) = row.layout() else { return };
         let shown = Cursor::from_point(layout, x - row.x as f32, (y - row.y) as f32).index();
         self.select_at(target, shown, extend);
     }
 
+    /// Move to the start or the end of the line the caret is on, as the
+    /// line is broken on the screen.
+    fn move_to_line_edge(&mut self, end: bool, extend: bool) {
+        let Some(caret) = self.caret_rect() else { return };
+        let Some(buffer) = self.editor.buffer() else { return };
+        let Some(current) = self.row_of(buffer.block()) else { return };
+        let row = &self.rows[current];
+        let Some(layout) = row.layout() else { return };
+        let x = if end { f32::MAX } else { 0.0 };
+        let y = (caret.y0 + caret.y1) / 2.0 - row.y;
+        let shown = Cursor::from_point(layout, x, y as f32).index();
+        self.select_at(current, shown, extend);
+    }
+
     fn save(&mut self) {
-        let Some(path) = &self.path else {
-            self.status = "No file to save to".to_owned();
-            return;
+        let message = match &self.path {
+            None => "No file to save to".to_owned(),
+            Some(path) => match save(path, &self.editor.doc().tree().to_blocks()) {
+                Ok(()) => {
+                    self.saved = self.editor.doc().state_vector();
+                    self.unsaved = false;
+                    format!("Saved {}", path.display())
+                }
+                Err(error) => error.to_string(),
+            },
         };
-        self.status = match save(path, &self.editor.doc().tree().to_blocks()) {
-            Ok(()) => format!("Saved {}", path.display()),
-            Err(error) => error.to_string(),
-        };
+        self.actions.push(FolioAction::Status { unsaved: self.unsaved, message: Some(message) });
+    }
+
+    /// The destination of the link at a place in a block.
+    fn link_at(&self, row: &Row, shown: usize) -> Option<String> {
+        let position = self.position(row, shown);
+        let content = self.editor.doc().inline(&row.id)?;
+        let mut offset = 0;
+        for unit in content.units() {
+            let end = offset + unit.kind.len();
+            if position.offset >= offset && position.offset < end {
+                return match unit.marks.get(mark::LINK)? {
+                    MarkValue::Attrs(attrs) => attrs.get("href").cloned(),
+                    MarkValue::On => None,
+                };
+            }
+            offset = end;
+        }
+        None
     }
 
     /// Handle a key. Returns whether it meant something.
@@ -372,12 +477,24 @@ impl FolioView {
         if !keep_column {
             self.column = None;
         }
+        let in_code = |view: &Self| {
+            let kind = view.editor.buffer().and_then(|buffer| view.editor.doc().kind(buffer.block()));
+            kind.as_deref() == Some(kind::CODE_BLOCK)
+        };
         let done = match key {
             Key::Character(c) if command => match c.to_lowercase().as_str() {
                 "b" => self.editor.toggle_mark(mark::STRONG).map(drop),
                 "i" => self.editor.toggle_mark(mark::EM).map(drop),
                 "e" => self.editor.toggle_mark(mark::CODE).map(drop),
                 "a" => self.editor.select_all(),
+                "c" | "x" => {
+                    let text = self.editor.selected_markdown();
+                    let cut = c.eq_ignore_ascii_case("x") && !text.is_empty();
+                    if !text.is_empty() {
+                        self.copied = Some(text);
+                    }
+                    if cut { self.editor.delete_selection() } else { Ok(()) }
+                }
                 "z" if shift => self.editor.redo().then_some(()).map_or(Ok(()), Ok),
                 "z" => self.editor.undo().then_some(()).map_or(Ok(()), Ok),
                 "y" => self.editor.redo().then_some(()).map_or(Ok(()), Ok),
@@ -392,10 +509,14 @@ impl FolioView {
             Key::Named(NamedKey::Enter) if command => self.editor.exit_block(),
             Key::Named(NamedKey::Enter) if shift => self.editor.insert("\n"),
             Key::Named(NamedKey::Enter) => self.editor.enter(),
+            Key::Named(NamedKey::Backspace) if command => self.editor.delete_word(false),
             Key::Named(NamedKey::Backspace) => self.editor.backspace(),
+            Key::Named(NamedKey::Delete) if command => self.editor.delete_word(true),
             Key::Named(NamedKey::Delete) => self.editor.delete(),
             Key::Named(NamedKey::Tab) if shift => self.editor.outdent(),
             Key::Named(NamedKey::Tab) => self.editor.indent(),
+            Key::Named(NamedKey::ArrowLeft) if command => self.editor.move_word(false, shift),
+            Key::Named(NamedKey::ArrowRight) if command => self.editor.move_word(true, shift),
             Key::Named(NamedKey::ArrowLeft) => self.editor.move_caret(false, shift),
             Key::Named(NamedKey::ArrowRight) => self.editor.move_caret(true, shift),
             Key::Named(NamedKey::ArrowUp) if command => self.editor.move_up(),
@@ -403,54 +524,52 @@ impl FolioView {
             Key::Named(NamedKey::ArrowUp) => {
                 let before = self.editor.selection();
                 self.move_vertically(false, shift);
-                // The same at the top: Up on the first line of code that
-                // opens the document makes room above it.
+                // Up on the first line of code that opens the document has
+                // nowhere to go, so it makes room above.
                 let stuck = !shift && self.editor.selection() == before && self.editor.in_first_block();
-                let in_code = self.editor.buffer().and_then(|buffer| self.editor.doc().kind(buffer.block()));
-                if stuck && in_code.as_deref() == Some(kind::CODE_BLOCK) {
-                    self.editor.open_above()
-                } else {
-                    Ok(())
-                }
+                if stuck && in_code(self) { self.editor.open_above() } else { Ok(()) }
             }
             Key::Named(NamedKey::ArrowDown) => {
                 let before = self.editor.selection();
                 self.move_vertically(true, shift);
-                // Down on the last line of code at the end of the document
-                // has nowhere to go, so it opens a paragraph below.
+                // The same at the end of the document.
                 let stuck = !shift && self.editor.selection() == before && self.editor.in_last_block();
-                let in_code = self.editor.buffer().and_then(|buffer| self.editor.doc().kind(buffer.block()));
-                if stuck && in_code.as_deref() == Some(kind::CODE_BLOCK) {
-                    self.editor.exit_block()
-                } else {
-                    Ok(())
-                }
+                if stuck && in_code(self) { self.editor.exit_block() } else { Ok(()) }
             }
             Key::Named(key @ (NamedKey::Home | NamedKey::End)) => {
-                let Some(buffer) = self.editor.buffer() else { return false };
-                let line = buffer.text();
-                let head = buffer.selection().head;
-                let head = match key {
-                    NamedKey::Home => line[..head].rfind('\n').map_or(0, |at| at + 1),
-                    _ => line[head..].find('\n').map_or(line.len(), |at| head + at),
-                };
-                let anchor = if shift { buffer.selection().anchor } else { head };
-                self.editor.set_selection(BufferSelection { anchor, head })
+                self.move_to_line_edge(*key == NamedKey::End, shift);
+                Ok(())
             }
             _ => return false,
         };
         if let Err(error) = done {
-            self.status = error.to_string();
+            self.actions
+                .push(FolioAction::Status { unsaved: self.unsaved, message: Some(error.to_string()) });
         }
         true
     }
 
-    /// After a change: lay out again and keep the caret on the screen.
+    /// After a change: lay out again, keep the caret on the screen and
+    /// tell the host what happened.
     fn changed(&mut self, ctx: &mut EventCtx<'_>) {
+        self.laid_out = 0;
         let (fcx, lcx) = ctx.text_contexts();
         self.rebuild(fcx, lcx);
         if let Some(caret) = self.caret_rect() {
             ctx.request_scroll_to(caret.inflate(0.0, 24.0));
+            // The input method puts its window next to the caret.
+            ctx.set_ime_area(caret);
+        }
+        if let Some(text) = self.copied.take() {
+            ctx.set_clipboard(text);
+        }
+        let unsaved = self.editor.doc().state_vector() != self.saved;
+        if unsaved != self.unsaved {
+            self.unsaved = unsaved;
+            self.actions.push(FolioAction::Status { unsaved, message: None });
+        }
+        for action in self.actions.drain(..) {
+            ctx.submit_action::<FolioAction>(action);
         }
         ctx.request_layout();
         ctx.request_render();
@@ -479,58 +598,8 @@ pub fn open(markdown: &str) -> Editor {
     editor
 }
 
-fn monospace() -> StyleProperty<'static, BrushIndex> {
-    StyleProperty::FontStack(FontStack::Single(FontFamily::Generic(GenericFamily::Monospace)))
-}
-
-/// The styles that show a set of marks over a range.
-fn mark_styles(marks: &folio_model::Marks, range: Range<usize>, styles: &mut Vec<Styled>) {
-    for name in marks.keys() {
-        let style = match name.as_str() {
-            mark::STRONG => StyleProperty::FontWeight(FontWeight::BOLD),
-            mark::EM => StyleProperty::FontStyle(FontStyle::Italic),
-            mark::STRIKE => StyleProperty::Strikethrough(true),
-            mark::CODE => monospace(),
-            mark::LINK => StyleProperty::Brush(BrushIndex(LINK)),
-            _ => continue,
-        };
-        styles.push((range.clone(), style));
-    }
-}
-
-/// The text a block shows when the caret is elsewhere: its content with an
-/// atom written as a label. Returns the text and the map between the two.
-fn shown(content: &Inline, styles: &mut Vec<Styled>) -> (String, Vec<(usize, u32)>) {
-    let mut text = String::new();
-    let mut map = Vec::new();
-    let mut offset = 0;
-    for span in content.spans() {
-        let start = text.len();
-        match span {
-            Span::Text { text: part, .. } => {
-                for c in part.chars() {
-                    map.push((text.len(), offset));
-                    text.push(c);
-                    offset += c.len_utf8() as u32;
-                }
-            }
-            Span::Atom { atom, .. } => {
-                map.push((text.len(), offset));
-                let label =
-                    ["label", "target", "alt", "src", "source"].iter().find_map(|key| atom.attrs.get(*key));
-                text.push_str(label.map_or(atom.kind.as_str(), String::as_str));
-                offset += 1;
-                styles.push((start..text.len(), StyleProperty::Brush(BrushIndex(LINK))));
-            }
-        }
-        mark_styles(span.marks(), start..text.len(), styles);
-    }
-    map.push((text.len(), offset));
-    (text, map)
-}
-
 impl Widget for FolioView {
-    type Action = NoAction;
+    type Action = FolioAction;
 
     fn on_pointer_event(
         &mut self,
@@ -545,12 +614,31 @@ impl Widget for FolioView {
                 ..
             }) => {
                 let point = ctx.local_position(state.position);
-                if let Some((row, shown)) = self.hit(point) {
-                    self.column = None;
-                    self.select_at(row, shown, state.modifiers.shift());
-                    self.changed(ctx);
-                }
                 ctx.request_focus();
+                self.column = None;
+                self.preedit = None;
+                // A click on the box of a task ticks it.
+                let task = self.rows.iter().find(|row| row.task.is_some() && row.task_box().contains(point));
+                if let Some(id) = task.map(|row| row.id.clone()) {
+                    let _ = self.editor.toggle_task(&id);
+                    self.changed(ctx);
+                    return;
+                }
+                let Some((row, shown)) = self.hit(point) else { return };
+                let command =
+                    if cfg!(target_os = "macos") { state.modifiers.meta() } else { state.modifiers.ctrl() };
+                if let Some(href) = self.link_at(&self.rows[row], shown).filter(|_| command) {
+                    self.actions.push(FolioAction::OpenLink(href));
+                    self.changed(ctx);
+                    return;
+                }
+                self.select_at(row, shown, state.modifiers.shift());
+                let _ = match state.count {
+                    2 => self.editor.select_word(),
+                    3 => self.editor.select_block(),
+                    _ => Ok(()),
+                };
+                self.changed(ctx);
                 ctx.capture_pointer();
             }
             PointerEvent::Move(PointerUpdate { current, .. }) if ctx.is_active() => {
@@ -569,7 +657,8 @@ impl Widget for FolioView {
 
     fn on_text_event(&mut self, ctx: &mut EventCtx<'_>, _props: &mut PropertiesMut<'_>, event: &TextEvent) {
         let handled = match event {
-            TextEvent::Keyboard(event) if event.state == KeyState::Down => {
+            // While text is being composed, keys belong to the input method.
+            TextEvent::Keyboard(event) if event.state == KeyState::Down && self.preedit.is_none() => {
                 // Windows reports AltGr as Ctrl and Alt together. That is how
                 // a German keyboard types `@`, `{` and `\\`, so it is no
                 // command.
@@ -580,11 +669,28 @@ impl Widget for FolioView {
                 };
                 self.key(&event.key, event.modifiers.shift(), command)
             }
-            // Composed text arrives whole. Showing it while it is being
-            // composed comes with the text input slice.
-            TextEvent::Ime(Ime::Commit(text)) | TextEvent::ClipboardPaste(text) => {
+            TextEvent::Ime(Ime::Preedit(text, caret)) => {
+                let caret = caret.map_or(text.len(), |(_, end)| end.min(text.len()));
+                self.preedit = (!text.is_empty()).then(|| (text.clone(), caret));
+                true
+            }
+            TextEvent::Ime(Ime::Commit(text)) => {
+                self.preedit = None;
                 if let Err(error) = self.editor.insert(text) {
-                    self.status = error.to_string();
+                    self.actions.push(FolioAction::Status {
+                        unsaved: self.unsaved,
+                        message: Some(error.to_string()),
+                    });
+                }
+                true
+            }
+            TextEvent::Ime(Ime::Disabled) => self.preedit.take().is_some(),
+            TextEvent::ClipboardPaste(text) => {
+                if let Err(error) = self.editor.paste(text) {
+                    self.actions.push(FolioAction::Status {
+                        unsaved: self.unsaved,
+                        message: Some(error.to_string()),
+                    });
                 }
                 true
             }
@@ -634,6 +740,7 @@ impl Widget for FolioView {
         fill(scene, Color::from_rgb8(0xfc, 0xfc, 0xfa), ctx.size().to_rect());
         let brushes = brushes();
         let line = Color::from_rgb8(0xd4, 0xd6, 0xdb);
+        let accent = Color::from_rgb8(0x1f, 0x5f, 0xd0);
 
         for bar in &self.bars {
             fill(scene, line, Rect::new(bar.x, bar.top, bar.x + 3.0, bar.bottom));
@@ -655,11 +762,21 @@ impl Widget for FolioView {
             && let (Some(anchor), Some(head)) =
                 (self.row_of(&selection.anchor.block), self.row_of(&selection.head.block))
         {
-            let anchor_at = (anchor, self.shown_offset(&self.rows[anchor], &selection.anchor));
-            let head_at = (head, self.shown_offset(&self.rows[head], &selection.head));
+            // Within one block the buffer knows both ends exactly.
+            let own = self.editor.buffer().filter(|_| anchor == head).map(|buffer| buffer.selection());
+            let (anchor_at, head_at) = match own {
+                Some(own) => {
+                    let shown = &self.rows[head].shown;
+                    ((anchor, shown.to_shown(own.anchor)), (head, shown.to_shown(own.head)))
+                }
+                None => (
+                    (anchor, self.shown_offset(&self.rows[anchor], &selection.anchor)),
+                    (head, self.shown_offset(&self.rows[head], &selection.head)),
+                ),
+            };
             let (start, end) = if anchor_at <= head_at { (anchor_at, head_at) } else { (head_at, anchor_at) };
             for (index, row) in self.rows.iter().enumerate().take(end.0 + 1).skip(start.0) {
-                let Some(layout) = row.layout.as_ref() else { continue };
+                let Some(layout) = row.layout() else { continue };
                 let from = if index == start.0 { start.1 } else { 0 };
                 let to = if index == end.0 { end.1 } else { usize::MAX };
                 let range = masonry::parley::Selection::new(
@@ -676,18 +793,10 @@ impl Widget for FolioView {
         for row in &self.rows {
             if let Some(checked) = row.task {
                 // Drawn, since not every font has the box characters.
-                let side = 13.0;
-                let top = row.y + (f64::from(FONT_SIZE) * 1.5 - side) / 2.0;
-                let frame = Rect::new(row.x - side - 9.0, top, row.x - 9.0, top + side).to_rounded_rect(3.0);
+                let frame = row.task_box().to_rounded_rect(3.0);
                 if checked {
-                    scene.fill(
-                        Fill::NonZero,
-                        Affine::IDENTITY,
-                        Color::from_rgb8(0x1f, 0x5f, 0xd0),
-                        None,
-                        &frame,
-                    );
-                    let origin = Vec2::new(frame.rect().x0, top);
+                    scene.fill(Fill::NonZero, Affine::IDENTITY, accent, None, &frame);
+                    let origin = Vec2::new(frame.rect().x0, frame.rect().y0);
                     let mut tick = BezPath::new();
                     tick.move_to(Point::new(3.0, 6.8) + origin);
                     tick.line_to(Point::new(5.6, 9.4) + origin);
@@ -701,12 +810,12 @@ impl Widget for FolioView {
                 let x = row.x - f64::from(marker.width()) - 8.0;
                 render_text(scene, Affine::translate((x, row.y)), marker, &brushes, true);
             }
-            if let Some(layout) = &row.layout {
+            if let Some(layout) = row.layout() {
                 render_text(scene, Affine::translate((row.x, row.y)), layout, &brushes, true);
             }
         }
         if focused && let Some(caret) = self.caret_rect() {
-            fill(scene, Color::from_rgb8(0x1f, 0x5f, 0xd0), caret);
+            fill(scene, accent, caret);
         }
     }
 
@@ -719,9 +828,6 @@ impl Widget for FolioView {
         // slice. Until then a reader gets the plain text.
         let text: Vec<String> = self.editor.doc().tree().iter().map(|node| node.text.plain_text()).collect();
         node.set_value(text.join("\n"));
-        if !self.status.is_empty() {
-            node.set_description(self.status.clone());
-        }
     }
 
     fn children_ids(&self) -> ChildrenIds {

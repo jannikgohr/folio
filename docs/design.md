@@ -135,7 +135,9 @@ A selection across blocks is deleted by joining the end of the last block to the
 
 Markdown typed at the start of a paragraph changes the block: `# ` to `###### ` make a heading, `- `, `* ` and `+ ` a list item, `1. ` a numbered item, `> ` a quote. `[ ] ` at the start of a list item makes it a task. A paragraph that says ` ```rust ` becomes a code block on Enter, and `---` becomes a divider. The typed characters are their own undo group, so one undo brings them back as text.
 
-A mark toggle turns the mark on over the selection, or off when all of it has the mark. Blanks at both ends of the selection keep their marks as they are, so the result can be written with Markdown markers.
+A mark toggle turns the mark on over the selection, or off when all of it has the mark. Blanks at both ends of the selection keep their marks as they are, so the result can be written with Markdown markers. At a caret it writes the pair of markers around the caret, so what is typed next has the mark. The same key again takes an empty pair away.
+
+The clipboard carries Markdown. A paste of one paragraph is text. A paste of several blocks splits the block at the caret, and the first and last pasted block join the two halves, so cutting text and pasting it back changes nothing.
 
 Commands are written as scenarios: a Markdown document with `|` for the caret and `«` for the anchor, a list of keys, and the document expected afterwards. `a|b` and Enter give two paragraphs with the caret in front of `b`.
 
@@ -246,7 +248,6 @@ Wasm plugins are a host concern. A native mindstream client would connect its pl
 - A lazy continuation line gets its full prefix on save. In rare cases that changes how an opaque block reads, so import takes such a block the way its source reads on its own.
 - Names that stand for two characters, such as `&NotEqualTilde;`, are not read as character references.
 - `Doc::tree`, block moves and block removal read the whole document, and every command reads the tree once. Slice 7 adds an index.
-- A mark toggle needs a selection. Marks for the next typed character at a caret come with the first window.
-- Tab, Shift+Tab and the block moves act on the block with the caret, not on every block of a selection.
+- The block moves act on the block with the caret, not on every block of a selection.
 - Undo restores the selection as plain positions. After a merge changed the same blocks it can be off by what the merge added.
 - The inline parser does not yet use the CommonMark `openers_bottom` bound, so a paragraph made of thousands of unmatched delimiters parses in quadratic time.
