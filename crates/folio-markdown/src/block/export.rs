@@ -8,16 +8,15 @@ use std::fmt;
 
 use folio_model::{AttrValue, Block, Inline, kind};
 
-use super::import::{Raw, import, import_raw};
-use super::{EMPTY, attr};
+use super::import::{Raw, RawText, import, import_raw};
+use super::{EMPTY, attr, wrap};
 use crate::inline::serialize::{Shape, serialize_text};
 
 /// Write blocks as a Markdown file. The result always imports, and for
-/// blocks Markdown can hold it imports to the same blocks. Use
-/// [`export_checked`] to know which of the two it is.
+/// almost any blocks it imports to the same blocks, see [`export_checked`].
 pub fn export(blocks: &[Block]) -> String {
     let mut lines = Vec::new();
-    write_blocks(blocks, &mut lines);
+    write_blocks(&canonical(blocks), true, &mut lines);
     let mut out = lines.join("\n");
     if !out.is_empty() {
         out.push('\n');
@@ -82,7 +81,9 @@ pub fn canonical(blocks: &[Block]) -> Vec<Block> {
             kind::LIST_ITEM => {
                 let ordered = is_ordered(&block);
                 let start = start(&block);
-                let after_ordered = out.last().is_some_and(is_ordered);
+                // An item in the spelling for other blocks is no part of
+                // a list in the file.
+                let after_ordered = out.last().is_some_and(|last| is_ordered(last) && native(last, false));
                 block.attrs.remove(attr::ORDERED);
                 block.attrs.remove(attr::START);
                 if ordered {
@@ -170,12 +171,76 @@ struct Numbering {
     delimiter: char,
 }
 
-fn write_blocks(blocks: &[Block], out: &mut Vec<String>) {
+/// Whether Markdown has syntax for this block: for its kind, for each of
+/// its attributes, and for text and children where it has them. `first`
+/// says that the block opens the file.
+fn native(block: &Block, first: bool) -> bool {
+    let only = |keys: &[&str]| block.attrs.keys().all(|key| keys.contains(&key.as_str()));
+    let leaf = block.children.is_empty();
+    let plain = || Inline::plain(&block.text.plain_text()) == block.text;
+    let alone = |markdown: &str, kind: &str| {
+        let expected = Raw { text: RawText::Plain(block.text.plain_text()), ..Raw::source(kind, "") };
+        plain() && reads_as(markdown, &expected)
+    };
+    match block.kind.as_str() {
+        kind::PARAGRAPH => only(&[]) && leaf,
+        kind::HEADING => only(&[attr::LEVEL]) && leaf,
+        kind::LIST_ITEM => {
+            only(&[attr::ORDERED, attr::START, attr::CHECKED])
+                && matches!(block.attrs.get(attr::CHECKED), None | Some(AttrValue::Bool(_)))
+        }
+        kind::QUOTE => only(&[]) && block.text.is_empty(),
+        kind::CODE_BLOCK => {
+            let info = match block.attrs.get(attr::INFO) {
+                Some(AttrValue::Str(info)) => {
+                    !info.contains(['\n', '\r']) && info.trim_matches([' ', '\t', '\x0b', '\x0c']) == info
+                }
+                _ => true,
+            };
+            only(&[attr::INFO]) && leaf && info && plain() && !block.text.plain_text().contains('\r')
+        }
+        kind::DIVIDER => only(&[]) && leaf && block.text.is_empty(),
+        kind::TABLE => {
+            let bare = |block: &Block, kind: &str| block.kind == kind && block.attrs.is_empty();
+            only(&[attr::ALIGN])
+                && block.text.is_empty()
+                && columns(block) > 0
+                && block.children.iter().all(|row| {
+                    bare(row, kind::TABLE_ROW)
+                        && row.text.is_empty()
+                        && row
+                            .children
+                            .iter()
+                            .all(|cell| bare(cell, kind::TABLE_CELL) && cell.children.is_empty())
+                })
+        }
+        kind::FRONTMATTER => {
+            first
+                && only(&[])
+                && leaf
+                && alone(&format!("---\n{}\n---\n", block.text.plain_text()), kind::FRONTMATTER)
+        }
+        // An opaque block is Markdown source, as long as that source still
+        // reads as one block that Folio does not model.
+        kind::OPAQUE => {
+            let source = block.text.plain_text();
+            only(&[])
+                && leaf
+                && source != wrap::CLOSE
+                && wrap::parse_open(&source).is_none()
+                && alone(&source, kind::OPAQUE)
+        }
+        _ => false,
+    }
+}
+
+fn write_blocks(blocks: &[Block], root: bool, out: &mut Vec<String>) {
     let mut numbering: Option<Numbering> = None;
+    let mut previous: Option<(&Block, bool)> = None;
     for (index, block) in blocks.iter().enumerate() {
-        let previous = index.checked_sub(1).map(|index| &blocks[index]);
-        let is_item = block.kind == kind::LIST_ITEM;
-        numbering = match (is_ordered(block), numbering) {
+        let native = native(block, root && index == 0);
+        let is_item = native && block.kind == kind::LIST_ITEM;
+        numbering = match (native && is_ordered(block), numbering) {
             (true, Some(numbering)) => Some(match start(block) {
                 // Two numbered lists in a row are told apart by their
                 // delimiter.
@@ -190,16 +255,49 @@ fn write_blocks(blocks: &[Block], out: &mut Vec<String>) {
         // Items of one list follow each other directly. Everything else is
         // set apart by an empty line.
         let same_list = is_item
-            && previous.is_some_and(|previous| {
-                previous.kind == kind::LIST_ITEM
+            && previous.is_some_and(|(previous, native)| {
+                native
+                    && previous.kind == kind::LIST_ITEM
                     && is_ordered(previous) == is_ordered(block)
                     && start(block).is_none()
             });
         if previous.is_some() && !same_list {
             out.push(String::new());
         }
-        write_block(block, numbering.as_ref(), out);
+        if native {
+            write_block(block, numbering.as_ref(), out);
+        } else {
+            write_wrapped(block, out);
+        }
+        previous = Some((block, native));
     }
+}
+
+/// Write a block in the spelling of [`wrap`].
+fn write_wrapped(block: &Block, out: &mut Vec<String>) {
+    let Some(open) = wrap::open_tag(block) else {
+        // No spelling at all. The check after the export reports it.
+        out.extend(block.text.plain_text().split('\n').map(str::to_owned));
+        return;
+    };
+    out.push(open);
+    out.push(String::new());
+    if !block.text.is_empty() {
+        // Plain text of several lines reads best as it is. Everything
+        // else is a paragraph.
+        let plain = block.text.plain_text();
+        let as_code = plain.contains('\n')
+            && !plain.chars().any(|c| c.is_control() && c != '\n')
+            && Inline::plain(&plain) == block.text;
+        let kind = if as_code { kind::CODE_BLOCK } else { kind::PARAGRAPH };
+        write_block(&Block::new(kind).text(block.text.clone()), None, out);
+        out.push(String::new());
+    }
+    if !block.children.is_empty() {
+        write_blocks(&block.children, false, out);
+        out.push(String::new());
+    }
+    out.push(wrap::CLOSE.to_owned());
 }
 
 fn indent(lines: Vec<String>, first: &str, rest: &str, out: &mut Vec<String>) {
@@ -233,7 +331,7 @@ fn write_block(block: &Block, numbering: Option<&Numbering>, out: &mut Vec<Strin
         kind::LIST_ITEM => write_item(block, numbering, out),
         kind::QUOTE => {
             let mut lines = Vec::new();
-            write_blocks(&block.children, &mut lines);
+            write_blocks(&block.children, false, &mut lines);
             if lines.is_empty() {
                 lines.push(String::new());
             }
@@ -278,8 +376,7 @@ fn write_block(block: &Block, numbering: Option<&Numbering>, out: &mut Vec<Strin
             out.extend(block.text.plain_text().split('\n').map(str::to_owned));
             out.push("---".to_owned());
         }
-        // An opaque block is Markdown source. A kind this build does not
-        // know has no spelling, and the check after the export reports it.
+        // An opaque block is Markdown source.
         _ => out.extend(block.text.plain_text().split('\n').map(str::to_owned)),
     }
 }
@@ -301,7 +398,7 @@ fn write_item(block: &Block, numbering: Option<&Numbering>, out: &mut Vec<String
             expected = expected.attr(attr::CHECKED, checked);
         }
         let fits = |text: &str| {
-            let expected = Raw { text: super::import::RawText::Source(text.to_owned()), ..expected.clone() };
+            let expected = Raw { text: RawText::Source(text.to_owned()), ..expected.clone() };
             reads_as(&format!("- {task}{}", text.replace('\n', "\n  ")), &expected)
         };
         text(&block.text, &fits, false)
@@ -321,13 +418,14 @@ fn write_item(block: &Block, numbering: Option<&Numbering>, out: &mut Vec<String
     // interrupt a paragraph: it has text and is a bullet or number 1.
     let tight = !block.text.is_empty()
         && first.kind == kind::LIST_ITEM
+        && native(first, false)
         && !first.text.is_empty()
         && (!is_ordered(first) || start(first).unwrap_or(1) == 1);
     if !tight {
         out.push(String::new());
     }
     let mut lines = Vec::new();
-    write_blocks(&block.children, &mut lines);
+    write_blocks(&block.children, false, &mut lines);
     indent(lines, &rest, &rest, out);
 }
 
@@ -340,9 +438,8 @@ fn cell_text(content: &Inline) -> String {
     let fits = |text: &str| {
         let cell = Raw::source(kind::TABLE_CELL, text);
         let row = Raw { children: vec![cell], ..Raw::source(kind::TABLE_ROW, "") };
-        let row = Raw { text: super::import::RawText::None, ..row };
-        let table =
-            Raw { children: vec![row], text: super::import::RawText::None, ..Raw::source(kind::TABLE, "") };
+        let row = Raw { text: RawText::None, ..row };
+        let table = Raw { children: vec![row], text: RawText::None, ..Raw::source(kind::TABLE, "") };
         reads_as(&format!("| {} |\n| --- |", text.replace('|', "\\|")), &table)
     };
     text(content, &fits, true).replace('|', "\\|")

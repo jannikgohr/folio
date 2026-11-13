@@ -224,15 +224,55 @@ fn inline_content_comes_through_the_inline_parser() {
     assert_eq!(export(&[Block::new(kind::PARAGRAPH).text(text)]), "<code>a\n\\# b</code>\n");
 }
 
-/// The check that guards a save names the block Markdown cannot hold.
+/// A block Markdown has no syntax for is written between two tags, with
+/// Markdown inside.
+#[test]
+fn other_blocks_are_spelled_as_tags() {
+    let callout = Block::new("callout")
+        .attr("tone", "warn \"now\"")
+        .attr("level", 2i64)
+        .attr("open", true)
+        .text(Inline::plain("Take *care*"))
+        .child(p("a"))
+        .child(item("b"));
+    let file = "<div data-block=\"callout\" data-text data-level=2 data-open=true data-tone=\"warn &quot;now&quot;\">\n\nTake \\*care*\n\na\n\n- b\n\n</div>\n";
+    assert_eq!(export_checked(std::slice::from_ref(&callout)).unwrap(), file);
+    assert_eq!(import(file), [callout]);
+
+    // An attribute without a place in the syntax of a known kind, at any
+    // depth.
+    let colored = p("a").attr("color", "red");
+    let file = "> b\n>\n> <div data-block=\"paragraph\" data-text data-color=\"red\">\n>\n> a\n>\n> </div>\n";
+    let blocks = [quote(vec![p("b"), colored])];
+    assert_eq!(export_checked(&blocks).unwrap(), file);
+    assert_eq!(import(file), blocks);
+
+    // Plain text of several lines stands in a fence.
+    let math = Block::new("math").text(Inline::plain("a_1 *\n  b*"));
+    let file = "<div data-block=\"math\" data-text>\n\n```\na_1 *\n  b*\n```\n\n</div>\n";
+    assert_eq!(export_checked(std::slice::from_ref(&math)).unwrap(), file);
+    assert_eq!(import(file), [math]);
+
+    // An opaque block whose text is no HTML block any more, and one that
+    // would be taken for a tag of this spelling.
+    for text in ["just text", "</div>", "<div data-block=\"x\">"] {
+        let blocks = [opaque(text), p("a")];
+        assert_eq!(import(&export_checked(&blocks).unwrap()), blocks);
+    }
+
+    // A tag without its partner is an HTML block as before.
+    assert_eq!(import("<div data-block=\"x\">\n\na\n"), [opaque("<div data-block=\"x\">"), p("a")]);
+    assert_eq!(import("a\n\n</div>\n"), [p("a"), opaque("</div>")]);
+}
+
+/// The check that guards a save names the block Markdown cannot hold: one
+/// whose kind or attribute has a name that fits in no tag.
 #[test]
 fn the_check_reports_what_markdown_cannot_hold() {
-    let unknown = Block::new("callout").text(Inline::plain("x"));
-    assert_eq!(export_checked(&[p("a"), unknown]).unwrap_err().path, [1]);
-    let extra = p("a").attr("color", "red");
+    let unnamed = Block::new("my callout").text(Inline::plain("x"));
+    assert_eq!(export_checked(&[p("a"), unnamed]).unwrap_err().path, [1]);
+    let extra = p("a").attr("text color", "red");
     assert_eq!(export_checked(&[quote(vec![p("b"), extra])]).unwrap_err().path, [0, 1]);
-    let not_html = opaque("just text");
-    assert_eq!(export_checked(&[not_html]).unwrap_err().path, [0]);
 }
 
 #[test]
@@ -319,7 +359,41 @@ fn arb_block() -> impl Strategy<Value = Block> {
     ];
     leaf.prop_recursive(4, 24, 4, |inner| {
         let children = prop::collection::vec(inner, 0..4);
+        // Any kind with any attributes, text and children: what an
+        // extension may bring, and known kinds used against their syntax.
+        let kinds = vec![
+            "callout",
+            kind::PARAGRAPH,
+            kind::HEADING,
+            kind::LIST_ITEM,
+            kind::QUOTE,
+            kind::CODE_BLOCK,
+            kind::DIVIDER,
+            kind::TABLE,
+            kind::TABLE_ROW,
+            kind::TABLE_CELL,
+            kind::FRONTMATTER,
+            kind::OPAQUE,
+        ];
+        let value = prop_oneof![
+            "[a\"<& \n1-]{0,4}".prop_map(AttrValue::Str),
+            any::<bool>().prop_map(AttrValue::Bool),
+            (-3..1200i64).prop_map(AttrValue::Int),
+        ];
+        let attrs = prop::collection::btree_map(
+            "(tone|text|block|level|ordered|start|checked|info|align)",
+            value,
+            0..3,
+        );
+        let other =
+            (prop::sample::select(kinds), attrs, prop_oneof![arb_text(), arb_plain()], children.clone())
+                .prop_map(|(kind, attrs, text, children)| {
+                    let mut block = Block::new(kind).text(text).children(children);
+                    block.attrs = attrs;
+                    block
+                });
         prop_oneof![
+            2 => other,
             1 => children.clone().prop_map(quote),
             3 => (
                 arb_text(),
@@ -347,8 +421,8 @@ fn arb_block() -> impl Strategy<Value = Block> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(600))]
 
-    /// The slice's exit test: whatever blocks Markdown can hold, the file
-    /// written for them reads back as the same blocks.
+    /// Whatever the blocks are, the file written for them reads back as
+    /// the same blocks.
     #[test]
     fn export_then_import_is_the_identity(blocks in prop::collection::vec(arb_block(), 0..5)) {
         let markdown = export(&blocks);
@@ -360,7 +434,7 @@ proptest! {
     /// Import takes any text, and what it makes of it survives a save.
     #[test]
     fn any_file_settles_after_one_save(
-        markdown in "([ab \n#>+=.)*_`~<&;:|\\[\\]\\\\-]|    |\n\n|- |1. |> |```\n|---\n|<div>|\\[a\\]: b\n|\\[\\^1\\]: n\n|\\[ \\] |<br>|\\|-\\||\\| a \\|\n|-\\|-\n){0,24}"
+        markdown in "([ab \n#>+=.)*_`~<&;:|\\[\\]\\\\-]|    |\n\n|- |1. |> |```\n|---\n|<div>|\\[a\\]: b\n|\\[\\^1\\]: n\n|\\[ \\] |<br>|\\|-\\||\\| a \\|\n|-\\|-\n|<div data-block=\"x\">\n|<div data-block=\"y\" data-text data-a=1>\n|</div>\n){0,24}"
     ) {
         let blocks = import(&markdown);
         prop_assert_eq!(&canonical(&blocks), &blocks, "import gives canonical blocks");
@@ -390,7 +464,7 @@ fn a_save_that_would_lose_something_keeps_the_old_file() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Title\n\n- a\n\n  b\n");
     assert_eq!(load(&path).unwrap(), blocks);
 
-    let unknown = vec![p("new"), Block::new("callout")];
+    let unknown = vec![p("new"), Block::new("my callout")];
     let error = save(&path, &unknown).unwrap_err();
     assert!(matches!(error, SaveError::Export(ref error) if error.path == [1]), "{error}");
     assert_eq!(load(&path).unwrap(), blocks, "the file is untouched");

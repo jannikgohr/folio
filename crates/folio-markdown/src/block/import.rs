@@ -7,13 +7,14 @@ use std::ops::Range;
 use folio_model::{AttrValue, Attrs, Block, Inline, kind};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag};
 
-use super::{EMPTY, attr};
+use super::export::canonical;
+use super::{EMPTY, attr, wrap};
 use crate::inline::parse::{LinkRefs, parse_inline_with};
 
 /// A block as it stands in the file, before inline parsing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Raw {
-    pub kind: &'static str,
+    pub kind: String,
     pub attrs: Attrs,
     pub text: RawText,
     pub children: Vec<Raw>,
@@ -29,11 +30,11 @@ pub(crate) enum RawText {
 }
 
 impl Raw {
-    fn new(kind: &'static str, text: RawText) -> Self {
-        Raw { kind, attrs: Attrs::new(), text, children: Vec::new() }
+    fn new(kind: &str, text: RawText) -> Self {
+        Raw { kind: kind.to_owned(), attrs: Attrs::new(), text, children: Vec::new() }
     }
 
-    pub(crate) fn source(kind: &'static str, source: impl Into<String>) -> Self {
+    pub(crate) fn source(kind: &str, source: impl Into<String>) -> Self {
         Raw::new(kind, RawText::Source(source.into()))
     }
 
@@ -47,7 +48,10 @@ impl Raw {
 /// back as opaque blocks or as text.
 pub fn import(markdown: &str) -> Vec<Block> {
     let (raw, refs) = import_raw(markdown);
-    raw.into_iter().map(|raw| finish(raw, &refs)).collect()
+    let blocks: Vec<Block> = raw.into_iter().map(|raw| finish(raw, &refs)).collect();
+    // A block in the spelling for what Markdown has no syntax for can say
+    // anything about its attributes. Only such a file needs this pass.
+    if markdown.contains(wrap::CLOSE) { canonical(&blocks) } else { blocks }
 }
 
 fn finish(raw: Raw, refs: &LinkRefs) -> Block {
@@ -57,7 +61,7 @@ fn finish(raw: Raw, refs: &LinkRefs) -> Block {
         RawText::Plain(text) => Inline::plain(&text),
     };
     Block {
-        kind: raw.kind.to_owned(),
+        kind: raw.kind,
         attrs: raw.attrs,
         text,
         children: raw.children.into_iter().map(|child| finish(child, refs)).collect(),
@@ -283,7 +287,7 @@ impl<'a> Reader<'a> {
             }
             self.boundary = range.end;
         }
-        out
+        pair(out)
     }
 
     /// Skip inline events up to the next block event. Returns where each
@@ -463,6 +467,77 @@ impl<'a> Reader<'a> {
         }
         lines.join("\n")
     }
+}
+
+/// Put what stands between an opening and a closing tag of the spelling
+/// in [`wrap`] into one block. A tag without its partner stays what it
+/// was, an HTML block.
+fn pair(blocks: Vec<Raw>) -> Vec<Raw> {
+    let is_close =
+        |block: &Raw| block.kind == kind::OPAQUE && block.text == RawText::Plain(wrap::CLOSE.into());
+    if !blocks.iter().any(is_close) {
+        return blocks;
+    }
+    // The blocks that are open, each with its tag and what it holds so far.
+    let mut open: Vec<(wrap::Open, Raw, Vec<Raw>)> = Vec::new();
+    let mut out = Vec::new();
+    for block in blocks {
+        let tag = match &block.text {
+            RawText::Plain(text) if block.kind == kind::OPAQUE => wrap::parse_open(text),
+            _ => None,
+        };
+        if let Some(tag) = tag {
+            open.push((tag, block, Vec::new()));
+            continue;
+        }
+        let closed = if is_close(&block) { open.pop() } else { None };
+        let into =
+            |open: &mut Vec<(wrap::Open, Raw, Vec<Raw>)>, out: &mut Vec<Raw>, blocks: Vec<Raw>| match open
+                .last_mut()
+            {
+                Some((_, _, inner)) => inner.extend(blocks),
+                None => out.extend(blocks),
+            };
+        match closed {
+            None => into(&mut open, &mut out, vec![block]),
+            Some((tag, tag_block, mut inner)) => match wrapped(tag, &mut inner) {
+                Some(whole) => into(&mut open, &mut out, vec![Raw { children: inner, ..whole }]),
+                // The text it promises is not there.
+                None => {
+                    inner.insert(0, tag_block);
+                    inner.push(block);
+                    into(&mut open, &mut out, inner);
+                }
+            },
+        }
+    }
+    // Opening tags that nothing closed.
+    let mut tail = Vec::new();
+    while let Some((_, tag_block, mut inner)) = open.pop() {
+        inner.insert(0, tag_block);
+        inner.append(&mut tail);
+        tail = inner;
+    }
+    out.extend(tail);
+    out
+}
+
+/// The block an opening tag stands for, without its children. Its text is
+/// taken off the front of `inner`.
+fn wrapped(tag: wrap::Open, inner: &mut Vec<Raw>) -> Option<Raw> {
+    let text = if tag.text {
+        let first = inner.first()?;
+        let holds_text = matches!(first.kind.as_str(), kind::PARAGRAPH | kind::CODE_BLOCK)
+            && first.attrs.is_empty()
+            && first.children.is_empty();
+        if !holds_text {
+            return None;
+        }
+        inner.remove(0).text
+    } else {
+        RawText::None
+    };
+    Some(Raw { kind: tag.kind, attrs: tag.attrs, text, children: Vec::new() })
 }
 
 /// The inline source of a table cell: what stands between its pipes,
