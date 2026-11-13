@@ -107,6 +107,8 @@ Concurrent edits can produce a tree the schema forbids. Every reader sees the tr
 
 Repair lives in `folio-model`, so no view code can see an invalid tree.
 
+The document keeps the repaired tree and updates it with each change, since building it reads every block. A change to a block's text is written into the tree. A change to the structure moves the nodes it concerns, but only while the tree mirrors the stored state one to one. After a merge that left a block listed twice or in a parent that does not accept it, and in any case the step does not cover, the tree is built from scratch. The repair function stays the one definition of the tree, and a property test compares the two after every change.
+
 Writes follow the repaired tree too. Deleting a block deletes what the tree shows below it. A block that a second parent also lists after a concurrent move, and that the tree shows elsewhere, is left alone.
 
 ### Undo
@@ -199,6 +201,10 @@ The first adapter is a Masonry widget, on winit, Vello and Parley. AccessKit exp
 
 Layout is cached per block. Only blocks in the viewport get laid out and painted, and blocks outside it use estimated heights. The target is a 1 MB note, about 20,000 blocks, with a keystroke reaching the screen in under 8 ms.
 
+The widget scrolls its own content, which is how it knows what is on the screen. A block keeps its layout until its shown text, styles or width change. A block that was on the screen once keeps its measured height, and the block at the top of the screen stays in place while guesses above it turn into measurements.
+
+The document tells a view what changed since it last asked: the blocks whose text changed, and a counter for every other change. Only a new counter makes the view read the tree again.
+
 Desktop IME composition and dead keys come first. Android needs a bridge to `InputConnection` over JNI, plus touch selection handles, and gets its own milestone.
 
 Slash menu, selection toolbar, block handles, link popovers and the find bar are state machines in the core. Each exposes a trigger, a query, items and an anchor rectangle. The Masonry crate ships default widgets and a host can replace them.
@@ -242,13 +248,13 @@ Wasm plugins are a host concern. A native mindstream client would connect its pl
 ## Known limits
 
 - Rebuilding the buffer normalizes the spelling of that block's syntax. This happens when a remote change, a command or an undo touches the block being edited.
-- The serializer parses its output once per mark it moves to a tag and once per escape it tries to remove, with a cap on both. A block with hundreds of special characters costs hundreds of parses when it is opened. Slice 7 measures this.
+- The serializer parses its output once per mark it moves to a tag, and a bounded number of times to find the escapes it can take back. A block of 4,000 characters that is all literal markers takes about 50 ms. Past the bound, escapes that are not needed stay in the text.
 - A block that needs an escape is imported once per trial while it is written, with the same caps. Ordinary blocks need one import.
 - Import follows CommonMark with a few deliberate differences, listed at the top of `crates/folio-markdown/tests/commonmark.rs`. The ones a user may notice: nested emphasis of the same kind is one emphasis, bullet lists with different markers merge, and unused link reference definitions are dropped.
 - A lazy continuation line gets its full prefix on save. In rare cases that changes how an opaque block reads, so import takes such a block the way its source reads on its own.
 - Names that stand for two characters, such as `&NotEqualTilde;`, are not read as character references.
-- `Doc::tree`, block moves and block removal read the whole document, and every command reads the tree once. Slice 7 adds an index.
+- Every command walks the tree once to find its block, and a change to the structure makes the view read the tree again. In a note of 22,000 blocks that is about 5 ms and 10 ms.
+- The accessibility tree holds the blocks on the screen, not the whole document.
 - The block moves act on the block with the caret, not on every block of a selection.
 - In right-to-left text the arrow keys follow the order of the text, not of the screen.
 - Undo restores the selection as plain positions. After a merge changed the same blocks it can be off by what the merge added.
-- The inline parser does not yet use the CommonMark `openers_bottom` bound, so a paragraph made of thousands of unmatched delimiters parses in quadratic time.

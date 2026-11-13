@@ -414,6 +414,7 @@ mod random {
     fn sound(editor: &Editor) -> Result<(), TestCaseError> {
         let doc = editor.doc();
         prop_assert!(doc.tree().is_valid(doc.schema()));
+        prop_assert!(doc.cache_is_current(), "the cached tree follows every change");
         if let Some(buffer) = editor.buffer() {
             let kind = doc.kind(buffer.block()).unwrap_or_default();
             if doc.schema().spec(&kind).text == TextKind::Rich {

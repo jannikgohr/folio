@@ -96,11 +96,8 @@ pub fn load(scenario: &str) -> Editor {
     strip(&mut blocks, &mut Vec::new(), &mut found);
 
     let mut doc = Doc::new(Arc::new(Schema::core()));
-    doc.edit(Origin::System, |edit| {
-        for block in &blocks {
-            edit.insert_tree(Parent::Root, u32::MAX, block).expect("the scenario is a valid document");
-        }
-    });
+    doc.edit(Origin::System, |edit| edit.insert_trees(Parent::Root, 0, &blocks))
+        .expect("the scenario is a valid document");
     let tree = doc.tree();
     let locate = |(path, offset, affinity): &(Vec<usize>, u32, Affinity)| {
         let mut nodes = &tree.blocks;

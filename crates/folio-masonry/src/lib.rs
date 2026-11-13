@@ -1,9 +1,13 @@
 //! The Folio editor as a Masonry widget.
 //!
-//! Every block is a Parley layout. A layout is kept until its block's shown
-//! text, styles or width change. The block with the caret shows the markers
-//! of the constructs the selection touches, every other block shows its
-//! content formatted. See [`view`].
+//! The widget scrolls its own content, so it knows which blocks are on the
+//! screen. Only those get a Parley layout. Every other block has a height:
+//! the one measured when it was last on the screen, or an estimate. A
+//! layout is kept until its block's shown text, styles or width change.
+//!
+//! The block with the caret shows the markers of the constructs the
+//! selection touches, every other block shows its content formatted. See
+//! [`view`].
 
 mod view;
 
@@ -16,16 +20,17 @@ use std::sync::Arc;
 use folio_editor::{BufferSelection, Editor, Selection};
 use folio_markdown::{attr, import, save};
 use folio_model::{
-    Affinity, AttrValue, BlockId, Doc, MarkValue, Node, Origin, Parent, Position, Schema, TextKind, kind,
-    mark,
+    Affinity, AttrValue, BlockId, Doc, IdMap, Inline, MarkValue, Node, Origin, Parent, Position, Schema,
+    TextKind, kind, mark,
 };
 use masonry::accesskit::{Node as AccessNode, NodeId, Role, TextSelection, Toggled};
 use masonry::core::keyboard::{Key, KeyState, NamedKey};
 use masonry::core::{
     AccessCtx, AccessEvent, BoxConstraints, BrushIndex, ChildrenIds, EventCtx, Ime, LayoutCtx, PaintCtx,
-    PointerButton, PointerButtonEvent, PointerEvent, PointerUpdate, PropertiesMut, PropertiesRef,
-    RegisterCtx, TextEvent, Widget, WidgetId, render_text,
+    PointerButton, PointerButtonEvent, PointerEvent, PointerScrollEvent, PointerUpdate, PropertiesMut,
+    PropertiesRef, RegisterCtx, ScrollDelta, TextEvent, Widget, WidgetId, render_text,
 };
+use masonry::dpi::PhysicalPosition;
 use masonry::kurbo::{Affine, BezPath, Line, Point, Rect, Size, Stroke, Vec2};
 use masonry::parley::style::{FontFamily, FontStack, FontStyle, FontWeight, GenericFamily, LineHeight};
 use masonry::parley::{Cursor, FontContext, Layout, LayoutAccessibility, LayoutContext, StyleProperty};
@@ -40,7 +45,12 @@ const PADDING: f64 = 32.0;
 const INDENT: f64 = 26.0;
 const GAP: f64 = 10.0;
 const FONT_SIZE: f32 = 16.0;
+const LINE: f64 = FONT_SIZE as f64 * 1.5;
 const HEADING_SIZES: [f32; 6] = [30.0, 25.0, 21.0, 18.0, 16.0, 16.0];
+/// How far beyond the screen blocks are laid out, so that a scroll or a
+/// caret movement finds its next block ready.
+const MARGIN: f64 = 600.0;
+const SCROLLBAR: f64 = 10.0;
 
 const DIM: usize = 1;
 const LINK: usize = 2;
@@ -63,23 +73,30 @@ pub enum FolioAction {
     OpenLink(String),
 }
 
-/// One block as it is drawn.
+/// What stands in front of a list item.
+#[derive(Clone, Copy, PartialEq)]
+enum Marker {
+    None,
+    Bullet,
+    Number(i64),
+    Task(bool),
+}
+
+/// One block and where it is in the document, top to bottom. Every block
+/// has a row, whether it is on the screen or not.
 struct Row {
     id: BlockId,
-    kind: String,
     x: f64,
+    /// The top edge, counted from the top of the document.
     y: f64,
     height: f64,
-    /// What the block shows and how that maps to its source: the buffer
-    /// for the block with the caret, the content for the others.
-    shown: Shown,
-    /// The laid out text, for blocks that have text, and what it was made
-    /// from.
-    layout: Option<(u64, Layout<BrushIndex>)>,
-    /// The bullet or number of a list item, drawn in front.
-    marker: Option<Layout<BrushIndex>>,
-    /// The box of a task and whether it is ticked.
-    task: Option<bool>,
+    text: TextKind,
+    /// The block's content, to make what it shows without the tree.
+    content: Inline,
+    /// Code, raw source and frontmatter stand on a shaded background.
+    shaded: bool,
+    divider: bool,
+    marker: Marker,
     /// The level of a heading.
     level: Option<usize>,
 }
@@ -89,23 +106,35 @@ impl Row {
         Rect::new(self.x, self.y, width - PADDING, self.y + self.height)
     }
 
-    fn layout(&self) -> Option<&Layout<BrushIndex>> {
-        self.layout.as_ref().map(|(_, layout)| layout)
-    }
-
     /// Where the box of a task is drawn.
     fn task_box(&self) -> Rect {
         let side = 13.0;
-        let top = self.y + (f64::from(FONT_SIZE) * 1.5 - side) / 2.0;
+        let top = self.y + (LINE - side) / 2.0;
         Rect::new(self.x - side - 9.0, top, self.x - 9.0, top + side)
+    }
+
+    fn font_size(&self) -> f32 {
+        self.level.map_or(FONT_SIZE, |level| HEADING_SIZES[level - 1])
     }
 }
 
-/// A vertical bar in front of a quote.
+/// A block that is laid out: on the screen or close to it.
+struct Laid {
+    /// What the layout was made from.
+    key: u64,
+    /// What the block shows and how that maps to its source: the buffer
+    /// for the block with the caret, the content for the others.
+    shown: Shown,
+    layout: Layout<BrushIndex>,
+    /// The bullet or number of a list item.
+    marker: Option<Layout<BrushIndex>>,
+}
+
+/// A vertical bar in front of a quote, from its first row to its last.
 struct Bar {
     x: f64,
-    top: f64,
-    bottom: f64,
+    first: usize,
+    last: usize,
 }
 
 /// The editor widget. It owns the editing session.
@@ -114,9 +143,25 @@ pub struct FolioView {
     /// Where Ctrl+S writes the document.
     path: Option<PathBuf>,
     rows: Vec<Row>,
+    /// Where each block's row is.
+    index: IdMap<usize>,
     bars: Vec<Bar>,
-    width: f64,
+    /// The shape of the document the rows were made from, see
+    /// [`folio_model::Changes`].
+    shape: u64,
+    laid: IdMap<Laid>,
+    /// The measured height of every block that was laid out at the current
+    /// width.
+    heights: IdMap<f64>,
+    size: Size,
+    /// The height of the whole document.
     height: f64,
+    /// How far the document is scrolled.
+    scroll: f64,
+    /// The next layout brings the caret onto the screen.
+    follow_caret: bool,
+    /// Where on the scrollbar thumb a drag took hold.
+    thumb_grip: Option<f64>,
     /// The column that Up and Down try to keep.
     column: Option<f32>,
     /// Text an input method is composing, and the caret inside it.
@@ -127,8 +172,8 @@ pub struct FolioView {
     /// What Ctrl+C or Ctrl+X took, until the event handler hands it on.
     copied: Option<String>,
     actions: Vec<FolioAction>,
-    /// The accessibility node of each block, and Parley's record of the
-    /// text runs below it.
+    /// The accessibility node of each block on the screen, and Parley's
+    /// record of the text runs below it.
     access: HashMap<BlockId, (NodeId, LayoutAccessibility)>,
     /// How many layouts had to be made since the last event. Tests read
     /// this.
@@ -142,9 +187,16 @@ impl FolioView {
             editor,
             path,
             rows: Vec::new(),
+            index: IdMap::default(),
             bars: Vec::new(),
-            width: 0.0,
+            shape: u64::MAX,
+            laid: IdMap::default(),
+            heights: IdMap::default(),
+            size: Size::ZERO,
             height: 0.0,
+            scroll: 0.0,
+            follow_caret: true,
+            thumb_grip: None,
             column: None,
             preedit: None,
             saved,
@@ -160,14 +212,28 @@ impl FolioView {
         &self.editor
     }
 
-    /// The text every block shows, top to bottom.
+    /// The text of every block that is laid out, top to bottom.
     pub fn shown_texts(&self) -> Vec<&str> {
-        self.rows.iter().filter(|row| row.layout.is_some()).map(|row| row.shown.text.as_str()).collect()
+        self.rows
+            .iter()
+            .filter_map(|row| self.laid.get(&row.id))
+            .map(|laid| laid.shown.text.as_str())
+            .collect()
     }
 
     /// How many blocks had to be laid out again since the last event.
     pub fn laid_out(&self) -> usize {
         self.laid_out
+    }
+
+    /// How many blocks have a layout right now.
+    pub fn laid_count(&self) -> usize {
+        self.laid.len()
+    }
+
+    /// How far the document is scrolled, in pixels.
+    pub fn scroll(&self) -> f64 {
+        self.scroll
     }
 
     fn text_layout(
@@ -209,54 +275,33 @@ impl FolioView {
         layout
     }
 
-    /// Bring the rows up to date with the document. Blocks whose text,
-    /// styles and width are as before keep their layout.
-    fn rebuild(&mut self, fcx: &mut FontContext, lcx: &mut LayoutContext<BrushIndex>) {
-        let tree = self.editor.doc().tree();
-        let mut old: HashMap<BlockId, (u64, Layout<BrushIndex>)> =
-            self.rows.drain(..).filter_map(|row| Some((row.id, row.layout?))).collect();
-        let mut rows = Vec::new();
-        let mut bars = Vec::new();
-        let mut y = PADDING;
-        self.walk(&tree.blocks, PADDING, &mut y, &mut rows, &mut bars, &mut old, fcx, lcx);
-        self.rows = rows;
-        self.bars = bars;
-        self.height = y + PADDING;
-    }
-
-    /// What a block shows right now.
-    fn shown(&self, node: &Node, text_kind: TextKind) -> Shown {
-        let buffer = self.editor.buffer().filter(|buffer| buffer.block() == &node.id);
-        let mut shown = match (buffer, text_kind) {
-            (Some(buffer), TextKind::Rich) => {
-                Shown::of_buffer(buffer.text(), buffer.parsed(), buffer.selection().range())
+    /// A guess at the height of a block that was never on the screen: its
+    /// characters at an average width, broken into lines.
+    fn estimate(node: &Node, text: TextKind, size: f32, width: f64) -> f64 {
+        let line = f64::from(size) * 1.5;
+        let lines = match text {
+            TextKind::None => return 0.0,
+            // Code does not wrap much, so its lines are its line breaks.
+            TextKind::Plain => node.text.plain_text().lines().count().max(1) as f64,
+            TextKind::Rich => {
+                let per_line = (width / (f64::from(size) * 0.5)).max(8.0);
+                (f64::from(node.text.len()) / per_line).ceil().max(1.0)
             }
-            (Some(buffer), _) => Shown::of_plain(buffer.text()),
-            (None, TextKind::Rich) => Shown::of_content(&node.text),
-            (None, _) => Shown::of_plain(&node.text.plain_text()),
         };
-        if let (Some(buffer), Some((preedit, _))) = (buffer, &self.preedit) {
-            shown.compose(buffer.selection().head, preedit);
-        }
-        if node.kind == kind::HEADING {
-            shown.styles.push((0..shown.text.len(), Style::Bold));
-        }
-        shown
+        lines * line
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn walk(
-        &mut self,
+    /// Place every block: one row each, top to bottom. Heights are the
+    /// measured ones where there are any.
+    fn place(
+        &self,
         nodes: &[Node],
         left: f64,
         y: &mut f64,
         rows: &mut Vec<Row>,
         bars: &mut Vec<Bar>,
-        old: &mut HashMap<BlockId, (u64, Layout<BrushIndex>)>,
-        fcx: &mut FontContext,
-        lcx: &mut LayoutContext<BrushIndex>,
+        schema: &Schema,
     ) {
-        let schema = self.editor.doc().schema().clone();
         let mut number = 0;
         for node in nodes {
             let is_item = node.kind == kind::LIST_ITEM;
@@ -267,72 +312,217 @@ impl FolioView {
                 _ => 0,
             };
             let x = if is_item { left + INDENT } else { left };
-            let top = *y;
+            let text = schema.spec(&node.kind).text;
+            let level = (node.kind == kind::HEADING).then(|| match node.attrs.get(attr::LEVEL) {
+                Some(AttrValue::Int(level)) => (*level).clamp(1, 6) as usize,
+                _ => 1,
+            });
             let mut row = Row {
                 id: node.id.clone(),
-                kind: node.kind.clone(),
                 x,
-                y: top,
+                y: *y,
                 height: 0.0,
-                shown: Shown::default(),
-                layout: None,
-                marker: None,
-                task: None,
-                level: None,
+                text,
+                content: node.text.clone(),
+                shaded: matches!(node.kind.as_str(), kind::CODE_BLOCK | kind::OPAQUE | kind::FRONTMATTER),
+                divider: node.kind == kind::DIVIDER,
+                marker: match node.attrs.get(attr::CHECKED) {
+                    _ if !is_item => Marker::None,
+                    Some(checked) => Marker::Task(checked == &AttrValue::Bool(true)),
+                    None if ordered => Marker::Number(number),
+                    None => Marker::Bullet,
+                },
+                level,
             };
-            if let Some(checked) = node.attrs.get(attr::CHECKED).filter(|_| is_item) {
-                row.task = Some(checked == &AttrValue::Bool(true));
-            } else if is_item {
-                let marker = if ordered { format!("{number}.") } else { "•".to_owned() };
-                let dim = (0..marker.len(), Style::Dim);
-                row.marker = Some(Self::text_layout(fcx, lcx, &marker, FONT_SIZE, &[dim], INDENT * 3.0));
-            }
-            let text_kind = schema.spec(&node.kind).text;
-            if text_kind == TextKind::None {
-                row.height = if node.kind == kind::DIVIDER { 17.0 } else { 0.0 };
-            } else {
-                if node.kind == kind::HEADING {
-                    row.level = Some(match node.attrs.get(attr::LEVEL) {
-                        Some(AttrValue::Int(level)) => (*level).clamp(1, 6) as usize,
-                        _ => 1,
-                    });
-                }
-                let size = row.level.map_or(FONT_SIZE, |level| HEADING_SIZES[level - 1]);
-                row.shown = self.shown(node, text_kind);
-                let width = self.width - x - PADDING;
-                let mut hasher = DefaultHasher::new();
-                (&row.shown.text, &row.shown.styles, size.to_bits(), width.to_bits()).hash(&mut hasher);
-                let key = hasher.finish();
-                let layout = match old.remove(&node.id) {
-                    Some((old_key, layout)) if old_key == key => layout,
-                    _ => {
-                        self.laid_out += 1;
-                        Self::text_layout(fcx, lcx, &row.shown.text, size, &row.shown.styles, width)
-                    }
-                };
-                row.height = f64::from(layout.height());
-                row.layout = Some((key, layout));
-            }
+            row.height = match self.heights.get(&node.id) {
+                Some(height) => *height,
+                None if row.divider => 17.0,
+                None => Self::estimate(node, text, row.font_size(), self.size.width - x - PADDING),
+            };
             *y += row.height;
             let has_own_line = row.height > 0.0;
+            let first = rows.len();
             rows.push(row);
             if !node.children.is_empty() {
                 if has_own_line {
                     *y += GAP / 2.0;
                 }
                 let inner = if node.kind == kind::QUOTE { left + INDENT * 0.75 } else { x };
-                self.walk(&node.children, inner, y, rows, bars, old, fcx, lcx);
+                self.place(&node.children, inner, y, rows, bars, schema);
                 *y -= GAP;
             }
             if node.kind == kind::QUOTE {
-                bars.push(Bar { x: left + 4.0, top, bottom: *y });
+                bars.push(Bar { x: left + 4.0, first, last: rows.len() - 1 });
             }
             *y += GAP;
         }
     }
 
+    /// What a block shows right now.
+    fn shown(&self, row: &Row) -> Shown {
+        let buffer = self.editor.buffer().filter(|buffer| buffer.block() == &row.id);
+        let mut shown = match (buffer, row.text) {
+            (Some(buffer), TextKind::Rich) => {
+                Shown::of_buffer(buffer.text(), buffer.parsed(), buffer.selection().range())
+            }
+            (Some(buffer), _) => Shown::of_plain(buffer.text()),
+            (None, TextKind::Rich) => Shown::of_content(&row.content),
+            (None, _) => Shown::of_plain(&row.content.plain_text()),
+        };
+        if let (Some(buffer), Some((preedit, _))) = (buffer, &self.preedit) {
+            shown.compose(buffer.selection().head, preedit);
+        }
+        if row.level.is_some() {
+            shown.styles.push((0..shown.text.len(), Style::Bold));
+        }
+        shown
+    }
+
+    fn max_scroll(&self) -> f64 {
+        (self.height - self.size.height).max(0.0)
+    }
+
+    /// Read the tree and make a row for every block. This is the one step
+    /// that costs time in proportion to the whole document, so it only runs
+    /// when the shape of the document changed.
+    fn read_tree(&mut self) {
+        let tree = self.editor.doc().tree();
+        let schema = self.editor.doc().schema().clone();
+        let (mut rows, mut bars) = (Vec::with_capacity(self.rows.len()), Vec::new());
+        let mut y = PADDING;
+        self.place(&tree.blocks, PADDING, &mut y, &mut rows, &mut bars, &schema);
+        self.index = rows.iter().enumerate().map(|(index, row)| (row.id.clone(), index)).collect();
+        self.rows = rows;
+        self.bars = bars;
+        self.height = y + PADDING;
+    }
+
+    /// The first row that ends below `y`.
+    fn row_at(&self, y: f64) -> usize {
+        self.rows.partition_point(|row| row.y + row.height <= y)
+    }
+
+    /// Bring the rows up to date with the document and lay out the blocks
+    /// on the screen. A block whose text, styles and width are as before
+    /// keeps its layout.
+    fn rebuild(&mut self, fcx: &mut FontContext, lcx: &mut LayoutContext<BrushIndex>) {
+        // The block at the top of the screen stays where it is while the
+        // heights above it turn from guesses into measurements.
+        let anchor = self.rows.get(self.row_at(self.scroll)).map(|row| (row.id.clone(), row.y - self.scroll));
+
+        let changes = self.editor.doc().take_changes();
+        if changes.shape != self.shape {
+            self.shape = changes.shape;
+            self.read_tree();
+        } else {
+            // Only text changed. The rows stay, and the blocks get their
+            // new text. The one with the caret shows its buffer anyway.
+            for id in changes.texts {
+                if let Some(index) = self.index.get(&id).copied()
+                    && let Some(content) = self.editor.doc().inline(&id)
+                {
+                    self.rows[index].content = match self.rows[index].text {
+                        TextKind::Rich => content,
+                        _ => content.without_marks(),
+                    };
+                }
+            }
+        }
+        let focused = self.editor.buffer().map(|buffer| buffer.block().clone());
+        let caret_row = focused.as_ref().and_then(|id| self.row_of(id));
+
+        let mut wanted: Vec<usize> = Vec::new();
+        // Each round can turn guessed heights into measured ones, which
+        // moves the blocks below. A few rounds settle any screen.
+        for round in 0..4 {
+            if let Some((id, offset)) = &anchor
+                && let Some(index) = self.row_of(id)
+            {
+                self.scroll = self.rows[index].y - offset;
+            }
+            if self.follow_caret
+                && let Some(row) = caret_row.map(|index| &self.rows[index])
+            {
+                // The exact place is only known once the row is laid out.
+                let caret = self.caret_rect_in_document().unwrap_or(row.rect(self.size.width));
+                let (top, bottom) = (caret.y0 - 24.0, caret.y1 + 24.0);
+                if top < self.scroll {
+                    self.scroll = top;
+                } else if bottom > self.scroll + self.size.height {
+                    self.scroll = bottom - self.size.height;
+                }
+            }
+            self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+
+            let from = self.row_at(self.scroll - MARGIN);
+            let to = self.rows.partition_point(|row| row.y <= self.scroll + self.size.height + MARGIN);
+            wanted = (from..to).filter(|index| self.rows[*index].text != TextKind::None).collect();
+            // The block with the caret and its neighbors are always laid
+            // out: the caret has to be found, and Up and Down go there.
+            if let Some(index) = caret_row {
+                let texts = |index: &usize| self.rows[*index].text != TextKind::None;
+                wanted.extend((0..index).rev().find(texts));
+                wanted.push(index);
+                wanted.extend((index + 1..self.rows.len()).find(texts));
+            }
+            wanted.sort_unstable();
+            wanted.dedup();
+
+            // The rows whose height turned out different, with the change.
+            let mut grown: Vec<(usize, f64)> = Vec::new();
+            for index in &wanted {
+                let row = &self.rows[*index];
+                let shown = self.shown(row);
+                let width = self.size.width - row.x - PADDING - SCROLLBAR;
+                let size = row.font_size();
+                let mut hasher = DefaultHasher::new();
+                (&shown.text, &shown.styles, size.to_bits(), width.to_bits()).hash(&mut hasher);
+                let key = hasher.finish();
+                if self.laid.get(&row.id).is_some_and(|laid| laid.key == key) {
+                    continue;
+                }
+                self.laid_out += 1;
+                let layout = Self::text_layout(fcx, lcx, &shown.text, size, &shown.styles, width);
+                let marker = match row.marker {
+                    Marker::Bullet => Some("•".to_owned()),
+                    Marker::Number(number) => Some(format!("{number}.")),
+                    Marker::None | Marker::Task(_) => None,
+                }
+                .map(|text| {
+                    let dim = (0..text.len(), Style::Dim);
+                    Self::text_layout(fcx, lcx, &text, FONT_SIZE, &[dim], INDENT * 3.0)
+                });
+                let height = f64::from(layout.height());
+                self.heights.insert(row.id.clone(), height);
+                if height != row.height {
+                    grown.push((*index, height - row.height));
+                }
+                self.laid.insert(row.id.clone(), Laid { key, shown, layout, marker });
+            }
+            if grown.is_empty() || round == 3 {
+                break;
+            }
+            // Move everything below a row that changed its height. This
+            // touches each row once and nothing else, so it stays cheap in
+            // a document of any size.
+            let mut shift = 0.0;
+            let mut changes = grown.iter().peekable();
+            for index in grown[0].0..self.rows.len() {
+                self.rows[index].y += shift;
+                if let Some((_, by)) = changes.next_if(|(at, _)| *at == index) {
+                    self.rows[index].height += by;
+                    shift += by;
+                }
+            }
+            self.height += shift;
+        }
+        let keep: Vec<&BlockId> = wanted.iter().map(|index| &self.rows[*index].id).collect();
+        self.laid.retain(|id, _| keep.contains(&id));
+        self.follow_caret = false;
+    }
+
     fn row_of(&self, id: &BlockId) -> Option<usize> {
-        self.rows.iter().position(|row| &row.id == id)
+        self.index.get(id).copied()
     }
 
     fn is_focused(&self, row: &Row) -> bool {
@@ -340,42 +530,47 @@ impl FolioView {
     }
 
     /// Where a position is in the text its block shows.
-    fn shown_offset(&self, row: &Row, position: &Position) -> usize {
+    fn shown_offset(&self, row: &Row, laid: &Laid, position: &Position) -> usize {
         match self.editor.buffer().filter(|buffer| buffer.block() == &row.id) {
             Some(buffer) => {
-                row.shown.to_shown(buffer.parsed().map.to_buffer(position.offset, position.affinity))
+                laid.shown.to_shown(buffer.parsed().map.to_buffer(position.offset, position.affinity))
             }
-            None => row.shown.to_shown(position.offset as usize),
+            None => laid.shown.to_shown(position.offset as usize),
         }
     }
 
     /// The document position of a place in the text a block shows.
-    fn position(&self, row: &Row, shown: usize) -> Position {
-        let source = row.shown.to_source(shown);
+    fn position(&self, row: &Row, laid: &Laid, shown: usize) -> Position {
+        let source = laid.shown.to_source(shown);
         match self.editor.buffer().filter(|buffer| buffer.block() == &row.id) {
             Some(buffer) => buffer.position(source.min(buffer.text().len())),
             None => Position::new(row.id.clone(), source as u32, Affinity::After),
         }
     }
 
-    /// The caret in widget coordinates.
-    fn caret_rect(&self) -> Option<Rect> {
+    /// The caret, counted from the top of the document.
+    fn caret_rect_in_document(&self) -> Option<Rect> {
         let buffer = self.editor.buffer()?;
         let row = &self.rows[self.row_of(buffer.block())?];
-        let layout = row.layout()?;
+        let laid = self.laid.get(&row.id)?;
         let composing = self.preedit.as_ref().map_or(0, |(_, caret)| *caret);
-        let index = row.shown.to_shown(buffer.selection().head) + composing;
-        let cursor = Cursor::from_byte_index(layout, index, Default::default());
-        Some(bounding_box_to_rect(cursor.geometry(layout, 1.5)) + Vec2::new(row.x, row.y))
+        let index = laid.shown.to_shown(buffer.selection().head) + composing;
+        let cursor = Cursor::from_byte_index(&laid.layout, index, Default::default());
+        Some(bounding_box_to_rect(cursor.geometry(&laid.layout, 1.5)) + Vec2::new(row.x, row.y))
     }
 
-    /// The block and the place in its text under a point.
+    /// The caret in widget coordinates.
+    fn caret_rect(&self) -> Option<Rect> {
+        Some(self.caret_rect_in_document()? - Vec2::new(0.0, self.scroll))
+    }
+
+    /// The block and the place in its text under a point of the widget.
     fn hit(&self, point: Point) -> Option<(usize, usize)> {
-        let texts = || self.rows.iter().enumerate().filter(|(_, row)| row.layout.is_some());
-        let (index, row) =
-            texts().find(|(_, row)| point.y < row.y + row.height).or_else(|| texts().next_back())?;
-        let layout = row.layout()?;
-        let cursor = Cursor::from_point(layout, (point.x - row.x) as f32, (point.y - row.y) as f32);
+        let y = point.y + self.scroll;
+        let texts = || self.rows.iter().enumerate().filter(|(_, row)| self.laid.contains_key(&row.id));
+        let (index, row) = texts().find(|(_, row)| y < row.y + row.height).or_else(|| texts().next_back())?;
+        let layout = &self.laid.get(&row.id)?.layout;
+        let cursor = Cursor::from_point(layout, (point.x - row.x) as f32, (y - row.y) as f32);
         Some((index, cursor.index()))
     }
 
@@ -383,12 +578,13 @@ impl FolioView {
     /// the anchor stays.
     fn select_at(&mut self, row: usize, shown: usize, extend: bool) {
         let row = &self.rows[row];
+        let Some(laid) = self.laid.get(&row.id) else { return };
         let selection = self.editor.selection();
         // Inside the block with the caret the buffer is more exact than a
         // position: it tells the two sides of a marker apart.
         let within = selection.as_ref().is_some_and(|selection| selection.anchor.block == row.id);
         if self.is_focused(row) && (!extend || within) {
-            let head = row.shown.to_source(shown);
+            let head = laid.shown.to_source(shown);
             let anchor = match self.editor.buffer() {
                 Some(buffer) if extend => buffer.selection().anchor,
                 _ => head,
@@ -396,7 +592,7 @@ impl FolioView {
             let _ = self.editor.set_selection(BufferSelection { anchor, head });
             return;
         }
-        let head = self.position(row, shown);
+        let head = self.position(row, laid, shown);
         let anchor = match selection {
             Some(selection) if extend => selection.anchor,
             _ => head.clone(),
@@ -406,7 +602,7 @@ impl FolioView {
 
     /// Move the caret one line up or down, into the next block at the edge.
     fn move_vertically(&mut self, down: bool, extend: bool) {
-        let Some(caret) = self.caret_rect() else { return };
+        let Some(caret) = self.caret_rect_in_document() else { return };
         let Some(buffer) = self.editor.buffer() else { return };
         let Some(current) = self.row_of(buffer.block()) else { return };
         let x = *self.column.get_or_insert(caret.x0 as f32);
@@ -415,7 +611,7 @@ impl FolioView {
         let (target, y) = if y >= row.y && y < row.y + row.height {
             (current, y)
         } else {
-            let mut texts = self.rows.iter().enumerate().filter(|(_, row)| row.layout.is_some());
+            let mut texts = self.rows.iter().enumerate().filter(|(_, row)| self.laid.contains_key(&row.id));
             let next = if down {
                 texts.find(|(index, _)| *index > current)
             } else {
@@ -427,23 +623,33 @@ impl FolioView {
             }
         };
         let row = &self.rows[target];
-        let Some(layout) = row.layout() else { return };
-        let shown = Cursor::from_point(layout, x - row.x as f32, (y - row.y) as f32).index();
+        let Some(laid) = self.laid.get(&row.id) else { return };
+        let shown = Cursor::from_point(&laid.layout, x - row.x as f32, (y - row.y) as f32).index();
         self.select_at(target, shown, extend);
     }
 
     /// Move to the start or the end of the line the caret is on, as the
     /// line is broken on the screen.
     fn move_to_line_edge(&mut self, end: bool, extend: bool) {
-        let Some(caret) = self.caret_rect() else { return };
+        let Some(caret) = self.caret_rect_in_document() else { return };
         let Some(buffer) = self.editor.buffer() else { return };
         let Some(current) = self.row_of(buffer.block()) else { return };
         let row = &self.rows[current];
-        let Some(layout) = row.layout() else { return };
+        let Some(laid) = self.laid.get(&row.id) else { return };
         let x = if end { f32::MAX } else { 0.0 };
         let y = (caret.y0 + caret.y1) / 2.0 - row.y;
-        let shown = Cursor::from_point(layout, x, y as f32).index();
+        let shown = Cursor::from_point(&laid.layout, x, y as f32).index();
         self.select_at(current, shown, extend);
+    }
+
+    /// Move the caret by one screen, or as far as blocks are laid out.
+    fn move_by_page(&mut self, down: bool, extend: bool) {
+        let Some(caret) = self.caret_rect() else { return };
+        let step = (self.size.height - LINE * 2.0).clamp(LINE, MARGIN);
+        let y = (caret.y0 + caret.y1) / 2.0 + if down { step } else { -step };
+        if let Some((row, shown)) = self.hit(Point::new(caret.x0, y)) {
+            self.select_at(row, shown, extend);
+        }
     }
 
     fn save(&mut self) {
@@ -462,8 +668,9 @@ impl FolioView {
     }
 
     /// The destination of the link at a place in a block.
-    fn link_at(&self, row: &Row, shown: usize) -> Option<String> {
-        let position = self.position(row, shown);
+    fn link_at(&self, row: usize, shown: usize) -> Option<String> {
+        let row = &self.rows[row];
+        let position = self.position(row, self.laid.get(&row.id)?, shown);
         let content = self.editor.doc().inline(&row.id)?;
         let mut offset = 0;
         for unit in content.units() {
@@ -477,6 +684,13 @@ impl FolioView {
             offset = end;
         }
         None
+    }
+
+    fn report(&mut self, result: Result<(), folio_editor::EditorError>) {
+        if let Err(error) = result {
+            self.actions
+                .push(FolioAction::Status { unsaved: self.unsaved, message: Some(error.to_string()) });
+        }
     }
 
     /// Handle a key. Returns whether it meant something.
@@ -548,23 +762,22 @@ impl FolioView {
                 self.move_to_line_edge(*key == NamedKey::End, shift);
                 Ok(())
             }
+            Key::Named(key @ (NamedKey::PageUp | NamedKey::PageDown)) => {
+                self.move_by_page(*key == NamedKey::PageDown, shift);
+                Ok(())
+            }
             _ => return false,
         };
-        if let Err(error) = done {
-            self.actions
-                .push(FolioAction::Status { unsaved: self.unsaved, message: Some(error.to_string()) });
-        }
+        self.report(done);
         true
     }
 
     /// After a change: lay out again, keep the caret on the screen and
     /// tell the host what happened.
     fn changed(&mut self, ctx: &mut EventCtx<'_>) {
-        self.laid_out = 0;
-        let (fcx, lcx) = ctx.text_contexts();
-        self.rebuild(fcx, lcx);
+        self.follow_caret = true;
+        self.refresh(ctx);
         if let Some(caret) = self.caret_rect() {
-            ctx.request_scroll_to(caret.inflate(0.0, 24.0));
             // The input method puts its window next to the caret.
             ctx.set_ime_area(caret);
         }
@@ -579,9 +792,38 @@ impl FolioView {
         for action in self.actions.drain(..) {
             ctx.submit_action::<FolioAction>(action);
         }
+    }
+
+    /// Lay out again and draw, without moving to the caret unless asked.
+    fn refresh(&mut self, ctx: &mut EventCtx<'_>) {
+        self.laid_out = 0;
+        let (fcx, lcx) = ctx.text_contexts();
+        self.rebuild(fcx, lcx);
         ctx.request_layout();
         ctx.request_render();
         ctx.request_accessibility_update();
+    }
+
+    /// The thumb of the scrollbar in widget coordinates, when the document
+    /// is taller than the screen.
+    fn thumb(&self) -> Option<Rect> {
+        let room = self.max_scroll();
+        if room <= 0.0 {
+            return None;
+        }
+        let length = (self.size.height * self.size.height / self.height).max(32.0);
+        let top = (self.size.height - length) * self.scroll / room;
+        let x = self.size.width - SCROLLBAR + 2.0;
+        Some(Rect::new(x, top + 2.0, self.size.width - 2.0, top + length - 2.0))
+    }
+
+    /// Scroll so that the grip on the thumb is at `y`.
+    fn drag_thumb(&mut self, y: f64) {
+        let (Some(grip), Some(thumb)) = (self.thumb_grip, self.thumb()) else { return };
+        let track = self.size.height - (thumb.height() + 4.0);
+        if track > 0.0 {
+            self.scroll = ((y - grip) / track * self.max_scroll()).clamp(0.0, self.max_scroll());
+        }
     }
 }
 
@@ -592,11 +834,8 @@ pub fn open(markdown: &str) -> Editor {
     if blocks.is_empty() {
         blocks = import("<br>");
     }
-    doc.edit(Origin::System, |edit| {
-        for block in &blocks {
-            edit.insert_tree(Parent::Root, u32::MAX, block).expect("an imported file is a valid document");
-        }
-    });
+    doc.edit(Origin::System, |edit| edit.insert_trees(Parent::Root, 0, &blocks))
+        .expect("an imported file is a valid document");
     let tree = doc.tree();
     let first = tree.iter().find(|node| doc.schema().spec(&node.kind).text != TextKind::None);
     let caret = first.map(|node| Position::new(node.id.clone(), 0, Affinity::After));
@@ -617,6 +856,16 @@ impl Widget for FolioView {
         event: &PointerEvent,
     ) {
         match event {
+            PointerEvent::Scroll(PointerScrollEvent { delta, .. }) => {
+                let by = match delta {
+                    ScrollDelta::PixelDelta(PhysicalPosition { y, .. }) => -y,
+                    ScrollDelta::LineDelta(_, y) => -f64::from(*y) * LINE * 3.0,
+                    ScrollDelta::PageDelta(_, y) => -f64::from(*y) * self.size.height,
+                };
+                self.scroll = (self.scroll + by).clamp(0.0, self.max_scroll());
+                self.refresh(ctx);
+                ctx.set_handled();
+            }
             PointerEvent::Down(PointerButtonEvent {
                 button: None | Some(PointerButton::Primary),
                 state,
@@ -624,19 +873,35 @@ impl Widget for FolioView {
             }) => {
                 let point = ctx.local_position(state.position);
                 ctx.request_focus();
+                ctx.capture_pointer();
                 self.column = None;
                 self.preedit = None;
+                // The scrollbar: a grip on the thumb, or a jump to the
+                // place that was clicked.
+                if point.x >= self.size.width - SCROLLBAR
+                    && let Some(thumb) = self.thumb()
+                {
+                    let inside = thumb.y0 <= point.y && point.y <= thumb.y1;
+                    self.thumb_grip = Some(if inside { point.y - thumb.y0 } else { thumb.height() / 2.0 });
+                    self.drag_thumb(point.y);
+                    self.refresh(ctx);
+                    return;
+                }
                 // A click on the box of a task ticks it.
-                let task = self.rows.iter().find(|row| row.task.is_some() && row.task_box().contains(point));
+                let in_document = point + Vec2::new(0.0, self.scroll);
+                let task = self.rows.iter().find(|row| {
+                    matches!(row.marker, Marker::Task(_)) && row.task_box().contains(in_document)
+                });
                 if let Some(id) = task.map(|row| row.id.clone()) {
-                    let _ = self.editor.toggle_task(&id);
+                    let toggled = self.editor.toggle_task(&id);
+                    self.report(toggled);
                     self.changed(ctx);
                     return;
                 }
                 let Some((row, shown)) = self.hit(point) else { return };
                 let command =
                     if cfg!(target_os = "macos") { state.modifiers.meta() } else { state.modifiers.ctrl() };
-                if let Some(href) = self.link_at(&self.rows[row], shown).filter(|_| command) {
+                if let Some(href) = self.link_at(row, shown).filter(|_| command) {
                     self.actions.push(FolioAction::OpenLink(href));
                     self.changed(ctx);
                     return;
@@ -648,11 +913,13 @@ impl Widget for FolioView {
                     _ => Ok(()),
                 };
                 self.changed(ctx);
-                ctx.capture_pointer();
             }
             PointerEvent::Move(PointerUpdate { current, .. }) if ctx.is_active() => {
                 let point = ctx.local_position(current.position);
-                if let Some((row, shown)) = self.hit(point) {
+                if self.thumb_grip.is_some() {
+                    self.drag_thumb(point.y);
+                    self.refresh(ctx);
+                } else if let Some((row, shown)) = self.hit(point) {
                     let before = self.editor.selection();
                     self.select_at(row, shown, true);
                     if self.editor.selection() != before {
@@ -660,6 +927,7 @@ impl Widget for FolioView {
                     }
                 }
             }
+            PointerEvent::Up(_) | PointerEvent::Cancel(_) => self.thumb_grip = None,
             _ => {}
         }
     }
@@ -685,22 +953,14 @@ impl Widget for FolioView {
             }
             TextEvent::Ime(Ime::Commit(text)) => {
                 self.preedit = None;
-                if let Err(error) = self.editor.insert(text) {
-                    self.actions.push(FolioAction::Status {
-                        unsaved: self.unsaved,
-                        message: Some(error.to_string()),
-                    });
-                }
+                let inserted = self.editor.insert(text);
+                self.report(inserted);
                 true
             }
             TextEvent::Ime(Ime::Disabled) => self.preedit.take().is_some(),
             TextEvent::ClipboardPaste(text) => {
-                if let Err(error) = self.editor.paste(text) {
-                    self.actions.push(FolioAction::Status {
-                        unsaved: self.unsaved,
-                        message: Some(error.to_string()),
-                    });
-                }
+                let pasted = self.editor.paste(text);
+                self.report(pasted);
                 true
             }
             _ => false,
@@ -735,11 +995,19 @@ impl Widget for FolioView {
         _props: &mut PropertiesMut<'_>,
         bc: &BoxConstraints,
     ) -> Size {
-        self.width = if bc.is_width_bounded() { bc.max().width } else { 720.0 };
+        let width = if bc.is_width_bounded() { bc.max().width } else { 720.0 };
+        let height = if bc.is_height_bounded() { bc.max().height } else { 600.0 };
+        if width != self.size.width {
+            // Every measured height was measured at the old width, so the
+            // rows are made again.
+            self.heights.clear();
+            self.shape = u64::MAX;
+        }
+        self.size = Size::new(width, height);
         let (fcx, lcx) = ctx.text_contexts();
         self.rebuild(fcx, lcx);
-        let height = if bc.is_height_bounded() { self.height.max(bc.max().height) } else { self.height };
-        Size::new(self.width, height)
+        ctx.set_clip_path(self.size.to_rect());
+        self.size
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx<'_>, _props: &PropertiesRef<'_>, scene: &mut Scene) {
@@ -750,17 +1018,24 @@ impl Widget for FolioView {
         let brushes = brushes();
         let line = Color::from_rgb8(0xd4, 0xd6, 0xdb);
         let accent = Color::from_rgb8(0x1f, 0x5f, 0xd0);
+        let up = Vec2::new(0.0, -self.scroll);
+        let (top, bottom) = (self.scroll, self.scroll + self.size.height);
+        let on_screen = |row: &&Row| row.y + row.height >= top && row.y <= bottom;
 
         for bar in &self.bars {
-            fill(scene, line, Rect::new(bar.x, bar.top, bar.x + 3.0, bar.bottom));
-        }
-        for row in &self.rows {
-            if row.kind == kind::CODE_BLOCK || row.kind == kind::OPAQUE || row.kind == kind::FRONTMATTER {
-                fill(scene, Color::from_rgb8(0xf0, 0xf1, 0xf3), row.rect(self.width).inflate(8.0, 4.0));
+            let (first, last) = (&self.rows[bar.first], &self.rows[bar.last]);
+            if last.y + last.height >= top && first.y <= bottom {
+                fill(scene, line, Rect::new(bar.x, first.y, bar.x + 3.0, last.y + last.height) + up);
             }
-            if row.kind == kind::DIVIDER {
-                let y = row.y + row.height / 2.0;
-                let rule = Line::new((row.x, y), (self.width - PADDING, y));
+        }
+        for row in self.rows.iter().filter(on_screen) {
+            if row.shaded {
+                let shade = Color::from_rgb8(0xf0, 0xf1, 0xf3);
+                fill(scene, shade, row.rect(self.size.width).inflate(8.0, 4.0) + up);
+            }
+            if row.divider {
+                let y = row.y + row.height / 2.0 - self.scroll;
+                let rule = Line::new((row.x, y), (self.size.width - PADDING, y));
                 scene.stroke(&Stroke::new(1.5), Affine::IDENTITY, line, None, &rule);
             }
         }
@@ -773,36 +1048,35 @@ impl Widget for FolioView {
         {
             // Within one block the buffer knows both ends exactly.
             let own = self.editor.buffer().filter(|_| anchor == head).map(|buffer| buffer.selection());
-            let (anchor_at, head_at) = match own {
-                Some(own) => {
-                    let shown = &self.rows[head].shown;
-                    ((anchor, shown.to_shown(own.anchor)), (head, shown.to_shown(own.head)))
-                }
-                None => (
-                    (anchor, self.shown_offset(&self.rows[anchor], &selection.anchor)),
-                    (head, self.shown_offset(&self.rows[head], &selection.head)),
-                ),
+            let place = |index: usize, position: &Position, own: Option<usize>| {
+                let row = &self.rows[index];
+                // An end that is far off the screen has no layout. The
+                // blocks on the screen are then selected as a whole.
+                let Some(laid) = self.laid.get(&row.id) else { return 0 };
+                own.map_or_else(|| self.shown_offset(row, laid, position), |own| laid.shown.to_shown(own))
             };
+            let anchor_at = (anchor, place(anchor, &selection.anchor, own.map(|own| own.anchor)));
+            let head_at = (head, place(head, &selection.head, own.map(|own| own.head)));
             let (start, end) = if anchor_at <= head_at { (anchor_at, head_at) } else { (head_at, anchor_at) };
             for (index, row) in self.rows.iter().enumerate().take(end.0 + 1).skip(start.0) {
-                let Some(layout) = row.layout() else { continue };
+                let Some(laid) = self.laid.get(&row.id).filter(|_| on_screen(&row)) else { continue };
                 let from = if index == start.0 { start.1 } else { 0 };
                 let to = if index == end.0 { end.1 } else { usize::MAX };
                 let range = masonry::parley::Selection::new(
-                    Cursor::from_byte_index(layout, from, Default::default()),
-                    Cursor::from_byte_index(layout, to, Default::default()),
+                    Cursor::from_byte_index(&laid.layout, from, Default::default()),
+                    Cursor::from_byte_index(&laid.layout, to, Default::default()),
                 );
-                for (rect, _) in range.geometry(layout) {
-                    let rect = bounding_box_to_rect(rect) + Vec2::new(row.x, row.y);
+                for (rect, _) in range.geometry(&laid.layout) {
+                    let rect = bounding_box_to_rect(rect) + Vec2::new(row.x, row.y) + up;
                     fill(scene, Color::from_rgb8(0xc7, 0xdc, 0xfb), rect);
                 }
             }
         }
 
-        for row in &self.rows {
-            if let Some(checked) = row.task {
+        for row in self.rows.iter().filter(on_screen) {
+            if let Marker::Task(checked) = row.marker {
                 // Drawn, since not every font has the box characters.
-                let frame = row.task_box().to_rounded_rect(3.0);
+                let frame = (row.task_box() + up).to_rounded_rect(3.0);
                 if checked {
                     scene.fill(Fill::NonZero, Affine::IDENTITY, accent, None, &frame);
                     let origin = Vec2::new(frame.rect().x0, frame.rect().y0);
@@ -815,16 +1089,21 @@ impl Widget for FolioView {
                     scene.stroke(&Stroke::new(1.3), Affine::IDENTITY, &brushes[DIM], None, &frame);
                 }
             }
-            if let Some(marker) = &row.marker {
+            let Some(laid) = self.laid.get(&row.id) else { continue };
+            let y = row.y - self.scroll;
+            if let Some(marker) = &laid.marker {
                 let x = row.x - f64::from(marker.width()) - 8.0;
-                render_text(scene, Affine::translate((x, row.y)), marker, &brushes, true);
+                render_text(scene, Affine::translate((x, y)), marker, &brushes, true);
             }
-            if let Some(layout) = row.layout() {
-                render_text(scene, Affine::translate((row.x, row.y)), layout, &brushes, true);
-            }
+            render_text(scene, Affine::translate((row.x, y)), &laid.layout, &brushes, true);
         }
         if focused && let Some(caret) = self.caret_rect() {
             fill(scene, accent, caret);
+        }
+        if let Some(thumb) = self.thumb() {
+            let alpha = if self.thumb_grip.is_some() { 0xb0 } else { 0x70 };
+            let color = Color::from_rgba8(0x60, 0x64, 0x6c, alpha);
+            scene.fill(Fill::NonZero, Affine::IDENTITY, color, None, &thumb.to_rounded_rect(3.0));
         }
     }
 
@@ -832,30 +1111,31 @@ impl Widget for FolioView {
         Role::Document
     }
 
-    /// Every block is a node with its text runs below it, so a screen
-    /// reader can read by block and by line and follow the caret. The
-    /// blocks are a flat list for now, nesting is not told.
+    /// Every block on the screen is a node with its text runs below it, so
+    /// a screen reader can read by block and by line and follow the caret.
+    /// The blocks are a flat list for now, nesting is not told.
     fn accessibility(&mut self, ctx: &mut AccessCtx<'_>, _props: &PropertiesRef<'_>, node: &mut AccessNode) {
         let mut access = std::mem::take(&mut self.access);
-        access.retain(|id, _| self.rows.iter().any(|row| &row.id == id));
+        access.retain(|id, _| self.laid.contains_key(id));
+        let up = Vec2::new(0.0, -self.scroll);
         for row in &self.rows {
-            let Some(layout) = row.layout() else { continue };
+            let Some(laid) = self.laid.get(&row.id) else { continue };
             let (id, runs) = access
                 .entry(row.id.clone())
                 .or_insert_with(|| (NodeId::from(WidgetId::next()), LayoutAccessibility::default()));
-            let mut block = AccessNode::new(match row.kind.as_str() {
-                kind::HEADING => Role::Heading,
-                kind::LIST_ITEM => Role::ListItem,
-                kind::CODE_BLOCK => Role::Code,
-                _ => Role::Paragraph,
+            let mut block = AccessNode::new(match (row.level, row.marker, row.shaded) {
+                (Some(_), ..) => Role::Heading,
+                (None, Marker::None, true) => Role::Code,
+                (None, Marker::None, false) => Role::Paragraph,
+                (None, ..) => Role::ListItem,
             });
             if let Some(level) = row.level {
                 block.set_level(level);
             }
-            if let Some(checked) = row.task {
+            if let Marker::Task(checked) = row.marker {
                 block.set_toggled(if checked { Toggled::True } else { Toggled::False });
             }
-            let bounds = row.rect(self.width);
+            let bounds = row.rect(self.size.width) + up;
             block.set_bounds(masonry::accesskit::Rect {
                 x0: bounds.x0,
                 y0: bounds.y0,
@@ -863,9 +1143,10 @@ impl Widget for FolioView {
                 y1: bounds.y1,
             });
             // The text the layout was made from, which is never empty.
-            let text = if row.shown.text.is_empty() { " " } else { row.shown.text.as_str() };
+            let text = if laid.shown.text.is_empty() { " " } else { laid.shown.text.as_str() };
             let next = || NodeId::from(WidgetId::next());
-            runs.build_nodes(text, layout, ctx.tree_update(), &mut block, next, row.x, row.y);
+            let y = row.y - self.scroll;
+            runs.build_nodes(text, &laid.layout, ctx.tree_update(), &mut block, next, row.x, y);
             ctx.tree_update().nodes.push((*id, block));
             node.push_child(*id);
         }
@@ -874,15 +1155,18 @@ impl Widget for FolioView {
         // The selection, as places in the text runs.
         let place = |position: &Position, own: Option<usize>| {
             let row = &self.rows[self.row_of(&position.block)?];
-            let (layout, (_, runs)) = (row.layout()?, self.access.get(&row.id)?);
-            let shown = own.map_or_else(|| self.shown_offset(row, position), |own| row.shown.to_shown(own));
-            Cursor::from_byte_index(layout, shown, Default::default()).to_access_position(layout, runs)
+            let (laid, (_, runs)) = (self.laid.get(&row.id)?, self.access.get(&row.id)?);
+            let shown =
+                own.map_or_else(|| self.shown_offset(row, laid, position), |own| laid.shown.to_shown(own));
+            Cursor::from_byte_index(&laid.layout, shown, Default::default())
+                .to_access_position(&laid.layout, runs)
         };
         if let (Some(selection), Some(buffer)) = (self.editor.selection(), self.editor.buffer()) {
             let own = buffer.selection();
             let same_block = selection.anchor.block == selection.head.block;
-            let anchor = place(&selection.anchor, same_block.then_some(own.anchor));
             let focus = place(&selection.head, Some(own.head));
+            // An anchor that is off the screen has no text run to point at.
+            let anchor = place(&selection.anchor, same_block.then_some(own.anchor)).or(focus);
             if let (Some(anchor), Some(focus)) = (anchor, focus) {
                 node.set_text_selection(TextSelection { anchor, focus });
             }
