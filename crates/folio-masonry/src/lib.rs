@@ -286,6 +286,8 @@ pub struct FolioView {
     /// shows it.
     source: Option<Box<dyn CompletionSource>>,
     menu: CompletionMenu,
+    /// The first item the completion menu shows.
+    menu_first: std::cell::Cell<usize>,
     /// The menu of a row or a column of a table, and the handle it hangs
     /// on.
     table_menu: TableMenu,
@@ -362,6 +364,7 @@ impl FolioView {
             scale: 1.0,
             checked: IdMap::default(),
             menu: CompletionMenu::default(),
+            menu_first: std::cell::Cell::new(0),
             table_menu: TableMenu::default(),
             menu_handle: None,
             hover_table: None,
@@ -457,6 +460,12 @@ impl FolioView {
     /// The completion menu.
     pub fn menu(&self) -> &CompletionMenu {
         &self.menu
+    }
+
+    /// Where the completion menu is in the widget and how tall one of its
+    /// items is, while it is open.
+    pub fn menu_rect(&self) -> Option<(Rect, f64)> {
+        self.menu_panel().map(|(panel, row, _)| (panel, row))
     }
 
     /// The handle of the block under the pointer, in widget coordinates.
@@ -1624,6 +1633,37 @@ impl FolioView {
         Some((panel, buttons))
     }
 
+    /// The panel of the completion menu below the caret, the height of
+    /// one item and the first item it shows. `None` while the menu is
+    /// closed or has nothing to offer.
+    fn menu_panel(&self) -> Option<(Rect, f64, usize)> {
+        let items = self.menu.items();
+        let caret = self.caret_rect().filter(|_| self.menu.is_open() && !items.is_empty())?;
+        // The window of eight items moves only as far as it has to for
+        // the highlighted one to be in it.
+        let highlight = self.menu.highlight();
+        let first = self.menu_first.get().clamp(highlight.saturating_sub(7), highlight);
+        let first = first.min(items.len().saturating_sub(8));
+        self.menu_first.set(first);
+        let (width, row) = (280.0_f64.min(self.size.width - 24.0), LINE + 4.0);
+        let x = caret.x0.min(self.size.width - width - 12.0).max(8.0);
+        let height = row * items.len().min(8) as f64 + 8.0;
+        // Above the caret when there is no room below.
+        let y =
+            if caret.y1 + height + 6.0 > self.size.height { caret.y0 - height - 6.0 } else { caret.y1 + 6.0 };
+        Some((Rect::new(x, y, x + width, y + height), row, first))
+    }
+
+    /// The item of the completion menu at a point of the widget.
+    fn menu_item_at(&self, point: Point) -> Option<usize> {
+        let (panel, row, first) = self.menu_panel()?;
+        if !panel.contains(point) {
+            return None;
+        }
+        let index = first + ((point.y - panel.y0 - 4.0) / row).floor().max(0.0) as usize;
+        (index < self.menu.items().len().min(first + 8)).then_some(index)
+    }
+
     /// Where the link popover is while it is open.
     fn link_panel(&self) -> Option<Rect> {
         let width = 380.0_f64.min(self.size.width - 24.0);
@@ -1906,6 +1946,20 @@ impl Widget for FolioView {
         event: &PointerEvent,
     ) {
         match event {
+            PointerEvent::Scroll(PointerScrollEvent { delta, state, .. })
+                if self
+                    .menu_panel()
+                    .is_some_and(|(panel, _, _)| panel.contains(ctx.local_position(state.position))) =>
+            {
+                // Over the completion menu the wheel walks its items.
+                let down = match delta {
+                    ScrollDelta::PixelDelta(PhysicalPosition { y, .. }) => *y < 0.0,
+                    ScrollDelta::LineDelta(_, y) | ScrollDelta::PageDelta(_, y) => *y < 0.0,
+                };
+                self.menu.step(down);
+                ctx.request_render();
+                ctx.set_handled();
+            }
             PointerEvent::Scroll(PointerScrollEvent { delta, .. }) => {
                 let by = match delta {
                     ScrollDelta::PixelDelta(PhysicalPosition { y, .. }) => -y,
@@ -1951,6 +2005,20 @@ impl Widget for FolioView {
                     return;
                 }
                 if self.toolbar_press(point) {
+                    self.changed(ctx);
+                    return;
+                }
+                // A click on an item of the completion menu picks it.
+                // One on the frame of the menu does nothing, and one
+                // anywhere else is a click in the text, which closes it.
+                if let Some((panel, _, _)) = self.menu_panel()
+                    && panel.contains(point)
+                {
+                    if let Some(index) = self.menu_item_at(point) {
+                        self.menu.highlight_at(index);
+                        let picked = self.menu.commit(&mut self.editor).map(drop);
+                        self.report(picked);
+                    }
                     self.changed(ctx);
                     return;
                 }
@@ -2022,6 +2090,14 @@ impl Widget for FolioView {
                 // The table and the block under the pointer show their
                 // handles.
                 let point = ctx.local_position(current.position);
+                // The item of the completion menu under the pointer is
+                // the one a click picks, so it is the one that is marked.
+                if let Some(index) = self.menu_item_at(point)
+                    && index != self.menu.highlight()
+                {
+                    self.menu.highlight_at(index);
+                    ctx.request_render();
+                }
                 let table = self.table_at(point);
                 let block = self.block_at(point);
                 if table != self.hover_table || block != self.hover_block {
@@ -2454,23 +2530,12 @@ impl Widget for FolioView {
                 render_text(scene, Affine::translate((panel.x0 + 12.0, top + 3.0)), &layout, &brushes, true);
             }
         }
-        if let (true, Some(caret)) = (self.menu.is_open() && !self.menu.items().is_empty(), self.caret_rect())
-        {
-            // The completion menu, below the caret. It shows a window of
-            // eight items around the highlighted one.
+        if let Some((panel, row, first)) = self.menu_panel() {
+            // The completion menu: a window of eight items around the
+            // highlighted one.
             let items = self.menu.items();
-            let first = self.menu.highlight().saturating_sub(7).min(items.len().saturating_sub(8));
             let shown = &items[first..items.len().min(first + 8)];
-            let (width, row) = (280.0_f64.min(self.size.width - 24.0), LINE + 4.0);
-            let x = caret.x0.min(self.size.width - width - 12.0).max(8.0);
-            let height = row * shown.len() as f64 + 8.0;
-            // Above the caret when there is no room below.
-            let y = if caret.y1 + height + 6.0 > self.size.height {
-                caret.y0 - height - 6.0
-            } else {
-                caret.y1 + 6.0
-            };
-            let panel = Rect::new(x, y, x + width, y + height);
+            let (x, y, width) = (panel.x0, panel.y0, panel.width());
             scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &panel.to_rounded_rect(6.0));
             scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, line, None, &panel.to_rounded_rect(6.0));
             let (fcx, lcx) = ctx.text_contexts();
