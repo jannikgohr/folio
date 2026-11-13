@@ -139,6 +139,10 @@ Markdown typed at the start of a paragraph changes the block: `# ` to `###### ` 
 
 A mark toggle turns the mark on over the selection, or off when all of it has the mark. Blanks at both ends of the selection keep their marks as they are, so the result can be written with Markdown markers. At a caret it writes the pair of markers around the caret, so what is typed next has the mark. The same key again takes an empty pair away.
 
+Find and replace looks in the content, not in the Markdown. Markers never match, and a word that is half bold is one word. A match stays inside one block and does not cross an atom. Replacing all matches is one step for undo.
+
+An opening bracket, `(`, `[` or `{`, brings its closing one or wraps the selection. A closing bracket typed in front of the same one steps over it, and Backspace inside an empty pair takes both. Code is left alone. Quotes and backticks do not pair.
+
 The clipboard carries Markdown. A paste of one paragraph is text. A paste of several blocks splits the block at the caret, and the first and last pasted block join the two halves, so cutting text and pasting it back changes nothing.
 
 Commands are written as scenarios: a Markdown document with `|` for the caret and `«` for the anchor, a list of keys, and the document expected afterwards. `a|b` and Enter give two paragraphs with the caret in front of `b`.

@@ -182,6 +182,9 @@ impl Editor {
         if self.has_range() && self.far_anchor.is_some() {
             self.delete_selection()?;
         }
+        if self.pair_input(text)? {
+            return Ok(());
+        }
         // A word and the blanks behind it are one undo group.
         let buffer = self.buffer.as_ref().ok_or(EditorError::NoFocus)?;
         let before = buffer.text()[..buffer.selection().range().start].chars().next_back();
@@ -200,12 +203,74 @@ impl Editor {
         Ok(())
     }
 
+    /// Whether brackets pair at a place in the buffer: not in a block that
+    /// takes no marks and not inside code, where a bracket is meant as
+    /// typed.
+    fn pairs_at(&self, at: usize) -> bool {
+        let Some(buffer) = self.buffer.as_ref().filter(|_| self.auto_pair) else { return false };
+        let in_code = buffer.parsed().constructs.iter().any(|construct| {
+            matches!(&construct.kind, folio_markdown::ConstructKind::Mark(name) if name == folio_model::mark::CODE)
+                && construct.range.start < at
+                && at < construct.range.end
+        });
+        self.is_rich(buffer.block()) && !in_code
+    }
+
+    /// Handle a typed bracket. An opening one brings its partner or wraps
+    /// the selection. A closing one in front of the same bracket steps
+    /// over it. Returns whether the key was taken care of.
+    fn pair_input(&mut self, text: &str) -> Result<bool> {
+        let Some(buffer) = self.buffer.as_ref() else { return Ok(false) };
+        let range = buffer.selection().range();
+        if !self.pairs_at(range.start) {
+            return Ok(false);
+        }
+        if let Some(closer) = closer_of(text) {
+            let inner = buffer.text()[range.clone()].to_owned();
+            self.change(true, |editor| {
+                let buffer = editor.buffer.as_mut().ok_or(EditorError::NoFocus)?;
+                buffer.replace(&mut editor.doc, range.clone(), &format!("{text}{inner}{closer}"))?;
+                // The caret between the pair, or the selection as it was.
+                let inside = crate::BufferSelection { anchor: range.start + 1, head: range.end + 1 };
+                buffer.set_selection(&editor.doc, inside)
+            })?;
+            return Ok(true);
+        }
+        let is_closer = matches!(text, ")" | "]" | "}");
+        if is_closer && range.is_empty() && buffer.text()[range.start..].starts_with(text) {
+            let buffer = self.buffer.as_mut().ok_or(EditorError::NoFocus)?;
+            buffer.set_selection(&self.doc, crate::BufferSelection::caret(range.start + 1))?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Delete an empty pair of brackets with one key: Backspace between
+    /// the two, or Delete in front of them.
+    fn pair_delete(&mut self, forward: bool) -> Result<bool> {
+        let Some(buffer) = self.buffer.as_ref().filter(|_| !self.has_range()) else { return Ok(false) };
+        let (text, caret) = (buffer.text(), buffer.selection().head);
+        let start = if forward { caret } else { caret.saturating_sub(1) };
+        let is_pair = matches!(text.as_bytes().get(start..start + 2), Some(b"()" | b"[]" | b"{}"));
+        if !is_pair || (!forward && caret == 0) || !self.pairs_at(start + 1) {
+            return Ok(false);
+        }
+        self.change(true, |editor| {
+            let buffer = editor.buffer.as_mut().ok_or(EditorError::NoFocus)?;
+            buffer.replace(&mut editor.doc, start..start + 2, "")
+        })?;
+        Ok(true)
+    }
+
     /// Delete the selection, or the character before the caret. At the
     /// start of a block this turns the block into something plainer or
     /// joins it to the block before.
     pub fn backspace(&mut self) -> Result<()> {
         if self.has_range() {
             return self.delete_selection();
+        }
+        if self.pair_delete(false)? {
+            return Ok(());
         }
         let buffer = self.buffer.as_ref().ok_or(EditorError::NoFocus)?;
         if buffer.selection().head > 0 {
@@ -281,6 +346,9 @@ impl Editor {
     pub fn delete(&mut self) -> Result<()> {
         if self.has_range() {
             return self.delete_selection();
+        }
+        if self.pair_delete(true)? {
+            return Ok(());
         }
         let buffer = self.buffer.as_ref().ok_or(EditorError::NoFocus)?;
         if buffer.selection().head < buffer.text().len() {
@@ -1038,5 +1106,15 @@ fn word_boundary(text: &str, from: usize, forward: bool) -> Option<usize> {
             .rfind(|c: char| !is_word(c))
             .map_or(0, |at| at + rest[at..].chars().next().map_or(1, char::len_utf8));
         Some(start)
+    }
+}
+
+/// The bracket that closes `opener`.
+fn closer_of(opener: &str) -> Option<&'static str> {
+    match opener {
+        "(" => Some(")"),
+        "[" => Some("]"),
+        "{" => Some("}"),
+        _ => None,
     }
 }
