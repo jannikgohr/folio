@@ -2,9 +2,34 @@
 
 use std::ops::Range;
 
-use folio_model::{Doc, Edit, Origin, Position};
+use folio_model::{Affinity, Doc, Edit, Origin, Position, StickyPosition};
 
 use crate::buffer::{BlockBuffer, BufferSelection, EditorError, Refresh};
+
+/// A selection in the document. `anchor` stays put while `head` moves, and
+/// the two may be in different blocks. Both are equal for a caret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub anchor: Position,
+    pub head: Position,
+}
+
+impl Selection {
+    pub fn caret(position: Position) -> Self {
+        Selection { anchor: position.clone(), head: position }
+    }
+
+    pub fn is_caret(&self) -> bool {
+        self.anchor.block == self.head.block && self.anchor.offset == self.head.offset
+    }
+}
+
+/// The selection before and after one undo group.
+#[derive(Clone, Debug)]
+struct Step {
+    before: Option<Selection>,
+    after: Option<Selection>,
+}
 
 /// A document and the buffer of the block that has the caret.
 ///
@@ -14,13 +39,22 @@ use crate::buffer::{BlockBuffer, BufferSelection, EditorError, Refresh};
 /// buffer up to date before it returns. No caller can leave the two out of
 /// step.
 pub struct Editor {
-    doc: Doc,
-    buffer: Option<BlockBuffer>,
+    pub(crate) doc: Doc,
+    /// The buffer of the block that holds the head of the selection.
+    pub(crate) buffer: Option<BlockBuffer>,
+    /// The anchor of the selection when it is in another block than the
+    /// head. Otherwise the buffer holds both ends.
+    pub(crate) far_anchor: Option<StickyPosition>,
+    /// One step per undo group of the document, in the same order.
+    undone: Vec<Step>,
+    redone: Vec<Step>,
+    /// The last change was typing, so more typing joins its undo group.
+    typing: bool,
 }
 
 impl Editor {
     pub fn new(doc: Doc) -> Self {
-        Editor { doc, buffer: None }
+        Editor { doc, buffer: None, far_anchor: None, undone: Vec::new(), redone: Vec::new(), typing: false }
     }
 
     pub fn doc(&self) -> &Doc {
@@ -36,47 +70,63 @@ impl Editor {
         self.buffer.as_ref()
     }
 
+    /// The selection, or `None` when no block has the caret.
+    pub fn selection(&self) -> Option<Selection> {
+        let buffer = self.buffer.as_ref()?;
+        let selection = buffer.selection();
+        let head = buffer.position(selection.head);
+        let far = self.far_anchor.as_ref().and_then(|anchor| self.doc.resolve(anchor));
+        let anchor = far.unwrap_or_else(|| buffer.position(selection.anchor));
+        Some(Selection { anchor, head })
+    }
+
     /// Put the caret at `caret` and open the buffer of its block.
     pub fn focus(&mut self, caret: &Position) -> Result<(), EditorError> {
-        self.buffer = Some(BlockBuffer::open(&self.doc, caret)?);
-        Ok(())
+        self.select(&Selection::caret(caret.clone()))
+    }
+
+    /// Select from `anchor` to `head`. The buffer opens on the head's
+    /// block.
+    pub fn select(&mut self, selection: &Selection) -> Result<(), EditorError> {
+        self.end_typing();
+        self.place(selection)
     }
 
     /// Take the caret out of the document.
     pub fn blur(&mut self) {
+        self.end_typing();
         self.buffer = None;
+        self.far_anchor = None;
     }
 
+    /// Select within the block that has the caret, in buffer offsets.
     pub fn set_selection(&mut self, selection: BufferSelection) -> Result<(), EditorError> {
+        self.end_typing();
         let buffer = self.buffer.as_mut().ok_or(EditorError::NoFocus)?;
-        buffer.set_selection(&self.doc, selection)
+        buffer.set_selection(&self.doc, selection)?;
+        self.far_anchor = None;
+        Ok(())
     }
 
     /// Replace a range of the buffer and leave the caret behind the
     /// inserted text.
     pub fn replace(&mut self, range: Range<usize>, insert: &str) -> Result<(), EditorError> {
-        let buffer = self.buffer.as_mut().ok_or(EditorError::NoFocus)?;
-        buffer.replace(&mut self.doc, range, insert)
-    }
-
-    /// Type text over the selection.
-    pub fn insert(&mut self, text: &str) -> Result<(), EditorError> {
-        let buffer = self.buffer.as_mut().ok_or(EditorError::NoFocus)?;
-        let range = buffer.selection().range();
-        buffer.replace(&mut self.doc, range, text)
-    }
-
-    /// Delete the selection, or the character before the caret.
-    pub fn backspace(&mut self) -> Result<(), EditorError> {
-        let buffer = self.buffer.as_mut().ok_or(EditorError::NoFocus)?;
-        buffer.backspace(&mut self.doc)
+        self.change(false, |editor| {
+            editor.far_anchor = None;
+            let buffer = editor.buffer.as_mut().ok_or(EditorError::NoFocus)?;
+            buffer.replace(&mut editor.doc, range, insert)
+        })
     }
 
     /// Change the document in one transaction. The buffer has caught up
     /// when this returns.
     pub fn edit<R>(&mut self, origin: Origin, f: impl FnOnce(&mut Edit<'_>) -> R) -> R {
+        self.end_typing();
+        let before = self.selection();
         let result = self.doc.edit(origin, f);
         self.refresh();
+        self.record(before);
+        self.doc.close_undo_group();
         result
     }
 
@@ -84,13 +134,142 @@ impl Editor {
     /// buffer.
     pub fn apply_update(&mut self, update: &[u8]) -> Result<Refresh, EditorError> {
         self.doc.apply_update(update)?;
-        Ok(self.refresh())
+        Ok(self.refresh().max_gone(self.drop_unlisted()))
     }
 
-    fn refresh(&mut self) -> Refresh {
+    /// End the current undo group. Typing joins one group until something
+    /// else happens or a word ends. A host that wants groups by time calls
+    /// this from a timer.
+    pub fn break_undo_group(&mut self) {
+        self.end_typing();
+    }
+
+    /// Take back the last group of local changes and put the selection
+    /// where it was before them. Returns whether there was one.
+    pub fn undo(&mut self) -> bool {
+        self.end_typing();
+        if !self.doc.undo() {
+            return false;
+        }
+        let step = self.undone.pop().unwrap_or(Step { before: None, after: None });
+        self.restore(step.before.as_ref());
+        self.redone.push(step);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.end_typing();
+        if !self.doc.redo() {
+            return false;
+        }
+        let step = self.redone.pop().unwrap_or(Step { before: None, after: None });
+        self.restore(step.after.as_ref());
+        self.undone.push(step);
+        true
+    }
+
+    /// Run one local change. Typing that follows typing joins its undo
+    /// group, anything else is a group of its own.
+    pub(crate) fn change<R>(
+        &mut self,
+        typing: bool,
+        f: impl FnOnce(&mut Self) -> Result<R, EditorError>,
+    ) -> Result<R, EditorError> {
+        if !(typing && self.typing) {
+            self.doc.close_undo_group();
+        }
+        let before = self.selection();
+        let result = f(self);
+        self.record(before);
+        self.typing = typing;
+        if !typing {
+            self.doc.close_undo_group();
+        }
+        result
+    }
+
+    pub(crate) fn end_typing(&mut self) {
+        self.typing = false;
+        self.doc.close_undo_group();
+    }
+
+    /// Note the selection around the undo group the document just opened
+    /// or extended.
+    fn record(&mut self, before: Option<Selection>) {
+        let (undo, redo) = self.doc.undo_depth();
+        // A new local change empties the redo stack.
+        self.redone.truncate(redo);
+        let after = self.selection();
+        if undo > self.undone.len() {
+            self.undone.resize(undo - 1, Step { before: None, after: None });
+            self.undone.push(Step { before, after });
+        } else {
+            self.undone.truncate(undo);
+            if let Some(step) = self.undone.last_mut() {
+                step.after = after;
+            }
+        }
+    }
+
+    /// Put the selection somewhere without ending an undo group.
+    pub(crate) fn place(&mut self, selection: &Selection) -> Result<(), EditorError> {
+        let mut buffer = BlockBuffer::open(&self.doc, &selection.head)?;
+        self.far_anchor = None;
+        if selection.anchor.block == selection.head.block {
+            let anchor = buffer.parsed().map.to_buffer(selection.anchor.offset, selection.anchor.affinity);
+            let head = buffer.selection().head;
+            buffer.set_selection(&self.doc, BufferSelection { anchor, head })?;
+        } else {
+            self.far_anchor = Some(self.doc.stick(&selection.anchor)?);
+        }
+        self.buffer = Some(buffer);
+        Ok(())
+    }
+
+    pub(crate) fn place_caret(
+        &mut self,
+        block: &folio_model::BlockId,
+        offset: u32,
+    ) -> Result<(), EditorError> {
+        self.place(&Selection::caret(Position::new(block.clone(), offset, Affinity::After)))
+    }
+
+    /// After undo or redo: reopen the buffer, since its block may have
+    /// changed kind or gone, and put the selection back.
+    fn restore(&mut self, selection: Option<&Selection>) {
+        let fallback = self.selection();
+        self.buffer = None;
+        self.far_anchor = None;
+        for selection in selection.into_iter().chain(&fallback) {
+            if self.place(selection).is_ok() && !self.drop_unlisted() {
+                return;
+            }
+        }
+    }
+
+    /// A merge can leave a block in the document that no parent lists, for
+    /// one when it was moved into a block someone else deleted. Such a
+    /// block is not part of the tree, so the caret cannot stay in it.
+    /// Returns whether the buffer was closed.
+    fn drop_unlisted(&mut self) -> bool {
+        let Some(selection) = self.selection() else { return false };
+        let tree = self.doc.tree();
+        if tree.find(&selection.head.block).is_none() {
+            self.buffer = None;
+            self.far_anchor = None;
+            return true;
+        }
+        if tree.find(&selection.anchor.block).is_none() {
+            self.far_anchor = None;
+        }
+        false
+    }
+
+    pub(crate) fn refresh(&mut self) -> Refresh {
         let refresh = self.buffer.as_mut().map_or(Refresh::Unchanged, |buffer| buffer.refresh(&self.doc));
         if refresh == Refresh::Gone {
             self.buffer = None;
+            self.far_anchor = None;
         }
         refresh
     }

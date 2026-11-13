@@ -1,6 +1,6 @@
 [package]
 name = "folio-editor"
-description = "Headless editing state for Folio: the editing session and its block buffer."
+description = "Headless editing for Folio: the editing session, its block buffer, commands and undo."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
