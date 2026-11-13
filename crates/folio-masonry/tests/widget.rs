@@ -488,3 +488,72 @@ fn a_table_is_a_grid_of_cells() {
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/folio-table.png");
     image.save(out).unwrap();
 }
+
+/// The handles next to a table open a menu for a row or a column.
+#[test]
+fn table_handles_open_a_menu() {
+    use folio_editor::{TableAction, TableAxis};
+
+    let mut harness = harness("before\n\n| one | two |\n| --- | --- |\n| three | four |\n\nafter");
+    // No handles while neither the caret nor the pointer is at the table.
+    assert!(harness.root_widget().table_handle_rects().is_empty());
+    let click = |harness: &mut TestHarness<FolioView>, point: Point| {
+        harness.mouse_move(point);
+        harness.mouse_button_press(PointerButton::Primary);
+        harness.mouse_button_release(PointerButton::Primary);
+    };
+    let handle = |harness: &TestHarness<FolioView>, axis: TableAxis, index: usize| {
+        let rects = harness.root_widget().table_handle_rects();
+        rects.into_iter().find(|(a, i, _)| (*a, *i) == (axis, index)).expect("the handle is shown").2.center()
+    };
+
+    // The pointer over the table shows them: two rows and two columns.
+    harness.mouse_move(Point::new(100.0, 90.0));
+    assert_eq!(harness.root_widget().table_handle_rects().len(), 4);
+
+    // The handle of the second column: the caret goes there and the menu
+    // opens.
+    let second = handle(&harness, TableAxis::Column, 1);
+    click(&mut harness, second);
+    assert_eq!(state(&harness), "before\n\n| one | two‸ |\n| --- | --- |\n| three | four |\n\nafter\n");
+    assert_eq!(harness.root_widget().table_menu().axis(), Some(TableAxis::Column));
+    assert_eq!(harness.root_widget().table_menu().items()[0], TableAction::InsertColumnLeft);
+    let image = harness.render();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/folio-table-menu.png");
+    image.save(out).unwrap();
+
+    // Keys walk the menu and Enter runs the item.
+    for _ in 0..5 {
+        named(&mut harness, NamedKey::ArrowDown);
+    }
+    assert_eq!(harness.root_widget().table_menu().items()[5], TableAction::AlignRight);
+    named(&mut harness, NamedKey::Enter);
+    assert!(!harness.root_widget().table_menu().is_open());
+    assert_eq!(state(&harness), "before\n\n| one | two‸ |\n| --- | ---: |\n| three | four |\n\nafter\n");
+    let _ = harness.render();
+
+    // A row handle, and a click on an item of its menu: the second one,
+    // a row below.
+    let row = handle(&harness, TableAxis::Row, 1);
+    click(&mut harness, row);
+    assert_eq!(harness.root_widget().table_menu().axis(), Some(TableAxis::Row));
+    assert_eq!(harness.root_widget().table_menu().items()[1], TableAction::InsertRowBelow);
+    click(&mut harness, row + masonry::kurbo::Vec2::new(40.0, 14.0 + 26.0 + 30.0));
+    assert_eq!(
+        state(&harness),
+        "before\n\n| one | two |\n| --- | ---: |\n| three | four |\n|  | ‸ |\n\nafter\n"
+    );
+
+    // Escape closes the menu, and so does a click elsewhere, which then
+    // means what it always means.
+    let row = handle(&harness, TableAxis::Row, 0);
+    click(&mut harness, row);
+    assert!(harness.root_widget().table_menu().is_open());
+    named(&mut harness, NamedKey::Escape);
+    assert!(!harness.root_widget().table_menu().is_open());
+    click(&mut harness, row);
+    click(&mut harness, Point::new(60.0, 44.0));
+    assert!(!harness.root_widget().table_menu().is_open());
+    assert!(state(&harness).starts_with("befo"), "{}", state(&harness));
+    let _ = harness.render();
+}

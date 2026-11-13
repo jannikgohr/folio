@@ -30,6 +30,8 @@ enum Key {
     DeleteWordLeft,
     Paste(&'static str),
     Cut,
+    /// One of the actions the table menus offer at the caret.
+    Table(usize),
 }
 use Key::*;
 
@@ -64,6 +66,13 @@ fn press(editor: &mut Editor, key: Key) {
             let text = editor.selected_markdown();
             editor.delete_selection().unwrap();
             editor.paste(&text).unwrap();
+        }
+        Table(pick) => {
+            let mut actions = editor.table_actions(folio_editor::TableAxis::Row);
+            actions.extend(editor.table_actions(folio_editor::TableAxis::Column));
+            if !actions.is_empty() {
+                editor.table_run(actions[pick % actions.len()]).unwrap();
+            }
         }
         Undo => drop(editor.undo()),
         Redo => drop(editor.redo()),
@@ -438,6 +447,111 @@ fn rows_and_columns_come_and_go() {
     );
 }
 
+/// The menu behind the handle of a row or a column.
+#[test]
+fn a_table_menu_offers_what_applies() {
+    use folio_editor::TableAction::*;
+    use folio_editor::{TableAxis, TableMenu};
+
+    const TABLE: &str = "| a | b | c |\n| --- | :---: | --- |\n| d | e‸ | f |\n| g | h | i |";
+    let run = |start: &str, actions: &[folio_editor::TableAction]| {
+        let mut editor = load(start);
+        for action in actions {
+            editor.table_run(*action).unwrap();
+            assert!(editor.doc().tree().is_valid(editor.doc().schema()));
+        }
+        show(&editor).trim_end().to_owned()
+    };
+    let editor = load(TABLE);
+    assert_eq!(
+        editor.table_actions(TableAxis::Row),
+        [InsertRowAbove, InsertRowBelow, MoveRowDown, DeleteRow, DeleteTable]
+    );
+    assert_eq!(
+        editor.table_actions(TableAxis::Column),
+        [
+            InsertColumnLeft,
+            InsertColumnRight,
+            MoveColumnLeft,
+            MoveColumnRight,
+            AlignLeft,
+            AlignRight,
+            AlignNone,
+            DeleteColumn,
+            DeleteTable
+        ]
+    );
+    // The head stays the head: nothing goes above it and it does not move
+    // or go.
+    let head = load("| a‸ | b |\n| --- | --- |\n| c | d |");
+    assert_eq!(head.table_actions(TableAxis::Row), [InsertRowBelow, DeleteTable]);
+    assert!(load("text|").table_actions(TableAxis::Row).is_empty());
+
+    assert_eq!(
+        run(TABLE, &[MoveRowDown]),
+        "| a | b | c |\n| --- | :---: | --- |\n| g | h | i |\n| d | e‸ | f |"
+    );
+    assert_eq!(run(TABLE, &[MoveRowDown, MoveRowUp]), TABLE);
+    assert_eq!(run(TABLE, &[MoveRowUp]), TABLE, "the row below the head stays below it");
+    assert_eq!(
+        run(TABLE, &[InsertRowAbove]),
+        "| a | b | c |\n| --- | :---: | --- |\n|  | ‸ |  |\n| d | e | f |\n| g | h | i |"
+    );
+    // A column takes its alignment along.
+    assert_eq!(
+        run(TABLE, &[MoveColumnRight]),
+        "| a | c | b |\n| --- | --- | :---: |\n| d | f | e‸ |\n| g | i | h |"
+    );
+    assert_eq!(
+        run(TABLE, &[MoveColumnLeft]),
+        "| b | a | c |\n| :---: | --- | --- |\n| e‸ | d | f |\n| h | g | i |"
+    );
+    assert_eq!(run(TABLE, &[MoveColumnLeft, MoveColumnLeft]), run(TABLE, &[MoveColumnLeft]));
+    assert_eq!(
+        run(TABLE, &[AlignRight]),
+        "| a | b | c |\n| --- | ---: | --- |\n| d | e‸ | f |\n| g | h | i |"
+    );
+    assert_eq!(run(TABLE, &[AlignNone]), "| a | b | c |\n| --- | --- | --- |\n| d | e‸ | f |\n| g | h | i |");
+    assert_eq!(run(TABLE, &[AlignCenter]), TABLE, "it is centered already");
+    assert_eq!(run(TABLE, &[DeleteTable]), "‸".replace('‸', "|"));
+    assert_eq!(run(&format!("x\n\n{TABLE}\n\ny"), &[DeleteTable]), "x\n\n|\n\ny");
+
+    // Each action is one step for undo.
+    let mut editor = load(TABLE);
+    editor.table_run(MoveColumnRight).unwrap();
+    editor.table_run(AlignLeft).unwrap();
+    assert!(editor.undo() && editor.undo());
+    assert_eq!(show(&editor).trim_end(), TABLE);
+
+    // The menu: a list with a highlight that runs what is picked.
+    let mut editor = load(TABLE);
+    let mut menu = TableMenu::default();
+    menu.open(&editor, TableAxis::Row);
+    assert!(menu.is_open());
+    menu.step(false);
+    assert_eq!(menu.items()[menu.highlight()], DeleteTable);
+    menu.step(true);
+    menu.step(true);
+    menu.step(true);
+    assert_eq!(menu.items()[menu.highlight()], MoveRowDown);
+    menu.commit(&mut editor).unwrap();
+    assert!(!menu.is_open());
+    assert_eq!(show(&editor).trim_end(), run(TABLE, &[MoveRowDown]));
+    menu.open(&load("text|"), TableAxis::Column);
+    assert!(!menu.is_open(), "there is no table");
+
+    // A handle puts the caret into its row or column first.
+    let mut editor = load(TABLE);
+    let table = editor.table_position().unwrap();
+    assert_eq!((table.row, table.column, table.rows, table.columns), (1, 1, 3, 3));
+    assert!(editor.go_to_table_cell(&table.table, 2, 0).unwrap());
+    assert_eq!(
+        show(&editor).trim_end(),
+        "| a | b | c |\n| --- | :---: | --- |\n| d | e | f |\n| g‸ | h | i |"
+    );
+    assert!(!editor.go_to_table_cell(&table.table, 5, 0).unwrap());
+}
+
 #[test]
 fn words_move_select_and_delete() {
     check(&[
@@ -533,6 +647,7 @@ mod random {
             1 => Just(Key::CtrlEnter),
             1 => prop::sample::select(vec!["x", "a\n\n- b\n  - c", "# h", "```\nc\n```\n\n> q", "| t |\n|---|\n| u |"]).prop_map(Key::Paste),
             1 => Just(Key::Cut),
+            1 => (0..32usize).prop_map(Key::Table),
             1 => Just(Key::WordLeft),
             1 => Just(Key::SelectWordRight),
             1 => Just(Key::DeleteWordLeft),

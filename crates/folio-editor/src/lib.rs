@@ -22,3 +22,4 @@ pub use folio_markdown::{InlineSyntax, Syntax};
 pub use host::{Checker, Highlighter, Token};
 pub use search::{FindBar, Match, SearchOptions};
 pub use slash::BlockCommand;
+pub use table::{TableAction, TableAxis, TableMenu, TablePosition};
