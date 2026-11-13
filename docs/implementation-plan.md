@@ -142,7 +142,7 @@ Status: done. The tests of these mindstream-notes plugins run against Folio: aut
 - Block handles with drag to reorder (done: the block under the pointer shows a handle. A drag moves the block with everything below it in front of or behind another block, and a line shows where. A click selects the text of the block. Open: scrolling while a drag is at the edge of the window, and a menu on the handle)
 - Table controls like Milkdown's (done in part: a table shows a handle for each row and column while the caret or the pointer is at it. A handle opens a menu to insert, move and delete rows and columns, to align a column and to delete the table. The widget draws the alignment. Open: dragging a handle to move a row or column, and buttons on the lines between cells)
 - Images and other assets through the host trait (done: the `Assets` trait hands over the pixels of a picture and keeps a file the user brought. The widget draws a picture in the text where its image stands, no wider than the text, and shows the source as well while the caret is at it. `insert_image` and `insert_asset` put an image at the caret. Reading a picture from the clipboard or a dropped file is left to the host)
-- Math with `mitex` and Typst
+- Math with `mitex` and Typst (done: `$x$` in a line is a `math` atom and `$$` lines hold a `math` block, typed and left like code. The widget asks the host's `MathRenderer` for pictures. A formula in a line stands on the line of the text around it. The demo implements the trait with MiTeX and Typst behind the `demo` feature)
 - External file changes diffed into the tree
 - Android `InputConnection` bridge, soft keyboard, touch selection handles
 - A sync example with two processes

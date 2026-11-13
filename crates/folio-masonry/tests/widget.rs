@@ -781,14 +781,16 @@ fn formulas_show_their_pictures() {
     /// twice the size. A formula with `\bad` in it fails.
     struct Bars(Rc<Cell<usize>>);
     impl MathRenderer for Bars {
-        fn render(&self, latex: &str, display: bool, size: f32) -> Result<Formula, String> {
+        fn render(&self, latex: &str, display: bool, size: f32, _: f32) -> Result<Formula, String> {
             self.0.set(self.0.get() + 1);
             if latex.contains("\\bad") {
                 return Err("unknown command: bad".to_owned());
             }
             let (width, height) = (latex.len() as u32 * 20, if display { 80 } else { size as u32 * 2 });
             let rgba = Arc::new([30, 30, 30, 255].repeat((width * height) as usize));
-            Ok(Formula { picture: Picture { width, height, rgba }, scale: 2.0 })
+            // A quarter of a formula in a line hangs below the line.
+            let descent = if display { 0.0 } else { height as f32 / 4.0 };
+            Ok(Formula { picture: Picture { width, height, rgba }, scale: 2.0, descent })
         }
     }
     let calls = Rc::new(Cell::new(0));
@@ -815,6 +817,10 @@ fn formulas_show_their_pictures() {
     let rects = harness.root_widget().picture_rects();
     assert_eq!(rects.len(), 2, "{:?}", shown(&harness));
     assert_eq!((rects[0].width(), rects[0].height()), (30.0, 16.0));
+    // A quarter of it is below the line of the text, which the words
+    // around it stand on.
+    let line_height = 24.0;
+    assert!(rects[0].y1 > 32.0 + line_height - 8.0, "{:?}", rects[0]);
     assert_eq!((rects[1].width(), rects[1].height()), (50.0, 40.0));
     let middle = (rects[1].x0 + rects[1].x1) / 2.0;
     assert!((middle - 250.0).abs() < 30.0, "{:?}", rects[1]);

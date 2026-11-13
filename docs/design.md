@@ -190,7 +190,7 @@ Saving normalizes to one output style. A file may change once when first saved.
 - Link reference definitions are resolved. `[text][label]` comes out as `[text](url)` and the definition is gone.
 - The first row of a table is its head. A cell holds inline content on one line. In a file every pipe in a cell is written `\|`, also inside code, as GFM reads it. Rows that are shorter than the widest one are filled up with empty cells.
 - A list item without text is written `- <br>`.
-- Math is stored as LaTeX. `mitex` converts it to Typst for rendering. A formula that fails to convert shows its source and an error. Until milestone two it is text.
+- Math is stored as LaTeX. In a line of text it is `$x^2$`, an atom, and prices are told apart from formulas the way Pandoc does it: no blank behind the opening sign, none in front of the closing one, and no digit behind it. On lines of its own it stands between two lines of `$$` and is a block of plain text, typed and left like a code block. The host draws formulas through the `MathRenderer` trait. The demo does it with `mitex`, which converts LaTeX to Typst, and Typst itself. A formula that fails shows its source and the reason. A block shows its picture in the middle of the line, and its source with the picture below while the caret is in it.
 - Mermaid blocks are plain code blocks for now.
 
 Inline, any complete HTML tag or comment that is not one of the mark tags is an atom of kind `html` that keeps its source. `<https://example.com>` and `<me@example.com>` are links and are written back the same way. Character references such as `&amp;` and `&#38;` stand for their character.

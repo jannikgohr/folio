@@ -15,6 +15,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
+mod math;
+
 const SAMPLE: &str = include_str!("sample.md");
 
 struct Driver {
@@ -192,6 +194,7 @@ fn main() {
     let view = FolioView::new(open(&markdown), path)
         .with_completions(Notes { folder })
         .with_assets(files)
+        .with_math(math::Typst::new())
         .with_checker(Doubles);
     let editor = WidgetId::next();
     // The view scrolls its own content, so it is the whole window.
