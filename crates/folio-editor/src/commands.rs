@@ -388,7 +388,13 @@ impl Editor {
 
             if row.is(kind::PARAGRAPH) {
                 let typed = editor.buffer.as_ref().map_or("", |buffer| buffer.text()).to_owned();
-                if let Some(info) = typed.strip_prefix("```").filter(|info| !info.contains('`')) {
+                // A fence is three backticks and at most one word, the
+                // language. Anything longer is text that happens to start
+                // with backticks and must not be thrown away.
+                let is_info = |info: &&str| info.chars().all(|c| c.is_alphanumeric() || "_+#.-".contains(c));
+                let at_end =
+                    editor.buffer.as_ref().is_some_and(|buffer| buffer.selection().head == typed.len());
+                if let Some(info) = typed.strip_prefix("```").filter(is_info).filter(|_| at_end) {
                     let mut attrs = Attrs::new();
                     if !info.trim().is_empty() {
                         attrs.insert(attr::INFO.to_owned(), AttrValue::Str(info.trim().to_owned()));
@@ -396,7 +402,7 @@ impl Editor {
                     editor.doc.edit(Origin::Local, |edit| edit.set_inline(&id, &Inline::new()))?;
                     return editor.turn_into_at(row, kind::CODE_BLOCK, attrs);
                 }
-                if matches!(typed.as_str(), "---" | "***" | "___") {
+                if matches!(typed.as_str(), "---" | "***" | "___") && at_end {
                     let new = editor.doc.edit(Origin::Local, |edit| {
                         edit.set_inline(&id, &Inline::new())?;
                         edit.set_kind(&id, kind::DIVIDER)?;
@@ -501,31 +507,78 @@ impl Editor {
         edge.is_some_and(|row| row.id == id)
     }
 
-    /// Make the block the last child of the block before it.
+    /// The selection as it was, after blocks moved. Their ids and texts are
+    /// the same, so the positions still hold.
+    fn keep_selection(&mut self, selection: Option<Selection>) -> Result<()> {
+        match selection {
+            Some(selection) => self.place(&selection),
+            None => Ok(()),
+        }
+    }
+
+    /// The blocks a tree command acts on: the block with the caret, or the
+    /// outermost blocks of a selection across blocks. They are returned
+    /// only when they are siblings.
+    fn selected_roots(&self, outline: &Outline) -> Result<Vec<Row>> {
+        let (start, end) = self.ordered_selection(outline)?;
+        let (first, last) = (outline.find(&start.block)?, outline.find(&end.block)?);
+        let range = &outline.rows[first..=last];
+        let roots: Vec<Row> = range
+            .iter()
+            .filter(|row| {
+                !row.parent.as_ref().is_some_and(|parent| range.iter().any(|other| &other.id == parent))
+            })
+            .cloned()
+            .collect();
+        let siblings = roots.windows(2).all(|pair| pair[0].parent == pair[1].parent);
+        Ok(if siblings { roots } else { Vec::new() })
+    }
+
+    /// Make the block the last child of the block before it. With a
+    /// selection across blocks, all of them move.
     pub fn indent(&mut self) -> Result<()> {
         self.change(false, |editor| {
-            let (id, offset) = editor.caret()?;
+            let selection = editor.selection();
             let outline = Outline::of(&editor.doc);
-            let row = outline.row(&id)?;
-            let Some(previous) = outline.sibling(row, -1) else { return Ok(()) };
+            let roots = editor.selected_roots(&outline)?;
+            let Some(previous) = roots.first().and_then(|row| outline.sibling(row, -1)) else {
+                return Ok(());
+            };
             let schema = editor.doc.schema().clone();
-            if !schema.accepts(&schema.spec(&previous.kind).children, &row.kind) {
+            let accepted = &schema.spec(&previous.kind).children;
+            if !roots.iter().all(|row| schema.accepts(accepted, &row.kind)) {
                 return Ok(());
             }
-            editor
-                .doc
-                .edit(Origin::Local, |edit| edit.move_block(&id, Parent::Block(&previous.id), u32::MAX))?;
-            editor.place_caret(&id, offset)
+            editor.doc.edit(Origin::Local, |edit| {
+                roots
+                    .iter()
+                    .try_for_each(|row| edit.move_block(&row.id, Parent::Block(&previous.id), u32::MAX))
+            })?;
+            editor.keep_selection(selection)
         })
     }
 
-    /// Move the block out of its parent, to right behind it.
+    /// Move the block out of its parent, to right behind it. With a
+    /// selection across blocks, all of them move.
     pub fn outdent(&mut self) -> Result<()> {
         self.change(false, |editor| {
-            let (id, offset) = editor.caret()?;
+            let selection = editor.selection();
             let outline = Outline::of(&editor.doc);
-            editor.outdent_row(&outline, outline.row(&id)?)?;
-            editor.place_caret(&id, offset)
+            let roots = editor.selected_roots(&outline)?;
+            let Some((last, others)) = roots.split_last() else { return Ok(()) };
+            let Some(parent) = last.parent.as_ref().and_then(|parent| outline.row(parent).ok()) else {
+                return Ok(());
+            };
+            // The last one takes the siblings below it along. The others
+            // then go in front of it, back to front.
+            editor.outdent_row(&outline, last)?;
+            editor.doc.edit(Origin::Local, |edit| {
+                others
+                    .iter()
+                    .rev()
+                    .try_for_each(|row| edit.move_block(&row.id, parent.parent(), parent.index + 1))
+            })?;
+            editor.keep_selection(selection)
         })
     }
 
@@ -611,7 +664,7 @@ impl Editor {
     /// whether anything changed.
     pub fn toggle_mark(&mut self, name: &str) -> Result<bool> {
         if !self.has_range() {
-            return Ok(false);
+            return self.toggle_markers(name);
         }
         self.change(false, |editor| {
             let outline = Outline::of(&editor.doc);
@@ -672,6 +725,213 @@ impl Editor {
             editor.refresh();
             Ok(true)
         })
+    }
+
+    /// At a caret, a mark is a pair of markers with the caret between them,
+    /// and what is typed next has the mark. The same key again takes an
+    /// empty pair away.
+    fn toggle_markers(&mut self, name: &str) -> Result<bool> {
+        let marker = match name {
+            folio_model::mark::STRONG => "**",
+            folio_model::mark::EM => "*",
+            folio_model::mark::STRIKE => "~~",
+            folio_model::mark::CODE => "`",
+            _ => return Ok(false),
+        };
+        let buffer = self.buffer.as_ref().ok_or(EditorError::NoFocus)?;
+        if !self.is_rich(buffer.block()) {
+            return Ok(false);
+        }
+        let caret = buffer.selection().head;
+        let text = buffer.text();
+        let empty_pair = text[..caret].ends_with(marker) && text[caret..].starts_with(marker);
+        self.change(false, |editor| {
+            let buffer = editor.buffer.as_mut().ok_or(EditorError::NoFocus)?;
+            if empty_pair {
+                buffer.replace(&mut editor.doc, caret - marker.len()..caret + marker.len(), "")?;
+            } else {
+                buffer.replace(&mut editor.doc, caret..caret, &format!("{marker}{marker}"))?;
+                let inside = crate::BufferSelection::caret(caret + marker.len());
+                buffer.set_selection(&editor.doc, inside)?;
+            }
+            Ok(true)
+        })
+    }
+
+    fn is_rich(&self, id: &BlockId) -> bool {
+        let kind = self.doc.kind(id).unwrap_or_default();
+        text_kind(&self.doc, &kind) == TextKind::Rich
+    }
+
+    /// Tick or clear the box of a task item.
+    pub fn toggle_task(&mut self, id: &BlockId) -> Result<()> {
+        self.change(false, |editor| {
+            let outline = Outline::of(&editor.doc);
+            let row = outline.row(id)?;
+            let Some(AttrValue::Bool(checked)) = row.attrs.get(attr::CHECKED) else { return Ok(()) };
+            let value = Some(AttrValue::Bool(!checked));
+            editor.doc.edit(Origin::Local, |edit| edit.set_attr(id, attr::CHECKED, value))?;
+            Ok(())
+        })
+    }
+
+    /// The selection as Markdown, for the clipboard. Within one block it
+    /// is the text of the buffer. Across blocks it is the blocks, each cut
+    /// to what is selected.
+    pub fn selected_markdown(&self) -> String {
+        let Some(buffer) = self.buffer.as_ref().filter(|_| self.has_range()) else { return String::new() };
+        if self.far_anchor.is_none() {
+            return buffer.text()[buffer.selection().range()].to_owned();
+        }
+        let outline = Outline::of(&self.doc);
+        let Ok((start, end)) = self.ordered_selection(&outline) else { return String::new() };
+        let (Ok(first), Ok(last)) = (outline.find(&start.block), outline.find(&end.block)) else {
+            return String::new();
+        };
+        let blocks: Vec<folio_model::Block> = outline.rows[first..=last]
+            .iter()
+            .enumerate()
+            .map(|(at, row)| {
+                let from = if at == 0 { start.offset } else { 0 };
+                let to = if at == last - first { end.offset } else { u32::MAX };
+                folio_model::Block {
+                    kind: row.kind.clone(),
+                    attrs: row.attrs.clone(),
+                    text: self.doc.inline(&row.id).unwrap_or_default().slice(from..to),
+                    children: Vec::new(),
+                }
+            })
+            .collect();
+        folio_markdown::export(&blocks).trim_end().to_owned()
+    }
+
+    /// Put Markdown from the clipboard at the caret. One paragraph goes
+    /// into the block as text. Anything more splits the block and goes
+    /// between the halves as blocks.
+    pub fn paste(&mut self, markdown: &str) -> Result<()> {
+        if self.has_range() {
+            self.delete_selection()?;
+        }
+        let (id, offset) = self.caret()?;
+        let blocks = folio_markdown::import(markdown);
+        let one_paragraph = matches!(blocks.as_slice(), [block] if block.kind == kind::PARAGRAPH);
+        if blocks.is_empty() || one_paragraph || !self.is_rich(&id) {
+            let text = if self.is_rich(&id) { markdown.trim_end_matches('\n') } else { markdown };
+            return self.change(false, |editor| {
+                let buffer = editor.buffer.as_mut().ok_or(EditorError::NoFocus)?;
+                let range = buffer.selection().range();
+                buffer.replace(&mut editor.doc, range, text)
+            });
+        }
+        self.change(false, |editor| {
+            let outline = Outline::of(&editor.doc);
+            let row = outline.row(&id)?;
+            let content = editor.doc.inline(&id).unwrap_or_default();
+            let (mut head, tail) = (content.slice(0..offset), content.slice(offset..u32::MAX));
+            let mut blocks = blocks;
+            let joins =
+                |block: &folio_model::Block| editor.doc.schema().spec(&block.kind).text == TextKind::Rich;
+            // The first pasted block continues the text in front of the
+            // caret, and the text behind the caret continues the last one.
+            // So cutting text and pasting it back changes nothing.
+            if !head.is_empty() && joins(&blocks[0]) && blocks[0].children.is_empty() {
+                head.append(&blocks.remove(0).text);
+            }
+            if blocks.is_empty() {
+                let seam = head.len();
+                head.append(&tail);
+                editor.doc.edit(Origin::Local, |edit| edit.set_inline(&id, &head))?;
+                return editor.place_caret(&id, seam);
+            }
+            let seam = blocks
+                .last()
+                .filter(|last| joins(last) && last.children.is_empty())
+                .map(|last| last.text.len());
+            if let (Some(_), Some(last)) = (seam, blocks.last_mut()) {
+                last.text.append(&tail);
+            }
+            let keep = !head.is_empty() || !row.children.is_empty();
+            let (caret, at) = editor.doc.edit(Origin::Local, |edit| {
+                let mut index = row.index + 1;
+                let mut last = None;
+                for block in &blocks {
+                    last = Some(edit.insert_tree(row.parent(), index, block)?);
+                    index += 1;
+                }
+                let tail_block = match seam {
+                    Some(_) => None,
+                    None if tail.is_empty() => None,
+                    None => Some(edit.insert_block(row.parent(), index, successor(row, tail.clone()))?),
+                };
+                if keep {
+                    edit.set_inline(&id, &head)?;
+                } else {
+                    // Nothing stands in front of the caret, so the pasted
+                    // blocks take the place of this one.
+                    edit.remove_block(&id)?;
+                }
+                Ok::<_, EditorError>(match (seam, last, tail_block) {
+                    (Some(seam), Some(last), _) => (last, seam),
+                    (None, _, Some(tail)) => (tail, 0),
+                    (None, Some(last), None) => (last, u32::MAX),
+                    (_, None, _) => (id.clone(), head.len()),
+                })
+            })?;
+            editor.place_caret(&caret, at)
+        })
+    }
+
+    /// Move the head of the selection to the next word boundary.
+    pub fn move_word(&mut self, forward: bool, extend: bool) -> Result<()> {
+        let buffer = self.buffer.as_ref().ok_or(EditorError::NoFocus)?;
+        let own = buffer.selection();
+        let Some(head) = word_boundary(buffer.text(), own.head, forward) else {
+            return self.move_caret(forward, extend);
+        };
+        if !extend {
+            self.far_anchor = None;
+        }
+        let anchor = if extend { own.anchor } else { head };
+        self.end_typing();
+        let buffer = self.buffer.as_mut().ok_or(EditorError::NoFocus)?;
+        buffer.set_selection(&self.doc, crate::BufferSelection { anchor, head })
+    }
+
+    /// Delete from the caret to the next word boundary, or the selection.
+    pub fn delete_word(&mut self, forward: bool) -> Result<()> {
+        if self.has_range() {
+            return self.delete_selection();
+        }
+        let buffer = self.buffer.as_ref().ok_or(EditorError::NoFocus)?;
+        let caret = buffer.selection().head;
+        let Some(to) = word_boundary(buffer.text(), caret, forward) else {
+            return if forward { self.delete() } else { self.backspace() };
+        };
+        self.change(false, |editor| {
+            let buffer = editor.buffer.as_mut().ok_or(EditorError::NoFocus)?;
+            buffer.replace(&mut editor.doc, caret.min(to)..caret.max(to), "")
+        })
+    }
+
+    /// Select the word the caret is in or next to.
+    pub fn select_word(&mut self) -> Result<()> {
+        let buffer = self.buffer.as_ref().ok_or(EditorError::NoFocus)?;
+        let (text, caret) = (buffer.text(), buffer.selection().head);
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let start = text[..caret]
+            .char_indices()
+            .rev()
+            .take_while(|(_, c)| is_word(*c))
+            .last()
+            .map_or(caret, |(at, _)| at);
+        let end = caret + text[caret..].find(|c: char| !is_word(c)).unwrap_or(text.len() - caret);
+        self.set_selection(crate::BufferSelection { anchor: start, head: end })
+    }
+
+    /// Select the whole block the caret is in.
+    pub fn select_block(&mut self) -> Result<()> {
+        let len = self.buffer.as_ref().ok_or(EditorError::NoFocus)?.text().len();
+        self.set_selection(crate::BufferSelection { anchor: 0, head: len })
     }
 
     /// Markdown typed at the start of a block changes the block: `# `
@@ -742,5 +1002,30 @@ fn remove_keeping_children(edit: &mut folio_model::Edit<'_>, row: &Row) -> Resul
     match edit.remove_block(&row.id) {
         Ok(()) | Err(folio_model::ModelError::UnknownBlock(_)) => Ok(()),
         Err(error) => Err(error.into()),
+    }
+}
+
+/// The next word boundary from `from` in a direction, or `None` at the edge
+/// of the text.
+fn word_boundary(text: &str, from: usize, forward: bool) -> Option<usize> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    if forward {
+        let rest = &text[from..];
+        if rest.is_empty() {
+            return None;
+        }
+        let Some(gap) = rest.find(is_word) else { return Some(text.len()) };
+        let word = rest[gap..].find(|c: char| !is_word(c)).unwrap_or(rest.len() - gap);
+        Some(from + gap + word)
+    } else {
+        let rest = &text[..from];
+        if rest.is_empty() {
+            return None;
+        }
+        let Some(end) = rest.rfind(is_word) else { return Some(0) };
+        let start = rest[..end]
+            .rfind(|c: char| !is_word(c))
+            .map_or(0, |at| at + rest[at..].chars().next().map_or(1, char::len_utf8));
+        Some(start)
     }
 }

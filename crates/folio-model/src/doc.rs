@@ -1,6 +1,6 @@
 //! The document: a Yrs doc holding a flat block map and child id arrays.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -457,21 +457,16 @@ impl Edit<'_> {
         }
     }
 
-    /// Whether `id` is `ancestor` or sits somewhere below it.
+    /// Whether `id` is `ancestor` or sits somewhere below it in the
+    /// repaired tree. The stored child lists can say otherwise after
+    /// concurrent moves, and readers never see those.
     fn is_within(&self, id: &BlockId, ancestor: &BlockId) -> bool {
-        let mut pending = vec![ancestor.clone()];
-        let mut seen = HashSet::new();
-        while let Some(current) = pending.pop() {
-            if &current == id {
-                return true;
-            }
-            if seen.insert(current.clone())
-                && let Ok(children) = self.children(Parent::Block(&current))
-            {
-                pending.extend(read_ids(&self.txn, &children));
-            }
+        if id == ancestor {
+            return true;
         }
-        false
+        let tree = self.tree();
+        let Some(node) = tree.find(ancestor) else { return false };
+        Tree { blocks: node.children.clone() }.find(id).is_some()
     }
 }
 
