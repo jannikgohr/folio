@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
+use crate::block::Block;
 use crate::inline::Inline;
 use crate::schema::{Children, Schema, TextKind};
 
@@ -104,6 +105,11 @@ impl Tree {
             stack.extend(node.children.iter().rev());
             Some(node)
         })
+    }
+
+    /// The tree without ids and repair flags.
+    pub fn to_blocks(&self) -> Vec<Block> {
+        self.blocks.iter().map(Block::from).collect()
     }
 
     pub fn find(&self, id: &BlockId) -> Option<&Node> {
