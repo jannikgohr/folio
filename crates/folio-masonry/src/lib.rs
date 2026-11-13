@@ -17,7 +17,9 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use folio_editor::{BufferSelection, CompletionMenu, CompletionSource, Editor, FindBar, Selection};
+use folio_editor::{
+    BufferSelection, CompletionMenu, CompletionSource, Editor, FindBar, Highlighter, Selection, Token,
+};
 use folio_markdown::{attr, import, save};
 use folio_model::{
     Affinity, AttrValue, BlockId, Doc, IdMap, Inline, MarkValue, Node, Origin, Parent, Position, Schema,
@@ -55,12 +57,28 @@ const SCROLLBAR: f64 = 10.0;
 const DIM: usize = 1;
 const LINK: usize = 2;
 
-fn brushes() -> [Brush; 3] {
+fn brushes() -> [Brush; 8] {
     [
         Color::from_rgb8(0x22, 0x24, 0x2a).into(),
         Color::from_rgb8(0xa0, 0xa4, 0xad).into(),
         Color::from_rgb8(0x1f, 0x5f, 0xd0).into(),
+        // The colors of code, in the order of `token_brush`.
+        Color::from_rgb8(0xa6, 0x26, 0xa4).into(),
+        Color::from_rgb8(0x2f, 0x86, 0x3d).into(),
+        Color::from_rgb8(0x8a, 0x8f, 0x98).into(),
+        Color::from_rgb8(0xb7, 0x6b, 0x01).into(),
+        Color::from_rgb8(0x0b, 0x6e, 0x99).into(),
     ]
+}
+
+fn token_brush(token: Token) -> usize {
+    match token {
+        Token::Keyword => 3,
+        Token::String => 4,
+        Token::Comment => 5,
+        Token::Number => 6,
+        Token::Name => 7,
+    }
 }
 
 /// What the widget tells its host.
@@ -95,6 +113,8 @@ struct Row {
     content: Inline,
     /// Code, raw source and frontmatter stand on a shaded background.
     shaded: bool,
+    /// The info string of a code block, for the highlighter.
+    info: Option<String>,
     divider: bool,
     marker: Marker,
     /// The level of a heading.
@@ -178,6 +198,8 @@ pub struct FolioView {
     /// shows it.
     source: Option<Box<dyn CompletionSource>>,
     menu: CompletionMenu,
+    /// What colors code blocks, if the host has something.
+    highlighter: Option<Box<dyn Highlighter>>,
     /// The accessibility node of each block on the screen, and Parley's
     /// record of the text runs below it.
     access: HashMap<BlockId, (NodeId, LayoutAccessibility)>,
@@ -211,6 +233,7 @@ impl FolioView {
             actions: Vec::new(),
             find: None,
             source: None,
+            highlighter: None,
             menu: CompletionMenu::default(),
             access: HashMap::new(),
             laid_out: 0,
@@ -221,6 +244,21 @@ impl FolioView {
     pub fn with_completions(mut self, source: impl CompletionSource + 'static) -> Self {
         self.source = Some(Box::new(source));
         self
+    }
+
+    /// Color code blocks with the host's highlighter.
+    pub fn with_highlighter(mut self, highlighter: impl Highlighter + 'static) -> Self {
+        self.highlighter = Some(Box::new(highlighter));
+        self
+    }
+
+    /// The styles of every block that is laid out, top to bottom.
+    pub fn shown_styles(&self) -> Vec<&[(Range<usize>, Style)]> {
+        self.rows
+            .iter()
+            .filter_map(|row| self.laid.get(&row.id))
+            .map(|laid| laid.shown.styles.as_slice())
+            .collect()
     }
 
     /// The completion menu.
@@ -291,6 +329,7 @@ impl FolioView {
                 Style::Dim => StyleProperty::Brush(BrushIndex(DIM)),
                 Style::Link => StyleProperty::Brush(BrushIndex(LINK)),
                 Style::Composing => StyleProperty::Underline(true),
+                Style::Code(token) => StyleProperty::Brush(BrushIndex(token_brush(*token))),
             };
             builder.push(property, range.clone());
         }
@@ -350,6 +389,10 @@ impl FolioView {
                 text,
                 content: node.text.clone(),
                 shaded: matches!(node.kind.as_str(), kind::CODE_BLOCK | kind::OPAQUE | kind::FRONTMATTER),
+                info: (node.kind == kind::CODE_BLOCK).then(|| match node.attrs.get(attr::INFO) {
+                    Some(AttrValue::Str(info)) => info.clone(),
+                    _ => String::new(),
+                }),
                 divider: node.kind == kind::DIVIDER,
                 marker: match node.attrs.get(attr::CHECKED) {
                     _ if !is_item => Marker::None,
@@ -399,6 +442,22 @@ impl FolioView {
         }
         if row.level.is_some() {
             shown.styles.push((0..shown.text.len(), Style::Bold));
+        }
+        if let (Some(highlighter), Some(info)) = (&self.highlighter, &row.info) {
+            // Code is shown as it is, so the ranges fit the shown text.
+            let mut end = 0;
+            let mut tokens = highlighter.highlight(info, &shown.text);
+            tokens.sort_by_key(|(range, _)| range.start);
+            for (range, token) in tokens {
+                let fits = range.start >= end
+                    && range.end <= shown.text.len()
+                    && shown.text.is_char_boundary(range.start)
+                    && shown.text.is_char_boundary(range.end);
+                if fits && !range.is_empty() {
+                    end = range.end;
+                    shown.styles.push((range, Style::Code(token)));
+                }
+            }
         }
         shown
     }

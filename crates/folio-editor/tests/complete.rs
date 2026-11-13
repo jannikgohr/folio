@@ -11,7 +11,7 @@ impl CompletionSource for Host {
     fn items(&self, kind: TriggerKind, query: &str) -> Vec<CompletionItem> {
         let (names, link): (&[&str], fn(&str) -> String) = match kind {
             TriggerKind::Wikilink => (&["Garden", "Garlic", "Notes"], |name| format!("[[{name}]]")),
-            TriggerKind::Mention => (&["alice", "bob"], |name| format!("[@{name}](user:{name})")),
+            TriggerKind::Mention => (&["alice", "bob"], |name| format!("@{name} ")),
         };
         names
             .iter()
@@ -97,8 +97,7 @@ fn a_picked_item_replaces_the_trigger() {
     typed(&mut editor, &mut menu, "@b");
     assert_eq!(labels(&menu), ["bob"]);
     assert!(menu.commit(&mut editor).unwrap());
-    assert_eq!(buffer(&editor), "ping [@bob](user:bob)|");
-    assert_eq!(show(&editor), "ping [@bob|](user:bob)\n", "a scenario shows the caret with its text");
+    assert_eq!(show(&editor), "ping @bob |\n");
     assert!(!menu.commit(&mut editor).unwrap(), "nothing is open");
 }
 

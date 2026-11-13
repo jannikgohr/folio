@@ -355,3 +355,33 @@ fn the_completion_menu_offers_what_the_host_knows() {
     named(&mut harness, NamedKey::Enter);
     assert_eq!(harness.root_widget().editor().doc().tree().blocks.len(), 2);
 }
+
+#[test]
+fn the_hosts_highlighter_colors_code() {
+    use folio_editor::{Highlighter, Token};
+    use folio_masonry::Style;
+
+    /// Knows one keyword of one language.
+    struct Tiny;
+    impl Highlighter for Tiny {
+        fn highlight(&self, info: &str, code: &str) -> Vec<(std::ops::Range<usize>, Token)> {
+            let mut tokens = vec![(900..901, Token::Number)];
+            if info == "rust" {
+                tokens.extend(code.match_indices("fn").map(|(at, _)| (at..at + 2, Token::Keyword)));
+            }
+            tokens
+        }
+    }
+    let view = FolioView::new(open("text\n\n```rust\nfn a() {}\nfn b() {}\n```\n\n```\nfn c\n```"), None);
+    let view = NewWidget::new(view.with_highlighter(Tiny));
+    let mut harness = TestHarness::create_with_size(default_property_set(), view, Size::new(500.0, 400.0));
+    let _ = harness.render();
+    let root = harness.root_widget();
+    let styles = root.shown_styles();
+    let keywords = |index: usize| {
+        styles[index].iter().filter(|(_, style)| *style == Style::Code(Token::Keyword)).count()
+    };
+    // Two in the Rust block, none in the block without a language, and the
+    // range outside the code is ignored.
+    assert_eq!((keywords(0), keywords(1), keywords(2)), (0, 2, 0));
+}

@@ -423,8 +423,8 @@ fn arb_atom() -> impl Strategy<Value = Atom> {
         }
     });
     let other = (
-        "(math|wikilink|image|html)",
-        prop::collection::btree_map("(source|[a-c])", "(<br>|</em>|[a-b<>&\"]{0,3})", 0..3),
+        "(math|wikilink|image|html|mention)",
+        prop::collection::btree_map("(source|user|[a-c])", "(<br>|</em>|bob|a.b|[a-b<>&\"]{0,3})", 0..3),
     )
         .prop_map(|(kind, attrs)| Atom { kind, attrs });
     prop_oneof![wikilink, image, other]
@@ -452,6 +452,7 @@ fn arb_inline() -> impl Strategy<Value = Inline> {
 const TYPED: &str = concat!(
     "([ab *_~`\\[\\]()!\\\\|é<>/&;#1]|<em>|</em>|<strong>|</strong>|<code>|</code>|</span>",
     "|&amp;|&NotEqualTilde;|&#x41;|<br>|<!-- c -->|<https://a.b>|<a@b.c>|<a href=\"x\">",
+    "|@a|@|a@b|@a.b.|\\\\@",
     "|<span data-mark=\"note\">|<span data-mark=\"note\" data-k=\"a&amp;\">",
     "|<span data-atom=\"math\" data-src=\"x\"></span>){0,24}",
 );
@@ -509,4 +510,29 @@ fn many_unmatched_markers_parse_in_linear_time() {
     }
     // Quadratic time would take minutes here, even with optimizations.
     assert!(start.elapsed().as_secs() < 20, "took {:?}", start.elapsed());
+}
+
+#[test]
+fn an_at_sign_in_front_of_a_name_is_a_mention() {
+    let cases = [
+        ("@alice", "<mention user=alice>"),
+        ("hi @bob-2.", "hi |<mention user=bob-2>|."),
+        ("(@a_b) **@c**", "(|<mention user=a_b>|) |<mention user=c>{strong}"),
+        // Inside a word it is an email address or the like.
+        ("mail@example.com", "mail@example.com"),
+        ("@ alone, @- and @", "@ alone, @- and @"),
+        (r"\@alice", "@alice"),
+        ("`@alice`", "@alice{code}"),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(parsed(src), expected, "parsing {src:?}");
+    }
+    let mut mention = Inline::new();
+    mention.push_atom(Atom::new("mention").with("user", "alice"), &Marks::new());
+    assert_eq!(serialize_inline(&mention), "@alice");
+    // Text that only looks like a mention is escaped, and a mention that
+    // would run into the next word is written the long way.
+    assert_eq!(serialize_inline(&Inline::plain("@alice")), r"\@alice");
+    mention.push_text("x", &Marks::new());
+    assert_eq!(serialize_inline(&mention), r#"<span data-atom="mention" data-user="alice"></span>x"#);
 }
