@@ -17,7 +17,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use folio_editor::{BufferSelection, Editor, FindBar, Selection};
+use folio_editor::{BufferSelection, CompletionMenu, CompletionSource, Editor, FindBar, Selection};
 use folio_markdown::{attr, import, save};
 use folio_model::{
     Affinity, AttrValue, BlockId, Doc, IdMap, Inline, MarkValue, Node, Origin, Parent, Position, Schema,
@@ -174,6 +174,10 @@ pub struct FolioView {
     actions: Vec<FolioAction>,
     /// The find bar, while it is open. It takes the keyboard.
     find: Option<FindBar>,
+    /// What the host offers for wikilinks and mentions, and the menu that
+    /// shows it.
+    source: Option<Box<dyn CompletionSource>>,
+    menu: CompletionMenu,
     /// The accessibility node of each block on the screen, and Parley's
     /// record of the text runs below it.
     access: HashMap<BlockId, (NodeId, LayoutAccessibility)>,
@@ -206,9 +210,22 @@ impl FolioView {
             copied: None,
             actions: Vec::new(),
             find: None,
+            source: None,
+            menu: CompletionMenu::default(),
             access: HashMap::new(),
             laid_out: 0,
         }
+    }
+
+    /// Offer completions for `[[` and `@` from what the host knows.
+    pub fn with_completions(mut self, source: impl CompletionSource + 'static) -> Self {
+        self.source = Some(Box::new(source));
+        self
+    }
+
+    /// The completion menu.
+    pub fn menu(&self) -> &CompletionMenu {
+        &self.menu
     }
 
     pub fn editor(&self) -> &Editor {
@@ -751,6 +768,28 @@ impl FolioView {
         if let Some(handled) = self.find_key(key, shift, command, alt) {
             return handled;
         }
+        // An open menu takes the keys that walk it and pick from it.
+        if self.menu.is_open() {
+            let picked = match key {
+                Key::Named(NamedKey::Escape) => {
+                    self.menu.dismiss(&mut self.editor);
+                    return true;
+                }
+                Key::Named(NamedKey::ArrowDown | NamedKey::ArrowUp) if !self.menu.items().is_empty() => {
+                    self.menu.step(*key == Key::Named(NamedKey::ArrowDown));
+                    return true;
+                }
+                Key::Named(NamedKey::Enter | NamedKey::Tab) if !self.menu.items().is_empty() => {
+                    self.menu.commit(&mut self.editor).map(drop)
+                }
+                _ => Ok(()),
+            };
+            let was_pick = matches!(key, Key::Named(NamedKey::Enter | NamedKey::Tab));
+            if was_pick && !self.menu.items().is_empty() {
+                self.report(picked);
+                return true;
+            }
+        }
         let keep_column = matches!(key, Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown));
         if !keep_column {
             self.column = None;
@@ -843,6 +882,9 @@ impl FolioView {
         if let Some(bar) = &mut self.find {
             // The document may have changed under the matches.
             bar.search(&self.editor);
+        }
+        if let Some(source) = &self.source {
+            self.menu.update(&self.editor, source.as_ref());
         }
         self.refresh(ctx);
         if let Some(caret) = self.caret_rect() {
@@ -1205,6 +1247,37 @@ impl Widget for FolioView {
         }
         if focused && let Some(caret) = self.caret_rect() {
             fill(scene, accent, caret);
+        }
+        if let (true, Some(caret)) = (self.menu.is_open() && !self.menu.items().is_empty(), self.caret_rect())
+        {
+            // The completion menu, below the caret. It shows a window of
+            // eight items around the highlighted one.
+            let items = self.menu.items();
+            let first = self.menu.highlight().saturating_sub(7).min(items.len().saturating_sub(8));
+            let shown = &items[first..items.len().min(first + 8)];
+            let (width, row) = (280.0_f64.min(self.size.width - 24.0), LINE + 4.0);
+            let x = caret.x0.min(self.size.width - width - 12.0).max(8.0);
+            let height = row * shown.len() as f64 + 8.0;
+            // Above the caret when there is no room below.
+            let y = if caret.y1 + height + 6.0 > self.size.height {
+                caret.y0 - height - 6.0
+            } else {
+                caret.y1 + 6.0
+            };
+            let panel = Rect::new(x, y, x + width, y + height);
+            scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &panel.to_rounded_rect(6.0));
+            scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, line, None, &panel.to_rounded_rect(6.0));
+            let (fcx, lcx) = ctx.text_contexts();
+            for (index, item) in shown.iter().enumerate() {
+                let top = y + 4.0 + row * index as f64;
+                if first + index == self.menu.highlight() {
+                    let band = Rect::new(x + 4.0, top, x + width - 4.0, top + row);
+                    let color = Color::from_rgb8(0xe3, 0xed, 0xfd);
+                    scene.fill(Fill::NonZero, Affine::IDENTITY, color, None, &band.to_rounded_rect(4.0));
+                }
+                let layout = Self::text_layout(fcx, lcx, &item.label, 14.0, &[], width - 24.0);
+                render_text(scene, Affine::translate((x + 12.0, top + 3.0)), &layout, &brushes, true);
+            }
         }
         if let Some(bar) = &self.find {
             // The bar itself: two lines in a box at the top right.
