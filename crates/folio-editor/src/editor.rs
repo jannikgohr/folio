@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use folio_markdown::Syntax;
 use folio_model::{Affinity, Doc, Edit, Origin, Position, StickyPosition};
 
 use crate::buffer::{BlockBuffer, BufferSelection, EditorError, Refresh};
@@ -40,6 +41,8 @@ struct Step {
 /// step.
 pub struct Editor {
     pub(crate) doc: Doc,
+    /// The inline syntax of the buffer, the clipboard and files.
+    pub(crate) syntax: Syntax,
     /// The buffer of the block that holds the head of the selection.
     pub(crate) buffer: Option<BlockBuffer>,
     /// The anchor of the selection when it is in another block than the
@@ -60,9 +63,17 @@ pub struct Editor {
 }
 
 impl Editor {
+    /// An editor with the standard inline syntax.
     pub fn new(doc: Doc) -> Self {
+        Editor::with_syntax(doc, Syntax::standard())
+    }
+
+    /// An editor whose text is read and written with `syntax`. The host
+    /// uses the same syntax for the files of the document.
+    pub fn with_syntax(doc: Doc, syntax: Syntax) -> Self {
         Editor {
             doc,
+            syntax,
             buffer: None,
             far_anchor: None,
             undone: Vec::new(),
@@ -72,6 +83,10 @@ impl Editor {
             dismissed: std::cell::RefCell::new(None),
             diagnostics: Vec::new(),
         }
+    }
+
+    pub fn syntax(&self) -> &Syntax {
+        &self.syntax
     }
 
     /// Turn the pairing of brackets on or off. It is on at the start: `(`,
@@ -238,7 +253,7 @@ impl Editor {
 
     /// Put the selection somewhere without ending an undo group.
     pub(crate) fn place(&mut self, selection: &Selection) -> Result<(), EditorError> {
-        let mut buffer = BlockBuffer::open(&self.doc, &selection.head)?;
+        let mut buffer = BlockBuffer::open(&self.doc, &selection.head, &self.syntax)?;
         self.far_anchor = None;
         if selection.anchor.block == selection.head.block {
             let anchor = buffer.parsed().map.to_buffer(selection.anchor.offset, selection.anchor.affinity);

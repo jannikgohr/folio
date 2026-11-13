@@ -9,7 +9,8 @@
 //! serializer falls back to these where the markers cannot say what it
 //! needs, so every content has a spelling.
 //!
-//! `@name` at the start of a word is a mention.
+//! Syntax beyond that, such as `[[wikilinks]]` and `@mentions`, comes from
+//! the rules of a [`Syntax`].
 //!
 //! Any other complete HTML tag or comment, and a tag from the list above
 //! that finds no partner, is an atom that keeps its source.
@@ -24,6 +25,7 @@ use folio_model::{Atom, Inline, MarkValue, Marks, is_name, mark};
 use super::atom;
 use super::entity::{decode, entity};
 use super::map::{OffsetMap, UnitSpan};
+use super::syntax::Syntax;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConstructKind {
@@ -110,14 +112,32 @@ pub fn parse_plain(src: &str) -> ParsedInline {
     }
 }
 
+/// Parse the inline source of a block with the standard syntax.
 pub fn parse_inline(src: &str) -> ParsedInline {
-    parse_inline_with(src, &LinkRefs::default())
+    parse(src, &LinkRefs::default(), Syntax::standard_ref())
 }
 
 /// Parse inline content from a file. `[text][label]`, `[label][]` and
 /// `[label]` become links where `refs` defines the label.
 pub fn parse_inline_with(src: &str, refs: &LinkRefs) -> ParsedInline {
-    let mut parser = Parser { src, refs, items: Vec::new(), escapes: Vec::new(), entities: Vec::new() };
+    parse(src, refs, Syntax::standard_ref())
+}
+
+impl Syntax {
+    /// Parse the inline source of a block.
+    pub fn parse_inline(&self, src: &str) -> ParsedInline {
+        parse(src, &LinkRefs::default(), self)
+    }
+
+    /// Parse inline content from a file, see [`parse_inline_with`].
+    pub fn parse_inline_with(&self, src: &str, refs: &LinkRefs) -> ParsedInline {
+        parse(src, refs, self)
+    }
+}
+
+pub(crate) fn parse(src: &str, refs: &LinkRefs, syntax: &Syntax) -> ParsedInline {
+    let mut parser =
+        Parser { src, refs, syntax, items: Vec::new(), escapes: Vec::new(), entities: Vec::new() };
     parser.scan();
     let nodes = process_emphasis(src, parser.items);
 
@@ -243,6 +263,7 @@ fn is_punctuation(c: char) -> bool {
 struct Parser<'a> {
     src: &'a str,
     refs: &'a LinkRefs,
+    syntax: &'a Syntax,
     items: Vec<Item>,
     escapes: Vec<Range<usize>>,
     entities: Vec<Range<usize>>,
@@ -287,6 +308,12 @@ impl Parser<'_> {
     fn scan(&mut self) {
         let mut i = 0;
         while let Some(byte) = self.byte(i) {
+            // A rule of the syntax goes before Markdown.
+            if let Some((atom, end)) = self.syntax.read(self.src, i) {
+                self.items.push(Item::Node(Node::Atom { atom, src: i..end }));
+                i = end;
+                continue;
+            }
             match byte {
                 b'\\' if self.escaped(i).is_some() => {
                     self.push_unit(self.escaped(i).unwrap(), i..i + 2);
@@ -304,17 +331,6 @@ impl Parser<'_> {
                         i += 1;
                     }
                 },
-                b'@' => match self.mention(i) {
-                    Some(end) => {
-                        let atom = Atom::new(atom::MENTION).with("user", &self.src[i + 1..end]);
-                        self.items.push(Item::Node(Node::Atom { atom, src: i..end }));
-                        i = end;
-                    }
-                    None => {
-                        self.push_unit('@', i..i + 1);
-                        i += 1;
-                    }
-                },
                 b'`' => i = self.code_span(i),
                 b'*' | b'_' | b'~' => {
                     let len = self.run_len(i, byte);
@@ -326,21 +342,12 @@ impl Parser<'_> {
                     }
                     i += len;
                 }
-                b'[' => match self.wikilink(i) {
-                    Some((atom, end)) => {
-                        self.items.push(Item::Node(Node::Atom { atom, src: i..end }));
-                        i = end;
-                    }
-                    None => {
-                        self.items.push(Item::Bracket(Bracket {
-                            range: i..i + 1,
-                            image: false,
-                            active: true,
-                        }));
-                        i += 1;
-                    }
-                },
-                b'!' if self.byte(i + 1) == Some(b'[') && self.wikilink(i + 1).is_none() => {
+                b'[' => {
+                    self.items.push(Item::Bracket(Bracket { range: i..i + 1, image: false, active: true }));
+                    i += 1;
+                }
+                // Not where a rule reads the bracket as its own.
+                b'!' if self.byte(i + 1) == Some(b'[') && self.syntax.read(self.src, i + 1).is_none() => {
                     self.items.push(Item::Bracket(Bracket { range: i..i + 2, image: true, active: true }));
                     i += 2;
                 }
@@ -424,25 +431,6 @@ impl Parser<'_> {
             _ => (left, right),
         };
         Delim { ch, range: start..start + len, orig: len, can_open, can_close }
-    }
-
-    /// The end of the mention that starts with the `@` at `start`: a user
-    /// name of letters, digits, `_`, `-` and `.` behind an `@` that starts
-    /// a word. An `@` inside a word is an email address or the like.
-    fn mention(&self, start: usize) -> Option<usize> {
-        let before = self.src[..start].chars().next_back();
-        if !before.is_none_or(|c| c.is_whitespace() || "([{\"'>*_~".contains(c)) {
-            return None;
-        }
-        let name = &self.src[start + 1..];
-        let len = name
-            .char_indices()
-            .find(|(_, c)| !(c.is_alphanumeric() || "_-.".contains(*c)))
-            .map_or(name.len(), |(at, _)| at);
-        // A dot or a dash at the end is punctuation behind the name.
-        let name = name[..len].trim_end_matches(['.', '-']);
-        let starts_right = name.chars().next().is_some_and(char::is_alphanumeric);
-        (starts_right && name.chars().count() <= 64).then_some(start + 1 + name.len())
     }
 
     /// Handle a `<` that starts none of the tags that stand for marks: an
@@ -567,41 +555,6 @@ impl Parser<'_> {
             close: range,
             children,
         }));
-    }
-
-    /// Parse `[[target]]` or `[[target|label]]` at `start`.
-    fn wikilink(&self, start: usize) -> Option<(Atom, usize)> {
-        let body = self.src.get(start..)?.strip_prefix("[[")?;
-        // The target, then the label once a pipe has been seen.
-        let (mut target, mut label) = (String::new(), None::<String>);
-        let mut chars = body.char_indices().peekable();
-        while let Some((offset, c)) = chars.next() {
-            let in_label = label.is_some();
-            let part = label.as_mut().unwrap_or(&mut target);
-            match c {
-                '\\' => match chars.peek() {
-                    Some(&(_, next)) if matches!(next, '\\' | '[' | ']' | '|') => {
-                        part.push(next);
-                        chars.next();
-                    }
-                    _ => part.push('\\'),
-                },
-                ']' => {
-                    if !matches!(chars.peek(), Some(&(_, ']'))) || target.is_empty() {
-                        return None;
-                    }
-                    let mut atom = Atom::new(atom::WIKILINK).with("target", target);
-                    if let Some(label) = label.filter(|label| !label.is_empty()) {
-                        atom = atom.with("label", label);
-                    }
-                    return Some((atom, start + 2 + offset + 2));
-                }
-                '[' | '\n' => return None,
-                '|' if !in_label => label = Some(String::new()),
-                c => part.push(c),
-            }
-        }
-        None
     }
 
     /// Handle a `]` at `at`. Returns where to continue.

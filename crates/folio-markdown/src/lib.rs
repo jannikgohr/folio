@@ -16,3 +16,4 @@ pub use inline::parse::{
     Construct, ConstructKind, LinkRefs, ParsedInline, parse_inline, parse_inline_with, parse_plain,
 };
 pub use inline::serialize::serialize_inline;
+pub use inline::syntax::{InlineSyntax, Mentions, Syntax, Wikilinks};

@@ -15,5 +15,6 @@ pub use buffer::{BlockBuffer, BufferSelection, EditorError, Refresh};
 pub use complete::{CompletionItem, CompletionMenu, CompletionSource, Trigger, TriggerKind, find_trigger};
 pub use diagnostics::{ATOM, Diagnostic, Finding, Segment, Severity};
 pub use editor::{Editor, Selection};
+pub use folio_markdown::{InlineSyntax, Syntax};
 pub use host::{Checker, Highlighter, Token};
 pub use search::{FindBar, Match, SearchOptions};

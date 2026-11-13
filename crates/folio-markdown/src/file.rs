@@ -7,8 +7,8 @@ use std::path::Path;
 
 use folio_model::Block;
 
-use crate::block::export::{ExportError, export_checked};
-use crate::block::import::import;
+use crate::block::export::ExportError;
+use crate::inline::syntax::Syntax;
 
 #[derive(Debug)]
 pub enum SaveError {
@@ -30,7 +30,7 @@ impl std::error::Error for SaveError {}
 
 /// Read a Markdown file.
 pub fn load(path: &Path) -> io::Result<Vec<Block>> {
-    Ok(import(&fs::read_to_string(path)?))
+    Syntax::standard_ref().load(path)
 }
 
 /// Write blocks to a Markdown file.
@@ -39,7 +39,23 @@ pub fn load(path: &Path) -> io::Result<Vec<Block>> {
 /// found to hold the same blocks. On any error the file on disk is the one
 /// from before.
 pub fn save(path: &Path, blocks: &[Block]) -> Result<(), SaveError> {
-    let markdown = export_checked(blocks).map_err(SaveError::Export)?;
+    Syntax::standard_ref().save(path, blocks)
+}
+
+impl Syntax {
+    /// Read a Markdown file with this inline syntax.
+    pub fn load(&self, path: &Path) -> io::Result<Vec<Block>> {
+        Ok(self.import(&fs::read_to_string(path)?))
+    }
+
+    /// Write blocks to a Markdown file with this inline syntax, see
+    /// [`save`].
+    pub fn save(&self, path: &Path, blocks: &[Block]) -> Result<(), SaveError> {
+        write(path, &self.export_checked(blocks).map_err(SaveError::Export)?)
+    }
+}
+
+fn write(path: &Path, markdown: &str) -> Result<(), SaveError> {
     // Write next to the target and rename, so a crash leaves either the old
     // file or the new one.
     let mut name = path.file_name().unwrap_or_default().to_owned();

@@ -357,3 +357,66 @@ proptest! {
         prop_assert_eq!(editor.doc().inline(&block).unwrap().plain_text().len(), start.len() + typed);
     }
 }
+
+/// `#name` as a tag: syntax a host adds.
+struct Hashtags;
+
+impl folio_editor::InlineSyntax for Hashtags {
+    fn starts(&self) -> &str {
+        "#"
+    }
+
+    fn read(&self, src: &str, at: usize) -> Option<(folio_model::Atom, usize)> {
+        let name = &src[at + 1..];
+        let len = name.find(|c: char| !c.is_alphanumeric()).unwrap_or(name.len());
+        (len > 0).then(|| (folio_model::Atom::new("tag").with("name", &name[..len]), at + 1 + len))
+    }
+
+    fn write(&self, atom: &folio_model::Atom) -> Option<String> {
+        let name = atom.attrs.get("name").filter(|_| atom.kind == "tag")?;
+        Some(format!("#{name}"))
+    }
+}
+
+/// The editor reads what is typed, pasted and copied with the syntax of
+/// its host.
+#[test]
+fn the_host_chooses_the_inline_syntax() {
+    use folio_editor::{Editor, Syntax};
+    use folio_model::{Block, Doc, Origin, Parent, Schema, Span, kind};
+
+    let open = |syntax: Syntax| {
+        let mut doc = Doc::new(std::sync::Arc::new(Schema::core()));
+        doc.edit(Origin::System, |edit| edit.insert_trees(Parent::Root, 0, &[Block::new(kind::PARAGRAPH)]))
+            .unwrap();
+        let id = doc.tree().blocks[0].id.clone();
+        let mut editor = Editor::with_syntax(doc, syntax);
+        editor.focus(&Position::new(id.clone(), 0, Affinity::After)).unwrap();
+        (editor, id)
+    };
+    let atoms = |editor: &Editor, id| -> Vec<String> {
+        let content = editor.doc().inline(id).unwrap();
+        content
+            .spans()
+            .iter()
+            .filter_map(|span| match span {
+                Span::Atom { atom, .. } => Some(atom.kind.clone()),
+                Span::Text { .. } => None,
+            })
+            .collect()
+    };
+
+    let (mut editor, id) = open(Syntax::standard().with(Hashtags));
+    editor.insert("see #rust and [[Note]]").unwrap();
+    assert_eq!(atoms(&editor, &id), ["tag", "wikilink"]);
+    editor.select_all().unwrap();
+    assert_eq!(editor.selected_markdown(), "see #rust and [[Note]]");
+    editor.paste("#go").unwrap();
+    assert_eq!(atoms(&editor, &id), ["tag"]);
+
+    // Without rules the same keys are text.
+    let (mut editor, id) = open(Syntax::core());
+    editor.insert("see #rust and [[Note]] @bob").unwrap();
+    assert!(atoms(&editor, &id).is_empty());
+    assert_eq!(editor.buffer().unwrap().text(), "see #rust and [[Note]] @bob");
+}

@@ -52,7 +52,17 @@ The serializer never guesses whether markers will work. It writes markers, parse
 
 Tags show up in files only where markers fail. Crossing marks after a merge are the usual case. Bold over `ab` and emphasis over `bc` come out as `<strong>a*b*</strong>*c*`.
 
-Two things follow for extensions. A mark or atom kind this build does not know passes through the buffer and the file as a span, unchanged. And no kind can exist without a spelling, since the span covers all of them. The syntax registry in slice 8 lets a kind add a nicer one.
+Two things follow for extensions. A mark or atom kind this build does not know passes through the buffer and the file as a span, unchanged. And no kind can exist without a spelling, since the span covers all of them.
+
+A kind can bring a nicer spelling. A `Syntax` holds a list of rules, and each rule implements `InlineSyntax`:
+
+- `starts` names the punctuation characters the spelling can start with.
+- `read` looks at one such character in the source of a block and returns an atom and where its source ends.
+- `write` returns the source for an atom.
+
+The parser asks the rules before it looks for Markdown, outside code. The serializer checks what a rule writes the way it checks everything else: it reads the answer back, and an atom that does not come back the same is written as a span. Text that a rule would read gets a backslash. So a rule can refuse an atom, or be wrong, and the file still holds the content.
+
+Wikilinks and mentions are two such rules, `Wikilinks` and `Mentions`. `Syntax::standard()` has both and `Syntax::core()` has none. An editor takes its syntax from the host, which uses the same one to load and save files. Rules add atoms for now. Marks and blocks keep the spellings above.
 
 ### One entry point
 
@@ -260,6 +270,8 @@ Wasm plugins are a host concern. A native mindstream client would connect its pl
 | `folio-extensions` | Wikilinks, mentions, diagnostics, find and replace, tasks, auto-pairing |
 
 `folio-editor` was not in the first outline. Headless editing state needs a home that depends on both the model and the Markdown crate and on no layout code.
+
+`folio-view` and `folio-extensions` are not crates so far. What the view needs sits in `folio-masonry`. Wikilinks and mentions are rules in `folio-markdown`, and find and replace, completion, diagnostics, tasks and auto-pairing are modules of `folio-editor`.
 
 ## Testing
 

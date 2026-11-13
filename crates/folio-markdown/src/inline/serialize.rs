@@ -20,15 +20,13 @@ use folio_model::{Atom, Inline, MarkValue, Marks, Span, is_name, mark};
 
 use super::atom;
 use super::entity::entity;
-use super::parse::{ConstructKind, ParsedInline, autolink, parse_inline};
+use super::parse::{ConstructKind, LinkRefs, ParsedInline, autolink, parse};
+use super::syntax::Syntax;
 
 /// The order of marks that open at the same place and cover the same
 /// stretch, outermost first. Emphasis sits outside strong because that is
 /// how `***a***` parses. Other marks follow by name.
 const WRAPS: [&str; 5] = [mark::LINK, mark::EM, mark::STRONG, mark::STRIKE, mark::CODE];
-
-/// Characters that can start or end syntax in running text.
-const SPECIAL: &str = "\\`*_~[]!<&@";
 
 /// Characters that can start a block at the start of a line.
 const LINE_START: &str = "#>+-=|:";
@@ -60,39 +58,52 @@ pub(crate) struct Shape<'a> {
 /// valid, see [`Inline::is_valid`]. Marks and atoms with invalid names are
 /// left out.
 pub fn serialize_inline(content: &Inline) -> String {
-    serialize(content, None)
+    serialize(content, None, Syntax::standard_ref())
+}
+
+impl Syntax {
+    /// Write inline content as Markdown that this syntax parses back to
+    /// exactly `content`, see [`serialize_inline`].
+    pub fn serialize_inline(&self, content: &Inline) -> String {
+        serialize(content, None, self)
+    }
+}
+
+fn parse_inline(text: &str, syntax: &Syntax) -> ParsedInline {
+    parse(text, &LinkRefs::default(), syntax)
 }
 
 /// Write the inline content of a block in a file. The result parses back to
 /// `content` and fits the shape.
-pub(crate) fn serialize_text(content: &Inline, shape: &Shape<'_>) -> String {
-    serialize(content, Some(shape))
+pub(crate) fn serialize_text(content: &Inline, shape: &Shape<'_>, syntax: &Syntax) -> String {
+    serialize(content, Some(shape), syntax)
 }
 
-fn serialize(content: &Inline, shape: Option<&Shape<'_>>) -> String {
-    let mut plan = plan(content);
+fn serialize(content: &Inline, shape: Option<&Shape<'_>>, syntax: &Syntax) -> String {
+    let mut plan = plan(content, syntax);
     if let Some(shape) = shape {
         block_forms(&mut plan, shape);
     }
     autolinks(&mut plan);
     let expected = expected(&plan);
-    let reads_back =
-        |text: &str| parse_inline(text).content == expected && shape.is_none_or(|shape| (shape.fits)(text));
+    let reads_back = |text: &str| {
+        parse_inline(text, syntax).content == expected && shape.is_none_or(|shape| (shape.fits)(text))
+    };
 
     // Most text needs no escapes, so try without first.
-    let bare = render(&plan);
+    let bare = render(&plan, syntax);
     if reads_back(&bare.text) {
         return bare.text;
     }
 
-    escape_all(&mut plan, shape);
-    let mut rendered = settle_forms(&mut plan, &expected, shape);
+    escape_all(&mut plan, shape, syntax);
+    let mut rendered = settle_forms(&mut plan, &expected, shape, syntax);
 
     // With the forms settled, the text may need no escapes after all.
     let escaped: Vec<usize> = (0..plan.len()).filter(|index| plan[*index].escape).collect();
     let mut bare = plan.clone();
     bare.iter_mut().for_each(|unit| unit.escape = false);
-    let trial = render(&bare);
+    let trial = render(&bare, syntax);
     if reads_back(&trial.text) {
         return trial.text;
     }
@@ -100,7 +111,7 @@ fn serialize(content: &Inline, shape: Option<&Shape<'_>>) -> String {
     // Otherwise take back every escape the text parses the same without.
     // Each trial parses the whole text, so a long text gets fewer of them.
     let mut trials = (TRIAL_BYTES / rendered.text.len().max(1)).clamp(16, MAX_ESCAPE_TRIALS);
-    clear_escapes(&mut plan, &escaped, &reads_back, &mut rendered, &mut trials);
+    clear_escapes(&mut plan, &escaped, &reads_back, &mut rendered, &mut trials, syntax);
     rendered.text
 }
 
@@ -116,13 +127,14 @@ fn clear_escapes(
     reads_back: &impl Fn(&str) -> bool,
     rendered: &mut Rendered,
     trials: &mut usize,
+    syntax: &Syntax,
 ) {
     if *trials == 0 || indexes.is_empty() {
         return;
     }
     *trials -= 1;
     indexes.iter().for_each(|index| plan[*index].escape = false);
-    let trial = render(plan);
+    let trial = render(plan, syntax);
     if reads_back(&trial.text) {
         *rendered = trial;
         return;
@@ -130,19 +142,24 @@ fn clear_escapes(
     indexes.iter().for_each(|index| plan[*index].escape = true);
     if indexes.len() > 1 {
         let (front, back) = indexes.split_at(indexes.len() / 2);
-        clear_escapes(plan, back, reads_back, rendered, trials);
-        clear_escapes(plan, front, reads_back, rendered, trials);
+        clear_escapes(plan, back, reads_back, rendered, trials, syntax);
+        clear_escapes(plan, front, reads_back, rendered, trials, syntax);
     }
 }
 
 /// Render the plan with every special character escaped, moving marks from
 /// markers to tags until the parser reads the output the way the plan means
 /// it.
-fn settle_forms(plan: &mut [PlanUnit], expected: &Inline, shape: Option<&Shape<'_>>) -> Rendered {
+fn settle_forms(
+    plan: &mut [PlanUnit],
+    expected: &Inline,
+    shape: Option<&Shape<'_>>,
+    syntax: &Syntax,
+) -> Rendered {
     let fits = |text: &str| shape.is_none_or(|shape| (shape.fits)(text));
     for _ in 0..MAX_FORM_TRIALS {
-        let rendered = render(plan);
-        let parsed = parse_inline(&rendered.text);
+        let rendered = render(plan, syntax);
+        let parsed = parse_inline(&rendered.text, syntax);
         if &parsed.content == expected {
             if fits(&rendered.text) {
                 return rendered;
@@ -190,16 +207,16 @@ fn settle_forms(plan: &mut [PlanUnit], expected: &Inline, shape: Option<&Shape<'
             *native = false;
         }
     }
-    plainest(plan, shape);
-    let rendered = render(plan);
-    debug_assert_eq!(&parse_inline(&rendered.text).content, expected);
+    plainest(plan, shape, syntax);
+    let rendered = render(plan, syntax);
+    debug_assert_eq!(&parse_inline(&rendered.text, syntax).content, expected);
     debug_assert!(fits(&rendered.text), "the plainest spelling fits: {:?}", rendered.text);
     rendered
 }
 
 /// Switch the plan to the spelling that cannot be misread: every mark a
 /// tag, every atom a span, every special character escaped.
-fn plainest(plan: &mut [PlanUnit], shape: Option<&Shape<'_>>) {
+fn plainest(plan: &mut [PlanUnit], shape: Option<&Shape<'_>>, syntax: &Syntax) {
     for unit in plan.iter_mut() {
         for mark in unit.marks.values_mut() {
             mark.tag = true;
@@ -209,7 +226,7 @@ fn plainest(plan: &mut [PlanUnit], shape: Option<&Shape<'_>>) {
             *native = false;
         }
     }
-    escape_all(plan, shape);
+    escape_all(plan, shape, syntax);
 }
 
 fn is_char(unit: &PlanUnit, c: char) -> bool {
@@ -218,7 +235,7 @@ fn is_char(unit: &PlanUnit, c: char) -> bool {
 
 /// Escape every character that could be read as syntax. In a file that
 /// includes what starts a block at the start of a line.
-fn escape_all(plan: &mut [PlanUnit], shape: Option<&Shape<'_>>) {
+fn escape_all(plan: &mut [PlanUnit], shape: Option<&Shape<'_>>, syntax: &Syntax) {
     let mut line_start = true;
     // Whether only digits stand between the start of the line and here.
     let mut number = false;
@@ -232,7 +249,7 @@ fn escape_all(plan: &mut [PlanUnit], shape: Option<&Shape<'_>>) {
                 || (number && matches!(c, '.' | ')'))
                 || (shape.single_line && c == '#')
         });
-        unit.escape = SPECIAL.contains(c) || starts_block;
+        unit.escape = syntax.special().contains(c) || starts_block;
         number = (line_start || number) && c.is_ascii_digit();
         line_start = c == '\n';
     }
@@ -387,6 +404,7 @@ fn plan_marks<'a>(
     marks: &'a Marks,
     is_atom: bool,
     links: &mut BTreeMap<&'a MarkValue, bool>,
+    syntax: &Syntax,
 ) -> BTreeMap<String, PlanMark> {
     marks
         .iter()
@@ -397,7 +415,7 @@ fn plan_marks<'a>(
                 // Backticks hold characters only.
                 (mark::CODE, MarkValue::On) => !is_atom,
                 (mark::LINK, MarkValue::Attrs(_)) => {
-                    *links.entry(value).or_insert_with(|| link_survives(value))
+                    *links.entry(value).or_insert_with(|| link_survives(value, syntax))
                 }
                 _ => false,
             };
@@ -408,19 +426,19 @@ fn plan_marks<'a>(
 
 /// Turn content into units and decide what can be decided up front: which
 /// marks and atoms have no Markdown syntax and start out as tags.
-fn plan(content: &Inline) -> Vec<PlanUnit> {
+fn plan(content: &Inline, syntax: &Syntax) -> Vec<PlanUnit> {
     let mut links = BTreeMap::new();
     let mut plan = Vec::new();
     for span in content.spans() {
         match span {
             Span::Text { text, marks } => {
-                let marks = plan_marks(marks, false, &mut links);
+                let marks = plan_marks(marks, false, &mut links, syntax);
                 plan.extend(text.chars().map(|c| PlanUnit::new(Kind::Char(c), marks.clone())));
             }
             Span::Atom { atom, marks } => {
-                let marks = plan_marks(marks, true, &mut links);
+                let marks = plan_marks(marks, true, &mut links, syntax);
                 let kind = if is_name(&atom.kind) && atom.attrs.keys().all(|key| is_name(key)) {
-                    Kind::Atom { atom: atom.clone(), native: atom_survives(atom) }
+                    Kind::Atom { atom: atom.clone(), native: atom_survives(atom, syntax) }
                 } else {
                     // An atom no document can hold. Keep its place.
                     Kind::Char('\u{FFFC}')
@@ -433,20 +451,20 @@ fn plan(content: &Inline) -> Vec<PlanUnit> {
 }
 
 /// Whether `[text](destination "title")` reads back as this link value.
-fn link_survives(value: &MarkValue) -> bool {
+fn link_survives(value: &MarkValue, syntax: &Syntax) -> bool {
     let mut source = String::from("[x");
     link_tail(value, &mut source);
     let mut expected = Inline::new();
     expected.push_text("x", &Marks::from([(mark::LINK.to_owned(), value.clone())]));
-    parse_inline(&source).content == expected
+    parse_inline(&source, syntax).content == expected
 }
 
 /// Whether the atom has syntax of its own that reads back as this atom.
-fn atom_survives(atom: &Atom) -> bool {
-    let Some(source) = atom_source(atom) else { return false };
+fn atom_survives(atom: &Atom, syntax: &Syntax) -> bool {
+    let Some(source) = atom_source(atom, syntax) else { return false };
     let mut expected = Inline::new();
     expected.push_atom(atom.clone(), &Marks::new());
-    parse_inline(&source).content == expected
+    parse_inline(&source, syntax).content == expected
 }
 
 /// The content the plan stands for.
@@ -536,7 +554,7 @@ fn close_marker(name: &str, mark: &PlanMark, out: &mut String) {
     }
 }
 
-fn render(plan: &[PlanUnit]) -> Rendered {
+fn render(plan: &[PlanUnit], syntax: &Syntax) -> Rendered {
     let mut out = String::new();
     let mut runs = Vec::new();
     let mut atoms = Vec::new();
@@ -624,7 +642,7 @@ fn render(plan: &[PlanUnit]) -> Rendered {
                 }
                 out.push(*c);
             }
-            Kind::Atom { atom, native } => match atom_source(atom).filter(|_| *native) {
+            Kind::Atom { atom, native } => match atom_source(atom, syntax).filter(|_| *native) {
                 Some(source) => {
                     atoms.push((index, out.len()..out.len() + source.len()));
                     out.push_str(&source);
@@ -772,33 +790,20 @@ fn title(title: Option<&str>, out: &mut String) {
 
 /// The atom in its own syntax, for kinds that have one. Whether that reads
 /// back as the same atom is for [`atom_survives`] to say.
-fn atom_source(atom: &Atom) -> Option<String> {
+fn atom_source(atom: &Atom, syntax: &Syntax) -> Option<String> {
     let get = |key: &str| atom.attrs.get(key).map(String::as_str);
     let mut out = String::new();
     match atom.kind.as_str() {
-        atom::WIKILINK => {
-            out.push_str("[[");
-            escape(get("target")?, "\\[]|", &mut out);
-            if let Some(label) = get("label") {
-                out.push('|');
-                escape(label, "\\[]", &mut out);
-            }
-            out.push_str("]]");
-        }
         atom::IMAGE => {
             out.push_str("![");
-            escape(get("alt").unwrap_or(""), SPECIAL, &mut out);
+            escape(get("alt").unwrap_or(""), syntax.special(), &mut out);
             out.push_str("](");
             destination(get("src")?, &mut out);
             title(get("title"), &mut out);
             out.push(')');
         }
         atom::HTML => out.push_str(get("source")?),
-        atom::MENTION => {
-            out.push('@');
-            out.push_str(get("user")?);
-        }
-        _ => return None,
+        _ => return syntax.write(atom),
     }
     Some(out)
 }
@@ -848,10 +853,11 @@ mod tests {
         /// whatever the content. Everything else rests on this.
         #[test]
         fn the_plainest_spelling_is_exact(content in arb_content()) {
-            let mut plan = plan(&content);
-            plainest(&mut plan, None);
-            let text = render(&plan).text;
-            prop_assert_eq!(parse_inline(&text).content, content, "via {:?}", text);
+            let syntax = Syntax::standard_ref();
+            let mut plan = plan(&content, syntax);
+            plainest(&mut plan, None, syntax);
+            let text = render(&plan, syntax).text;
+            prop_assert_eq!(parse_inline(&text, syntax).content, content, "via {:?}", text);
         }
     }
 }

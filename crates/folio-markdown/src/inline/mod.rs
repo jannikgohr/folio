@@ -2,6 +2,7 @@ pub(crate) mod entity;
 pub(crate) mod map;
 pub(crate) mod parse;
 pub(crate) mod serialize;
+pub(crate) mod syntax;
 
 /// Atom kinds the inline syntax knows.
 pub mod atom {

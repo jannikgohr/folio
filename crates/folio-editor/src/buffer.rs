@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use folio_markdown::{ParsedInline, parse_inline, parse_plain, serialize_inline};
+use folio_markdown::{ParsedInline, Syntax, parse_plain};
 use folio_model::{Affinity, BlockId, Doc, Inline, ModelError, Origin, Position, StickyPosition, TextKind};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,6 +84,8 @@ pub struct BlockBuffer {
     block: BlockId,
     /// The block takes no marks, as code does. Its text is not Markdown.
     plain: bool,
+    /// The inline syntax the text is written in.
+    syntax: Syntax,
     text: String,
     parsed: ParsedInline,
     /// The block's stored content when the buffer last read or wrote it.
@@ -96,16 +98,16 @@ pub struct BlockBuffer {
 impl BlockBuffer {
     /// Open a buffer on a block with the caret at `caret`, a position in
     /// the same block.
-    pub(crate) fn open(doc: &Doc, caret: &Position) -> Result<Self, EditorError> {
+    pub(crate) fn open(doc: &Doc, caret: &Position, syntax: &Syntax) -> Result<Self, EditorError> {
         let block = caret.block.clone();
         let seen = doc.inline(&block).ok_or_else(|| ModelError::UnknownBlock(block.clone()))?;
         let plain = is_plain(doc, &block);
-        let text = write(&seen, plain);
-        let parsed = read(&text, plain);
+        let text = write(&seen, plain, syntax);
+        let parsed = read(&text, plain, syntax);
         let offset = parsed.map.to_buffer(caret.offset, caret.affinity);
         let selection = BufferSelection::caret(offset);
         let sticky = stick(doc, &block, &parsed, selection)?;
-        Ok(BlockBuffer { block, plain, text, parsed, seen, selection, sticky })
+        Ok(BlockBuffer { block, plain, syntax: syntax.clone(), text, parsed, seen, selection, sticky })
     }
 
     pub fn block(&self) -> &BlockId {
@@ -152,7 +154,7 @@ impl BlockBuffer {
         text.push_str(&self.text[..range.start]);
         text.push_str(insert);
         text.push_str(&self.text[range.end..]);
-        let parsed = read(&text, self.plain);
+        let parsed = read(&text, self.plain, &self.syntax);
         doc.edit(Origin::Local, |edit| edit.set_inline(&self.block, &parsed.content))?;
 
         self.seen = parsed.content.clone();
@@ -198,8 +200,8 @@ impl BlockBuffer {
         let anchor = doc.resolve(&self.sticky.0);
         let head = doc.resolve(&self.sticky.1);
 
-        self.text = write(&now, self.plain);
-        self.parsed = read(&self.text, self.plain);
+        self.text = write(&now, self.plain, &self.syntax);
+        self.parsed = read(&self.text, self.plain, &self.syntax);
         self.seen = now;
         let to_buffer = |position: Option<Position>| match position {
             Some(position) => self.parsed.map.to_buffer(position.offset, position.affinity),
@@ -237,12 +239,12 @@ fn is_plain(doc: &Doc, block: &BlockId) -> bool {
     doc.schema().spec(&kind).text != TextKind::Rich
 }
 
-fn write(content: &Inline, plain: bool) -> String {
-    if plain { content.plain_text() } else { serialize_inline(content) }
+fn write(content: &Inline, plain: bool, syntax: &Syntax) -> String {
+    if plain { content.plain_text() } else { syntax.serialize_inline(content) }
 }
 
-fn read(text: &str, plain: bool) -> ParsedInline {
-    if plain { parse_plain(text) } else { parse_inline(text) }
+fn read(text: &str, plain: bool, syntax: &Syntax) -> ParsedInline {
+    if plain { parse_plain(text) } else { syntax.parse_inline(text) }
 }
 
 fn stick(

@@ -1,6 +1,6 @@
 //! Editing commands: what the keys do beyond typing into one block.
 
-use folio_markdown::{attr, parse_inline};
+use folio_markdown::attr;
 use folio_model::{
     AttrValue, Attrs, BlockId, Doc, Inline, MarkValue, NewBlock, Node, Origin, Parent, Position, TextKind,
     Unit, kind,
@@ -946,7 +946,7 @@ impl Editor {
                 }
             })
             .collect();
-        folio_markdown::export(&blocks).trim_end().to_owned()
+        self.syntax.export(&blocks).trim_end().to_owned()
     }
 
     /// Put Markdown from the clipboard at the caret. One paragraph goes
@@ -957,7 +957,7 @@ impl Editor {
             self.delete_selection()?;
         }
         let (id, offset) = self.caret()?;
-        let blocks = folio_markdown::import(markdown);
+        let blocks = self.syntax.import(markdown);
         let one_paragraph = matches!(blocks.as_slice(), [block] if block.kind == kind::PARAGRAPH);
         if self.doc.kind(&id).as_deref() == Some(kind::TABLE_CELL) {
             // A cell holds one line of text and no blocks.
@@ -1121,7 +1121,7 @@ impl Editor {
             }
             _ => return Ok(()),
         };
-        let rest = parse_inline(rest).content;
+        let rest = self.syntax.parse_inline(rest).content;
         self.change(false, |editor| {
             let outline = Outline::of(&editor.doc);
             let row = outline.row(&id)?;
