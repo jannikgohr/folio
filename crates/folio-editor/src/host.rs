@@ -43,6 +43,25 @@ pub struct Picture {
     pub rgba: Arc<Vec<u8>>,
 }
 
+/// A formula as a picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Formula {
+    pub picture: Picture,
+    /// How many pixels of the picture make one unit of the text around
+    /// it. A picture made at twice the size stays sharp on a dense screen.
+    pub scale: f32,
+}
+
+/// Draws math. Formulas are stored as LaTeX, and what turns them into a
+/// picture is the host's, since it is a lot of code. A view calls this
+/// for the formulas on the screen and keeps what it gets.
+pub trait MathRenderer {
+    /// The picture of `latex`. `display` says that the formula stands on
+    /// lines of its own and not in a line of text. `size` is the size of
+    /// the text around it. An error is shown in the place of the picture.
+    fn render(&self, latex: &str, display: bool, size: f32) -> Result<Formula, String>;
+}
+
 /// The files a note refers to. Folio reads no image formats and knows no
 /// folders. The host does both.
 pub trait Assets {

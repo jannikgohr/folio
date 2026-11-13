@@ -11,6 +11,8 @@ pub mod kind {
     pub const DIVIDER: &str = "divider";
     pub const OPAQUE: &str = "opaque";
     pub const FRONTMATTER: &str = "frontmatter";
+    /// A formula on lines of its own, as LaTeX.
+    pub const MATH: &str = "math";
     pub const TABLE: &str = "table";
     pub const TABLE_ROW: &str = "table_row";
     pub const TABLE_CELL: &str = "table_cell";
@@ -70,6 +72,7 @@ impl Schema {
         schema.register(LIST_ITEM, NodeSpec { text: TextKind::Rich, children: Children::Flow, flow: true });
         schema.register(QUOTE, NodeSpec { text: TextKind::None, children: Children::Flow, flow: true });
         schema.register(CODE_BLOCK, leaf(TextKind::Plain));
+        schema.register(MATH, leaf(TextKind::Plain));
         schema.register(DIVIDER, leaf(TextKind::None));
         schema.register(OPAQUE, leaf(TextKind::Plain));
         schema.register(FRONTMATTER, leaf(TextKind::Plain));

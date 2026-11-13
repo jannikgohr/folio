@@ -190,7 +190,11 @@ impl<'a> Reader<'a> {
                         + self.src[self.boundary..next]
                             .find(|c: char| !blank(c) && c != '\n' && c != '>')
                             .unwrap_or(next - self.boundary);
-                    out.push(Raw::source(kind::PARAGRAPH, self.text_lines(start..next, &starts)));
+                    let source = self.text_lines(start..next, &starts);
+                    out.push(match math_block(&source) {
+                        Some(formula) => Raw::new(kind::MATH, RawText::Plain(formula.to_owned())),
+                        None => Raw::source(kind::PARAGRAPH, source),
+                    });
                     self.boundary = next;
                     continue;
                 }
@@ -200,7 +204,11 @@ impl<'a> Reader<'a> {
                 Tag::Paragraph => {
                     let starts = self.skip_inline();
                     self.at += 1;
-                    out.push(Raw::source(kind::PARAGRAPH, self.text_lines(range.clone(), &starts)));
+                    let source = self.text_lines(range.clone(), &starts);
+                    out.push(match math_block(&source) {
+                        Some(formula) => Raw::new(kind::MATH, RawText::Plain(formula.to_owned())),
+                        None => Raw::source(kind::PARAGRAPH, source),
+                    });
                 }
                 Tag::Heading { level, .. } => {
                     let starts = self.skip_inline();
@@ -550,6 +558,17 @@ fn wrapped(tag: wrap::Open, inner: &mut Vec<Raw>) -> Option<Raw> {
         RawText::None
     };
     Some(Raw { kind: tag.kind, attrs: tag.attrs, text, children: Vec::new() })
+}
+
+/// The formula of a paragraph that is a math block: `$$` on a line, the
+/// formula, and `$$` on a line.
+fn math_block(source: &str) -> Option<&str> {
+    let inner = source.strip_prefix("$$\n")?;
+    match inner.strip_suffix("\n$$") {
+        Some(formula) => Some(formula),
+        // No line at all between the two.
+        None => (inner == "$$").then_some(""),
+    }
 }
 
 /// The inline source of a table cell: what stands between its pipes,

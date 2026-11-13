@@ -219,6 +219,11 @@ fn native(block: &Block, first: bool) -> bool {
             only(&[attr::INFO]) && leaf && info && plain() && !block.text.plain_text().contains('\r')
         }
         kind::DIVIDER => only(&[]) && leaf && block.text.is_empty(),
+        // A formula whose lines the block parser reads as something else,
+        // such as a list, has to go between tags.
+        kind::MATH => {
+            only(&[]) && leaf && alone(&math_lines(&block.text.plain_text()).join("\n"), kind::MATH)
+        }
         kind::TABLE => {
             let bare = |block: &Block, kind: &str| block.kind == kind && block.attrs.is_empty();
             only(&[attr::ALIGN])
@@ -371,6 +376,7 @@ fn write_block(block: &Block, numbering: Option<&Numbering>, syntax: &Syntax, ou
             out.push(fence);
         }
         kind::DIVIDER => out.push("---".to_owned()),
+        kind::MATH => out.extend(math_lines(&block.text.plain_text())),
         kind::TABLE => {
             let columns = columns(block).max(1);
             let line = |cells: Vec<String>| format!("| {} |", cells.join(" | "));
@@ -455,6 +461,16 @@ fn write_item(block: &Block, numbering: Option<&Numbering>, syntax: &Syntax, out
 
 fn text(content: &Inline, fits: &dyn Fn(&str) -> bool, single_line: bool, syntax: &Syntax) -> String {
     serialize_text(content, &Shape { fits, single_line }, syntax)
+}
+
+/// A math block as lines: `$$`, the formula and `$$`.
+fn math_lines(formula: &str) -> Vec<String> {
+    let mut lines = vec!["$$".to_owned()];
+    if !formula.is_empty() {
+        lines.extend(formula.split('\n').map(str::to_owned));
+    }
+    lines.push("$$".to_owned());
+    lines
 }
 
 /// The text of a table cell: one line, with every pipe escaped.

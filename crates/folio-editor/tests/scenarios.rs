@@ -447,6 +447,30 @@ fn rows_and_columns_come_and_go() {
     );
 }
 
+/// A math block is typed and left the way a code block is.
+#[test]
+fn a_math_block_is_typed_like_code() {
+    check(&[
+        ("$$|", &[Enter], "$$\n|\n$$"),
+        ("$$|", &[Enter, Type("x^2")], "$$\nx^2|\n$$"),
+        // Not in the middle of a line, and not with more on it.
+        ("a $$|", &[Enter], "a $$\n\n|"),
+        // Enter is a line of the formula, and the third one at the end
+        // leaves the block.
+        ("$$\na|\n$$", &[Enter, Type("b")], "$$\na\nb|\n$$"),
+        ("$$\na|\n$$", &[Enter, Enter, Enter], "$$\na\n$$\n\n|"),
+        ("$$\na|\n$$", &[CtrlEnter], "$$\na\n$$\n\n|"),
+        ("$$\na|\n$$", &[CtrlShiftEnter], "|\n\n$$\na\n$$"),
+        // Backspace in an empty one makes it a paragraph again.
+        ("$$\n|\n$$", &[Backspace], "|"),
+        // Nothing in a formula is Markdown.
+        ("$$\n|\n$$", &[Type("**a** [[b]] # c")], "$$\n**a** [[b]] # c|\n$$"),
+        // In a line of text a formula is one unit.
+        ("|", &[Type("so $x^2$ is")], "so $x^2$ is|"),
+        ("so $x^2$|", &[Backspace], "so $x^2|"),
+    ]);
+}
+
 /// What a drag on a block handle does: the block goes in front of another
 /// block or behind it, with everything below it.
 #[test]
@@ -719,7 +743,7 @@ mod random {
 
     fn arb_key() -> impl Strategy<Value = Key> {
         prop_oneof![
-            4 => prop::sample::select(vec!["a", " ", "*", "# ", "- ", "> ", "1. ", "[ ] ", "`", "é", "```", "---", "|a|b|"])
+            4 => prop::sample::select(vec!["a", " ", "*", "# ", "- ", "> ", "1. ", "[ ] ", "`", "é", "```", "---", "|a|b|", "$", "$$"])
                 .prop_map(Key::Type),
             2 => Just(Key::Enter),
             1 => Just(Key::CtrlEnter),

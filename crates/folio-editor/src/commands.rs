@@ -313,7 +313,9 @@ impl Editor {
         if row.is(kind::HEADING) {
             return self.turn_into_at(row, kind::PARAGRAPH, Attrs::new());
         }
-        if row.is(kind::CODE_BLOCK) && self.doc.inline(&id).is_some_and(|code| code.is_empty()) {
+        if (row.is(kind::CODE_BLOCK) || row.is(kind::MATH))
+            && self.doc.inline(&id).is_some_and(|code| code.is_empty())
+        {
             return self.turn_into_at(row, kind::PARAGRAPH, Attrs::new());
         }
         if row.is(kind::LIST_ITEM) {
@@ -509,7 +511,8 @@ impl Editor {
                 // A third Enter at the end of code leaves the block and
                 // takes the two empty lines with it.
                 let code = buffer.text();
-                if row.is(kind::CODE_BLOCK) && range.start == code.len() && code.ends_with("\n\n") {
+                let leaves = row.is(kind::CODE_BLOCK) || row.is(kind::MATH);
+                if leaves && range.start == code.len() && code.ends_with("\n\n") {
                     buffer.replace(&mut editor.doc, code.len() - 2..code.len(), "")?;
                     return editor.paragraph_after(row);
                 }
@@ -534,6 +537,11 @@ impl Editor {
                     }
                     editor.doc.edit(Origin::Local, |edit| edit.set_inline(&id, &Inline::new()))?;
                     return editor.turn_into_at(row, kind::CODE_BLOCK, attrs);
+                }
+                // Two dollar signs start a formula.
+                if typed == "$$" && at_end {
+                    editor.doc.edit(Origin::Local, |edit| edit.set_inline(&id, &Inline::new()))?;
+                    return editor.turn_into_at(row, kind::MATH, Attrs::new());
                 }
                 if at_end && editor.table_from_line(row, &typed)? {
                     return Ok(());

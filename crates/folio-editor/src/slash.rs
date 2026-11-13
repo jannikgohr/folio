@@ -36,7 +36,7 @@ pub(crate) fn items(query: &str) -> Vec<CompletionItem> {
     };
     let level = |level: i64| turn(kind::HEADING, &[(attr::LEVEL, AttrValue::Int(level))]);
     // The label, other names to find it by, and what it does.
-    let all: [(&str, &[&str], BlockCommand); 11] = [
+    let all: [(&str, &[&str], BlockCommand); 12] = [
         ("Text", &["paragraph", "plain"], turn(kind::PARAGRAPH, &[])),
         ("Heading 1", &["h1", "title"], level(1)),
         ("Heading 2", &["h2"], level(2)),
@@ -54,6 +54,7 @@ pub(crate) fn items(query: &str) -> Vec<CompletionItem> {
         ),
         ("Quote", &["blockquote", "citation"], BlockCommand::Quote),
         ("Code block", &["fence", "pre"], turn(kind::CODE_BLOCK, &[])),
+        ("Math block", &["formula", "equation", "latex"], turn(kind::MATH, &[])),
         ("Divider", &["hr", "rule", "line", "separator"], BlockCommand::Divider),
         ("Table", &["grid"], BlockCommand::Table),
     ];

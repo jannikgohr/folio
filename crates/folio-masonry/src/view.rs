@@ -42,8 +42,11 @@ pub struct Shown {
     pub text: String,
     pub styles: Vec<(Range<usize>, Style)>,
     /// The pictures the text shows: where each stands in the shown text
-    /// and the `src` of its image.
-    pub pictures: Vec<(usize, String)>,
+    /// and what it is a picture of.
+    pub pictures: Vec<(usize, Embed)>,
+    /// The text stands in the middle of its line, as a formula on lines
+    /// of its own does.
+    pub centered: bool,
     pieces: Vec<Piece>,
 }
 
@@ -51,9 +54,26 @@ pub struct Shown {
 /// to see, and one place for the caret on each side.
 const PICTURE: &str = "\u{2060}";
 
-fn picture_src<'a>(atom: &'a Atom, has_picture: &dyn Fn(&str) -> bool) -> Option<&'a str> {
-    let src = atom.attrs.get("src").filter(|_| atom.kind == folio_markdown::atom::IMAGE)?;
-    has_picture(src).then_some(src.as_str())
+/// Something in the text that is drawn as a picture.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Embed {
+    /// An image, by its `src`.
+    Image(String),
+    /// A formula, as LaTeX. `display` says that it stands on lines of its
+    /// own.
+    Math { latex: String, display: bool },
+}
+
+/// The picture an atom shows, if there is one for it.
+fn embed(atom: &Atom, has_picture: &dyn Fn(&Embed) -> bool) -> Option<Embed> {
+    let embed = match atom.kind.as_str() {
+        folio_markdown::atom::IMAGE => Embed::Image(atom.attrs.get("src")?.clone()),
+        folio_markdown::atom::MATH => {
+            Embed::Math { latex: atom.attrs.get("source")?.clone(), display: false }
+        }
+        _ => return None,
+    };
+    has_picture(&embed).then_some(embed)
 }
 
 impl Shown {
@@ -107,7 +127,7 @@ impl Shown {
 
     /// The same, with a picture in the place of every image that
     /// `has_picture` knows the `src` of.
-    pub fn of_content_with(content: &Inline, has_picture: &dyn Fn(&str) -> bool) -> Shown {
+    pub fn of_content_with(content: &Inline, has_picture: &dyn Fn(&Embed) -> bool) -> Shown {
         let mut shown = Shown::default();
         let mut offset = 0;
         for span in content.spans() {
@@ -118,9 +138,9 @@ impl Shown {
                     offset += text.len();
                 }
                 Span::Atom { atom, .. } => {
-                    match picture_src(atom, has_picture) {
-                        Some(src) => {
-                            shown.pictures.push((start, src.to_owned()));
+                    match embed(atom, has_picture) {
+                        Some(embed) => {
+                            shown.pictures.push((start, embed));
                             shown.push(PICTURE, offset..offset + 1, false);
                         }
                         None => {
@@ -132,6 +152,36 @@ impl Shown {
                 }
             }
             mark_styles(span.marks(), start..shown.text.len(), &mut shown.styles);
+        }
+        shown
+    }
+
+    /// A formula on lines of its own. Its picture stands in the middle of
+    /// the line. With the caret in the block (`editing`) the source shows
+    /// and the picture stands below it. Where the formula has no picture,
+    /// `problem` says why and the source shows in any case.
+    pub fn of_formula(latex: &str, editing: bool, problem: Option<&str>) -> Shown {
+        let picture = Embed::Math { latex: latex.to_owned(), display: true };
+        let end = latex.len();
+        if !editing && problem.is_none() && !latex.trim().is_empty() {
+            let mut shown = Shown { centered: true, ..Shown::default() };
+            shown.pictures.push((0, picture));
+            shown.push(PICTURE, 0..end, false);
+            return shown;
+        }
+        let mut shown = Shown::of_plain(latex);
+        match problem {
+            _ if latex.trim().is_empty() => {}
+            Some(problem) => {
+                let start = shown.text.len();
+                shown.push(&format!("\n{problem}"), end..end, false);
+                shown.styles.push((start..shown.text.len(), Style::Dim));
+            }
+            None => {
+                shown.push("\n", end..end, false);
+                shown.pictures.push((shown.text.len(), picture));
+                shown.push(PICTURE, end..end, false);
+            }
         }
         shown
     }
@@ -157,7 +207,7 @@ impl Shown {
         text: &str,
         parsed: &ParsedInline,
         selection: Range<usize>,
-        has_picture: &dyn Fn(&str) -> bool,
+        has_picture: &dyn Fn(&Embed) -> bool,
     ) -> Shown {
         let units = parsed.content.units();
         let unit_at = |source: &Range<usize>| {
@@ -169,7 +219,7 @@ impl Shown {
         let mut revealed: Vec<Range<usize>> = Vec::new();
         let mut atoms: Vec<Range<usize>> = Vec::new();
         // The source offset each picture stands at.
-        let mut pictures: Vec<(usize, String)> = Vec::new();
+        let mut pictures: Vec<(usize, Embed)> = Vec::new();
         for construct in &parsed.constructs {
             let range = &construct.range;
             if swaps.iter().any(|(swapped, _)| swapped.start <= range.start && range.end <= swapped.end) {
@@ -178,17 +228,17 @@ impl Shown {
             }
             let touched = selection.start <= range.end && range.start <= selection.end;
             let picture = match (&construct.kind, unit_at(range).map(|unit| unit.kind)) {
-                (ConstructKind::Atom(_), Some(UnitKind::Atom(atom))) => picture_src(atom, has_picture),
+                (ConstructKind::Atom(_), Some(UnitKind::Atom(atom))) => embed(atom, has_picture),
                 _ => None,
             };
             match &construct.kind {
                 ConstructKind::Atom(_) if touched => {
                     atoms.push(range.clone());
-                    pictures.extend(picture.map(|src| (range.end, src.to_owned())));
+                    pictures.extend(picture.map(|embed| (range.end, embed)));
                 }
                 ConstructKind::Atom(_) if picture.is_some() => {
                     swaps.push((range.clone(), PICTURE.to_owned()));
-                    pictures.extend(picture.map(|src| (range.start, src.to_owned())));
+                    pictures.extend(picture.map(|embed| (range.start, embed)));
                 }
                 ConstructKind::Atom(_) => {
                     let text = match unit_at(range).map(|unit| unit.kind) {
@@ -233,7 +283,8 @@ impl Shown {
         for atom in atoms {
             shown.style(atom, Style::Link);
         }
-        shown.pictures = pictures.into_iter().map(|(source, src)| (shown.to_shown(source), src)).collect();
+        shown.pictures =
+            pictures.into_iter().map(|(source, embed)| (shown.to_shown(source), embed)).collect();
         shown
     }
 
