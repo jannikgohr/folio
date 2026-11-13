@@ -11,6 +11,7 @@
 
 mod view;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
@@ -18,8 +19,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use folio_editor::{
-    Assets, BufferSelection, Checker, CompletionMenu, CompletionSource, Editor, FindBar, Highlighter,
-    LinkPopover, Picture, Selection, Severity, TableAxis, TableMenu, Token, ToolbarItem,
+    Assets, BufferSelection, Checker, CompletionMenu, CompletionSource, Editor, FindBar, Formula,
+    Highlighter, LinkPopover, MathRenderer, Picture, Selection, Severity, TableAxis, TableMenu, Token,
+    ToolbarItem,
 };
 use folio_markdown::{Syntax, attr};
 use folio_model::{
@@ -45,7 +47,7 @@ use masonry::util::bounding_box_to_rect;
 use masonry::vello::Scene;
 use masonry::{TextAlign, TextAlignOptions};
 
-pub use view::{Shown, Style};
+pub use view::{Embed, Shown, Style};
 
 const PADDING: f64 = 32.0;
 const INDENT: f64 = 26.0;
@@ -118,6 +120,8 @@ struct Row {
     width: f64,
     /// The block is a table cell. Cells of one row stand side by side.
     cell: bool,
+    /// The block is a formula on lines of its own.
+    math: bool,
     /// How the text is aligned in its width: `l`, `c`, `r` or `-`.
     align: char,
     text: TextKind,
@@ -291,7 +295,10 @@ pub struct FolioView {
     /// Where pictures come from, and the ones that were drawn, by `src`.
     /// Each keeps the pixels it was made from, to notice new ones.
     assets: Option<Box<dyn Assets>>,
-    images: HashMap<String, (Picture, ImageData)>,
+    images: HashMap<Embed, (Picture, ImageData)>,
+    /// What draws formulas, and what it made of each so far.
+    math: Option<Box<dyn MathRenderer>>,
+    formulas: RefCell<HashMap<(Embed, u32), Result<Formula, String>>>,
     checked: IdMap<u64>,
     /// The accessibility node of each block on the screen, and Parley's
     /// record of the text runs below it.
@@ -331,6 +338,8 @@ impl FolioView {
             checker: None,
             assets: None,
             images: HashMap::new(),
+            math: None,
+            formulas: RefCell::default(),
             checked: IdMap::default(),
             menu: CompletionMenu::default(),
             table_menu: TableMenu::default(),
@@ -368,6 +377,13 @@ impl FolioView {
     /// note refers to a file it was asked to keep.
     pub fn with_assets(mut self, assets: impl Assets + 'static) -> Self {
         self.assets = Some(Box::new(assets));
+        self
+    }
+
+    /// Draw formulas with the host's renderer. Without one a formula
+    /// shows its source.
+    pub fn with_math(mut self, math: impl MathRenderer + 'static) -> Self {
+        self.math = Some(Box::new(math));
         self
     }
 
@@ -557,10 +573,14 @@ impl FolioView {
                 height: 0.0,
                 width: self.size.width - x - PADDING - SCROLLBAR,
                 cell: false,
+                math: node.kind == kind::MATH,
                 align: '-',
                 text,
                 content: node.text.clone(),
-                shaded: matches!(node.kind.as_str(), kind::CODE_BLOCK | kind::OPAQUE | kind::FRONTMATTER),
+                shaded: matches!(
+                    node.kind.as_str(),
+                    kind::CODE_BLOCK | kind::MATH | kind::OPAQUE | kind::FRONTMATTER
+                ),
                 info: (node.kind == kind::CODE_BLOCK).then(|| match node.attrs.get(attr::INFO) {
                     Some(AttrValue::Str(info)) => info.clone(),
                     _ => String::new(),
@@ -601,6 +621,7 @@ impl FolioView {
                     height: 0.0,
                     width,
                     cell: false,
+                    math: false,
                     align: '-',
                     text: TextKind::None,
                     content: Inline::new(),
@@ -655,12 +676,46 @@ impl FolioView {
         }
     }
 
+    /// The picture for something in the text, with how many of its pixels
+    /// make one unit of the text. An image has its own size. A formula is
+    /// drawn once for each text size and then kept.
+    fn picture(&self, embed: &Embed, size: f32) -> Result<Formula, String> {
+        match embed {
+            Embed::Image(src) => {
+                let picture = self.assets.as_ref().and_then(|assets| assets.picture(src));
+                picture.map(|picture| Formula { picture, scale: 1.0 }).ok_or_else(String::new)
+            }
+            Embed::Math { latex, display } => {
+                let math = self.math.as_ref().ok_or_else(String::new)?;
+                let mut formulas = self.formulas.borrow_mut();
+                // Every key typed in a formula makes a new one.
+                if formulas.len() > 512 {
+                    formulas.clear();
+                }
+                formulas
+                    .entry((embed.clone(), size.to_bits()))
+                    .or_insert_with(|| math.render(latex, *display, size))
+                    .clone()
+            }
+        }
+    }
+
     /// What a block shows right now.
     fn shown(&self, row: &Row) -> Shown {
         let buffer = self.editor.buffer().filter(|buffer| buffer.block() == &row.id);
-        let has_picture =
-            |src: &str| self.assets.as_ref().is_some_and(|assets| assets.picture(src).is_some());
+        let size = row.font_size();
+        let has_picture = |embed: &Embed| self.picture(embed, size).is_ok();
         let mut shown = match (buffer, row.text) {
+            // A formula shows its picture, and its source while the caret
+            // is in it or the picture cannot be made.
+            (_, _) if row.math && self.math.is_some() => {
+                let latex =
+                    buffer.map_or_else(|| row.content.plain_text(), |buffer| buffer.text().to_owned());
+                let embed = Embed::Math { latex, display: true };
+                let problem = self.picture(&embed, size).err();
+                let Embed::Math { latex, .. } = &embed else { unreachable!() };
+                Shown::of_formula(latex, buffer.is_some(), problem.as_deref())
+            }
             (Some(buffer), TextKind::Rich) => Shown::of_buffer_with(
                 buffer.text(),
                 buffer.parsed(),
@@ -797,24 +852,25 @@ impl FolioView {
                 let width = row.width;
                 let size = row.font_size();
                 // The pictures in the text, each no wider than the text.
-                let mut found: Vec<(usize, Picture)> = Vec::new();
-                if let Some(assets) = &self.assets {
-                    for (index, src) in &shown.pictures {
-                        found.extend(assets.picture(src).map(|picture| (*index, picture)));
-                    }
+                let mut found: Vec<(usize, &Embed, Formula)> = Vec::new();
+                for (index, embed) in &shown.pictures {
+                    found.extend(self.picture(embed, size).ok().map(|picture| (*index, embed, picture)));
                 }
                 let boxes: Vec<(usize, f32, f32)> = found
                     .iter()
-                    .map(|(index, picture)| {
-                        let scale = (width / f64::from(picture.width.max(1))).min(1.0);
+                    .map(|(index, _, formula)| {
+                        let own =
+                            f64::from(formula.picture.width.max(1)) / f64::from(formula.scale.max(0.01));
+                        let scale = (width / own).min(1.0) / f64::from(formula.scale.max(0.01));
                         let size = |pixels: u32| (f64::from(pixels) * scale).max(1.0) as f32;
-                        (*index, size(picture.width), size(picture.height))
+                        (*index, size(formula.picture.width), size(formula.picture.height))
                     })
                     .collect();
                 let mut hasher = DefaultHasher::new();
-                (&shown.text, &shown.styles, size.to_bits(), width.to_bits(), row.align).hash(&mut hasher);
-                for ((index, picture), (_, box_width, _)) in found.iter().zip(&boxes) {
-                    (index, box_width.to_bits(), Arc::as_ptr(&picture.rgba)).hash(&mut hasher);
+                (&shown.text, &shown.styles, size.to_bits(), width.to_bits(), row.align, shown.centered)
+                    .hash(&mut hasher);
+                for ((index, _, formula), (_, box_width, _)) in found.iter().zip(&boxes) {
+                    (index, box_width.to_bits(), Arc::as_ptr(&formula.picture.rgba)).hash(&mut hasher);
                 }
                 let key = hasher.finish();
                 if self.laid.get(&row.id).is_some_and(|laid| laid.key == key) {
@@ -824,6 +880,7 @@ impl FolioView {
                 let mut layout =
                     Self::text_layout_with(fcx, lcx, &shown.text, size, &shown.styles, width, &boxes);
                 let align = match row.align {
+                    _ if shown.centered => Some(TextAlign::Center),
                     'c' => Some(TextAlign::Center),
                     'r' => Some(TextAlign::End),
                     _ => None,
@@ -849,11 +906,10 @@ impl FolioView {
                 let mut pictures = Vec::new();
                 for item in layout.lines().flat_map(|line| line.items()) {
                     let PositionedLayoutItem::InlineBox(placed) = item else { continue };
-                    let Some((_, picture)) = found.get(placed.id as usize) else { continue };
+                    let Some((_, embed, formula)) = found.get(placed.id as usize) else { continue };
                     let (x, y) = (f64::from(placed.x), f64::from(placed.y));
                     let rect = Rect::new(x, y, x + f64::from(placed.width), y + f64::from(placed.height));
-                    let src = &shown.pictures[placed.id as usize].1;
-                    pictures.push((rect, image_data(&mut self.images, src, picture)));
+                    pictures.push((rect, image_data(&mut self.images, embed, &formula.picture)));
                 }
                 self.laid.insert(row.id.clone(), Laid { key, shown, layout, marker, pictures });
             }
@@ -1004,9 +1060,25 @@ impl FolioView {
         let x = *self.column.get_or_insert(caret.x0 as f32);
         let row = &self.rows[current];
         let y = if down { caret.y1 + 2.0 } else { caret.y0 - 2.0 };
-        let (target, y) = if y >= row.y && y < row.y + row.height {
-            (current, y)
-        } else {
+        // A line further in the same block, if the caret gets anywhere
+        // there. Below a formula or a picture there may be a line that
+        // holds no place of its own.
+        if y >= row.y && y < row.y + row.height {
+            // Only the place counts, not which side of it the caret leans to.
+            let head = |view: &Self| {
+                view.editor.selection().map(|selection| (selection.head.block, selection.head.offset))
+            };
+            let before = head(self);
+            if let Some(laid) = self.laid.get(&row.id) {
+                let shown = Cursor::from_point(&laid.layout, x - row.x as f32, (y - row.y) as f32).index();
+                self.select_at(current, shown, extend);
+            }
+            if head(self) != before {
+                return;
+            }
+        }
+        let row = &self.rows[current];
+        let (target, y) = {
             // The nearest line of blocks above or below, and in it the
             // block under the caret. In a table that is the cell above or
             // below, not the next cell of the same row.
@@ -1204,7 +1276,7 @@ impl FolioView {
         }
         let in_code = |view: &Self| {
             let kind = view.editor.buffer().and_then(|buffer| view.editor.doc().kind(buffer.block()));
-            kind.as_deref() == Some(kind::CODE_BLOCK)
+            matches!(kind.as_deref(), Some(kind::CODE_BLOCK | kind::MATH))
         };
         let done = match key {
             Key::Character(c) if command => match c.to_lowercase().as_str() {
@@ -1647,8 +1719,16 @@ impl FolioView {
 /// The pixels of a picture in the form the renderer takes. The same
 /// pixels give the same image again, so the renderer keeps what it
 /// uploaded.
-fn image_data(images: &mut HashMap<String, (Picture, ImageData)>, src: &str, picture: &Picture) -> ImageData {
-    if let Some((known, image)) = images.get(src)
+fn image_data(
+    images: &mut HashMap<Embed, (Picture, ImageData)>,
+    embed: &Embed,
+    picture: &Picture,
+) -> ImageData {
+    // Formulas come and go as they are typed.
+    if images.len() > 512 {
+        images.clear();
+    }
+    if let Some((known, image)) = images.get(embed)
         && Arc::ptr_eq(&known.rgba, &picture.rgba)
     {
         return image.clone();
@@ -1660,7 +1740,7 @@ fn image_data(images: &mut HashMap<String, (Picture, ImageData)>, src: &str, pic
         width: picture.width,
         height: picture.height,
     };
-    images.insert(src.to_owned(), (picture.clone(), image.clone()));
+    images.insert(embed.clone(), (picture.clone(), image.clone()));
     image
 }
 
@@ -1997,7 +2077,9 @@ impl Widget for FolioView {
             }
         }
         for row in self.rows.iter().filter(on_screen) {
-            if row.shaded {
+            // A formula that shows its picture stands on no shade.
+            let pictured = row.math && self.laid.get(&row.id).is_some_and(|laid| laid.shown.centered);
+            if row.shaded && !pictured {
                 let shade = Color::from_rgb8(0xf0, 0xf1, 0xf3);
                 fill(scene, shade, row.rect(self.size.width).inflate(8.0, 4.0) + up);
             }

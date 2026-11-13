@@ -365,7 +365,7 @@ fn the_slash_menu_needs_no_host() {
     named(&mut harness, NamedKey::ArrowDown);
 
     harness.keyboard_type_chars("/");
-    assert_eq!(harness.root_widget().menu().items().len(), 11);
+    assert_eq!(harness.root_widget().menu().items().len(), 12);
     let _ = harness.render();
     harness.keyboard_type_chars("tab");
     named(&mut harness, NamedKey::Enter);
@@ -766,4 +766,87 @@ fn images_show_their_pictures() {
     let _ = harness.render();
     assert_eq!(shown(&harness)[1], "see ![ dot](small.png) here");
     assert_eq!(harness.root_widget().picture_rects().len(), 2);
+}
+
+/// Formulas show the picture the host draws, in a line and on their own.
+#[test]
+fn formulas_show_their_pictures() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use folio_editor::{Formula, MathRenderer, Picture};
+
+    /// Draws a formula as a bar, ten units wide for each character, at
+    /// twice the size. A formula with `\bad` in it fails.
+    struct Bars(Rc<Cell<usize>>);
+    impl MathRenderer for Bars {
+        fn render(&self, latex: &str, display: bool, size: f32) -> Result<Formula, String> {
+            self.0.set(self.0.get() + 1);
+            if latex.contains("\\bad") {
+                return Err("unknown command: bad".to_owned());
+            }
+            let (width, height) = (latex.len() as u32 * 20, if display { 80 } else { size as u32 * 2 });
+            let rgba = Arc::new([30, 30, 30, 255].repeat((width * height) as usize));
+            Ok(Formula { picture: Picture { width, height, rgba }, scale: 2.0 })
+        }
+    }
+    let calls = Rc::new(Cell::new(0));
+    let note = "so $x^2$ and $\\bad$ are\n\n$$\na + b\n$$\n\n$$\n\\bad\n$$\n\nend";
+    let view = NewWidget::new(FolioView::new(open(note), None).with_math(Bars(calls.clone())));
+    let mut harness = TestHarness::create_with_size(default_property_set(), view, Size::new(500.0, 400.0));
+    let root = harness.root_id();
+    harness.focus_on(Some(root));
+    // The caret goes to the end of the document, away from every formula.
+    for _ in 0..6 {
+        named(&mut harness, NamedKey::ArrowDown);
+    }
+    let image = harness.render();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/folio-math.png");
+    image.save(out).unwrap();
+    assert!(
+        state(&harness).ends_with("|end\n") || state(&harness).ends_with("end|\n"),
+        "{}",
+        state(&harness)
+    );
+
+    // The one in the line is 30 wide, half its pixels. The block is in
+    // the middle of its line. What failed shows its source and the reason.
+    let rects = harness.root_widget().picture_rects();
+    assert_eq!(rects.len(), 2, "{:?}", shown(&harness));
+    assert_eq!((rects[0].width(), rects[0].height()), (30.0, 16.0));
+    assert_eq!((rects[1].width(), rects[1].height()), (50.0, 40.0));
+    let middle = (rects[1].x0 + rects[1].x1) / 2.0;
+    assert!((middle - 250.0).abs() < 30.0, "{:?}", rects[1]);
+    let texts = shown(&harness);
+    assert_eq!(texts[0], "so \u{2060} and \\bad are");
+    assert_eq!(texts[1], "\u{2060}");
+    assert_eq!(texts[2], "\\bad\nunknown command: bad");
+
+    // A formula is drawn once and then kept.
+    let drawn = calls.get();
+    let _ = harness.render();
+    named(&mut harness, NamedKey::ArrowLeft);
+    let _ = harness.render();
+    assert_eq!(calls.get(), drawn);
+
+    // With the caret in the block its source shows, with the picture
+    // below, and typing changes both.
+    let in_formula = |harness: &TestHarness<FolioView>| {
+        state(harness).lines().any(|line| line.contains('|') && line.contains("a +"))
+    };
+    for _ in 0..6 {
+        if !in_formula(&harness) {
+            named(&mut harness, NamedKey::ArrowUp);
+        }
+    }
+    let _ = harness.render();
+    let texts = shown(&harness);
+    assert_eq!(texts[1], "a + b\n\u{2060}", "{}", state(&harness));
+    named(&mut harness, NamedKey::End);
+    harness.keyboard_type_chars("+c");
+    let _ = harness.render();
+    assert!(state(&harness).contains("$$\na + b+c|\n$$"), "{}", state(&harness));
+    let rects = harness.root_widget().picture_rects();
+    assert_eq!(rects[1].width(), 70.0);
 }

@@ -224,6 +224,46 @@ fn inline_content_comes_through_the_inline_parser() {
     assert_eq!(export(&[Block::new(kind::PARAGRAPH).text(text)]), "<code>a\n\\# b</code>\n");
 }
 
+/// A formula on lines of its own is a block, and one in a line of text
+/// is a part of that text.
+#[test]
+fn math_is_a_block_or_a_part_of_a_line() {
+    let math = |text: &str| Block::new(kind::MATH).text(Inline::plain(text));
+    let cases = [
+        ("$$\nx^2\n$$\n", vec![math("x^2")]),
+        ("$$\n\\frac{a}{b}\n= c\n$$\n", vec![math("\\frac{a}{b}\n= c")]),
+        ("$$\n$$\n", vec![math("")]),
+        ("a\n\n$$\nx\n$$\n\nb\n", vec![p("a"), math("x"), p("b")]),
+        ("- a\n\n  $$\n  x\n  $$\n", vec![item("a").child(math("x"))]),
+        ("> $$\n> x\n> $$\n", vec![quote(vec![math("x")])]),
+    ];
+    for (file, blocks) in cases {
+        assert_eq!(import(file), blocks, "{file:?}");
+        assert_eq!(export_checked(&blocks).unwrap(), file);
+    }
+    // In a line of text a formula is an atom, and a price is a price.
+    let text = import("so $x^2$ costs $5 and $10\n");
+    let atoms: Vec<_> = text[0]
+        .text
+        .spans()
+        .iter()
+        .filter_map(|span| match span {
+            folio_model::Span::Atom { atom, .. } => Some((atom.kind.as_str(), atom.attrs["source"].as_str())),
+            folio_model::Span::Text { .. } => None,
+        })
+        .collect();
+    assert_eq!(atoms, [("math", "x^2")]);
+    assert_eq!(export_checked(&text).unwrap(), "so $x^2$ costs $5 and $10\n");
+    // Text that would read as a formula is escaped, and a formula whose
+    // lines would read as something else goes between tags.
+    assert_eq!(export_checked(&[p("$$\nx\n$$")]).unwrap(), "\\$$\nx\n$$\n");
+    assert_eq!(export_checked(&[p("$a$")]).unwrap(), "\\$a$\n");
+    for formula in ["a\n\nb", "- a", "a\n---", "$$", " x"] {
+        let blocks = [math(formula)];
+        assert_eq!(import(&export_checked(&blocks).unwrap()), blocks, "{formula:?}");
+    }
+}
+
 /// Ported from the task list tests of mindstream-notes: a box with
 /// nothing behind it is a task without text.
 #[test]
@@ -268,8 +308,8 @@ fn other_blocks_are_spelled_as_tags() {
     assert_eq!(import(file), blocks);
 
     // Plain text of several lines stands in a fence.
-    let math = Block::new("math").text(Inline::plain("a_1 *\n  b*"));
-    let file = "<div data-block=\"math\" data-text>\n\n```\na_1 *\n  b*\n```\n\n</div>\n";
+    let math = Block::new("diagram").text(Inline::plain("a_1 *\n  b*"));
+    let file = "<div data-block=\"diagram\" data-text>\n\n```\na_1 *\n  b*\n```\n\n</div>\n";
     assert_eq!(export_checked(std::slice::from_ref(&math)).unwrap(), file);
     assert_eq!(import(file), [math]);
 
@@ -358,6 +398,7 @@ fn arb_block() -> impl Strategy<Value = Block> {
         2 => (1..=6i64, arb_text())
             .prop_map(|(level, text)| Block::new(kind::HEADING).attr(attr::LEVEL, level).text(text)),
         1 => Just(Block::new(kind::DIVIDER)),
+        1 => "[ab \n$\\\\^_{}=-]{0,8}".prop_map(|text| Block::new(kind::MATH).text(Inline::plain(&text))),
         2 => (arb_plain(), "(|rust|a b|c`d|~~~)").prop_map(|(text, info)| {
             let block = Block::new(kind::CODE_BLOCK).text(text);
             if info.is_empty() { block } else { block.attr(attr::INFO, info.as_str()) }
@@ -388,6 +429,7 @@ fn arb_block() -> impl Strategy<Value = Block> {
             kind::LIST_ITEM,
             kind::QUOTE,
             kind::CODE_BLOCK,
+            kind::MATH,
             kind::DIVIDER,
             kind::TABLE,
             kind::TABLE_ROW,
@@ -454,7 +496,7 @@ proptest! {
     /// Import takes any text, and what it makes of it survives a save.
     #[test]
     fn any_file_settles_after_one_save(
-        markdown in "([ab \n#>+=.)*_`~<&;:|\\[\\]\\\\-]|    |\n\n|- |1. |> |```\n|---\n|<div>|\\[a\\]: b\n|\\[\\^1\\]: n\n|\\[ \\] |<br>|\\|-\\||\\| a \\|\n|-\\|-\n|<div data-block=\"x\">\n|<div data-block=\"y\" data-text data-a=1>\n|</div>\n){0,24}"
+        markdown in "([ab \n#>+=.)*_`~<&;:|\\[\\]\\\\-]|    |\n\n|- |1. |> |```\n|---\n|<div>|\\[a\\]: b\n|\\[\\^1\\]: n\n|\\[ \\] |<br>|\\|-\\||\\| a \\|\n|-\\|-\n|\\$\\$\n|\\$|<div data-block=\"x\">\n|<div data-block=\"y\" data-text data-a=1>\n|</div>\n){0,24}"
     ) {
         let blocks = import(&markdown);
         prop_assert_eq!(&canonical(&blocks), &blocks, "import gives canonical blocks");

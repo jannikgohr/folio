@@ -174,6 +174,7 @@ fn a_slash_at_the_start_of_a_block_opens_the_menu() {
             "Task list",
             "Quote",
             "Code block",
+            "Math block",
             "Divider",
             "Table",
             // What the host adds comes last.

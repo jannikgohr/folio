@@ -49,7 +49,8 @@ struct Rules {
 /// Characters that can start or end Markdown in running text.
 const SPECIAL: &str = "\\`*_~[]!<&";
 
-static STANDARD: LazyLock<Syntax> = LazyLock::new(|| Syntax::core().with(Wikilinks).with(Mentions));
+static STANDARD: LazyLock<Syntax> =
+    LazyLock::new(|| Syntax::core().with(Wikilinks).with(Mentions).with(Math));
 
 impl Syntax {
     /// Markdown and nothing else.
@@ -58,7 +59,7 @@ impl Syntax {
     }
 
     /// What the functions without a syntax of their own use, and the
-    /// default: [`Wikilinks`] and [`Mentions`].
+    /// default: [`Wikilinks`], [`Mentions`] and [`Math`].
     pub fn standard() -> Self {
         STANDARD.clone()
     }
@@ -222,5 +223,48 @@ impl InlineSyntax for Mentions {
 
     fn write(&self, atom: &Atom) -> Option<String> {
         (atom.kind == atom::MENTION).then(|| atom.attrs.get("user").map(|user| format!("@{user}")))?
+    }
+}
+
+/// `$x^2$`: the atom `math` with the LaTeX between the dollar signs as
+/// `source`.
+///
+/// Prices are not formulas. As in Pandoc, the opening sign has no blank
+/// behind it, the closing one has none in front and no digit behind, and
+/// the formula stays on one line. `\$` inside is a dollar sign of the
+/// formula.
+pub struct Math;
+
+impl InlineSyntax for Math {
+    fn starts(&self) -> &str {
+        "$"
+    }
+
+    fn read(&self, src: &str, at: usize) -> Option<(Atom, usize)> {
+        let body = &src[at + 1..];
+        if body.starts_with(|c: char| c.is_whitespace() || c == '$') {
+            return None;
+        }
+        let mut escaped = false;
+        for (offset, c) in body.char_indices() {
+            match c {
+                '\n' => return None,
+                '$' if !escaped => {
+                    let source = &body[..offset];
+                    let closes = !source.ends_with(char::is_whitespace)
+                        && !body[offset + 1..].starts_with(|c: char| c.is_ascii_digit() || c == '$');
+                    return closes
+                        .then(|| (Atom::new(atom::MATH).with("source", source), at + 1 + offset + 1));
+                }
+                _ => {}
+            }
+            escaped = c == '\\' && !escaped;
+        }
+        None
+    }
+
+    fn write(&self, atom: &Atom) -> Option<String> {
+        let source = atom.attrs.get("source").filter(|_| atom.kind == atom::MATH && atom.attrs.len() == 1)?;
+        Some(format!("${source}$"))
     }
 }

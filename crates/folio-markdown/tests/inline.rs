@@ -424,7 +424,11 @@ fn arb_atom() -> impl Strategy<Value = Atom> {
     });
     let other = (
         "(math|wikilink|image|html|mention|tag)",
-        prop::collection::btree_map("(source|user|name|[a-c])", "(<br>|</em>|bob|a.b|[a-b<>&\"]{0,3})", 0..3),
+        prop::collection::btree_map(
+            "(source|user|name|[a-c])",
+            "(<br>|</em>|bob|a.b|x\\^2|\\$|a \\$ b|[a-b<>&\"$ ]{0,3})",
+            0..3,
+        ),
     )
         .prop_map(|(kind, attrs)| Atom { kind, attrs });
     prop_oneof![wikilink, image, other]
@@ -452,7 +456,7 @@ fn arb_inline() -> impl Strategy<Value = Inline> {
 const TYPED: &str = concat!(
     "([ab *_~`\\[\\]()!\\\\|é<>/&;#1]|<em>|</em>|<strong>|</strong>|<code>|</code>|</span>",
     "|&amp;|&NotEqualTilde;|&#x41;|<br>|<!-- c -->|<https://a.b>|<a@b.c>|<a href=\"x\">",
-    "|@a|@|a@b|@a.b.|\\\\@",
+    "|@a|@|a@b|@a.b.|\\\\@|\\$|\\$a\\$|\\$ |\\\\\\$|5",
     "|<span data-mark=\"note\">|<span data-mark=\"note\" data-k=\"a&amp;\">",
     "|<span data-atom=\"math\" data-src=\"x\"></span>){0,24}",
 );
