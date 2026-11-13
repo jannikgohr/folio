@@ -129,6 +129,12 @@ Still slow, and known: a change to the shape of the document, such as Enter, rea
 
 Exit test: the ported mindstream-notes plugin tests pass as scenarios.
 
+Status: done. The tests of these mindstream-notes plugins run against Folio: auto-pairing, wikilink and mention completion, find and replace, diagnostics, empty task items and typing at the edge of a link. Three sets were left out on purpose:
+
+- Blank lines. mindstream-notes kept every extra empty line of a file as an empty paragraph. Folio writes an empty paragraph as `<br>` and reads any run of empty lines as one separator.
+- Clipboard HTML. Folio pastes Markdown.
+- The selection toolbar, block handles and Mermaid, which belong to milestone two.
+
 ## Milestone two: block interface and Android
 
 - Slash menu, selection toolbar, block handles with drag to reorder, link popover

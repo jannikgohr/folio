@@ -271,6 +271,43 @@ fn a_character_is_what_a_person_sees_as_one() {
     }
 }
 
+/// Ported from the link boundary tests of mindstream-notes. There the
+/// editor had to track whether the caret at the edge of a link was inside
+/// or outside. Here the markers say it.
+#[test]
+fn typing_at_the_edge_of_a_link() {
+    // The buffer with `|` at the caret. Both sides of a closing bracket
+    // are the same place in the content, so a scenario cannot tell them
+    // apart.
+    let cases = [
+        // Inside the brackets the text of the link grows, by one character
+        // or by many.
+        ("[note|](https://a.b)", "s", "[notes|](https://a.b)"),
+        ("[note|](https://a.b)", " two", "[note two|](https://a.b)"),
+        ("[|note](https://a.b)", "a ", "[a |note](https://a.b)"),
+        // Outside of them it does not.
+        ("[note](https://a.b)|", "s", "[note](https://a.b)s|"),
+        ("|[note](https://a.b)", "a", "a|[note](https://a.b)"),
+        ("[**note**](https://a.b)|", "s", "[**note**](https://a.b)s|"),
+        ("[**note|**](https://a.b)", "s", "[**notes|**](https://a.b)"),
+        // A wikilink is one unit with its target inside.
+        ("[[Note]]|", "s", "[[Note]]s|"),
+        ("|[[Note]]", "a", "a|[[Note]]"),
+    ];
+    for (before, typed, after) in cases {
+        let caret = before.find('|').unwrap();
+        let mut editor = load(&format!("|{}", before.replace('|', "")));
+        editor.set_selection(folio_editor::BufferSelection::caret(caret)).unwrap();
+        press(&mut editor, Type(typed));
+        let buffer = editor.buffer().unwrap();
+        let mut text = buffer.text().to_owned();
+        text.insert(buffer.selection().head, '|');
+        assert_eq!(text, after, "{typed:?} typed in {before:?}");
+        // The document holds what the buffer shows.
+        assert_eq!(show(&editor).trim_end().replace('|', ""), after.replace('|', ""));
+    }
+}
+
 /// Ported from the auto-pair tests of mindstream-notes.
 #[test]
 fn brackets_come_in_pairs() {
