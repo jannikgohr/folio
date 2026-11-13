@@ -470,6 +470,11 @@ impl FolioView {
         &self.link
     }
 
+    /// Where the link popover is in the widget, while it is open.
+    pub fn link_popover_rect(&self) -> Option<Rect> {
+        self.link_panel()
+    }
+
     /// The buttons of the selection toolbar and where they are in the
     /// widget. Empty while there is no toolbar.
     pub fn toolbar_rects(&self) -> Vec<(ToolbarItem, Rect)> {
@@ -1619,6 +1624,12 @@ impl FolioView {
         Some((panel, buttons))
     }
 
+    /// Where the link popover is while it is open.
+    fn link_panel(&self) -> Option<Rect> {
+        let width = 380.0_f64.min(self.size.width - 24.0);
+        self.panel_at_caret(width, LINE * 2.0 + 12.0).filter(|_| self.link.is_open())
+    }
+
     /// A press on the selection toolbar. Returns whether it was on it.
     fn toolbar_press(&mut self, point: Point) -> bool {
         let Some((panel, buttons)) = self.toolbar() else { return false };
@@ -1929,10 +1940,13 @@ impl Widget for FolioView {
                     self.refresh(ctx);
                     return;
                 }
-                // A press anywhere ends the link popover. One on the
-                // toolbar is for its buttons and leaves the selection.
+                // A press next to the link popover ends it. One on it
+                // leaves it open, and one on the toolbar is for its
+                // buttons. Neither touches the selection.
                 if self.link.is_open() {
-                    self.link.close();
+                    if !self.link_panel().is_some_and(|panel| panel.contains(point)) {
+                        self.link.close();
+                    }
                     self.changed(ctx);
                     return;
                 }
@@ -1994,7 +2008,9 @@ impl Widget for FolioView {
                 } else if self.thumb_grip.is_some() {
                     self.drag_thumb(point.y);
                     self.refresh(ctx);
-                } else if let Some((row, shown)) = self.hit(point) {
+                } else if let (true, Some((row, shown))) = (self.dragging, self.hit(point)) {
+                    // Only a press in the text drags a selection along. One
+                    // on a button or a handle leaves it as it is.
                     let before = self.editor.selection();
                     self.select_at(row, shown, true);
                     if self.editor.selection() != before {
@@ -2222,7 +2238,17 @@ impl Widget for FolioView {
                 // An end that is far off the screen has no layout. The
                 // blocks on the screen are then selected as a whole.
                 let Some(laid) = self.laid.get(&row.id) else { return 0 };
-                own.map_or_else(|| self.shown_offset(row, laid, position), |own| laid.shown.to_shown(own))
+                if let Some(own) = own {
+                    return laid.shown.to_shown(own);
+                }
+                // An end at the edge of its block takes the markers that
+                // stand there along, such as the `<` of a link.
+                let length = self.editor.doc().inline(&row.id).map_or(0, |content| content.len());
+                match position.offset {
+                    0 => 0,
+                    offset if offset >= length => laid.shown.text.len(),
+                    _ => self.shown_offset(row, laid, position),
+                }
             };
             let anchor_at = (anchor, place(anchor, &selection.anchor, own.map(|own| own.anchor)));
             let head_at = (head, place(head, &selection.head, own.map(|own| own.head)));
@@ -2386,8 +2412,8 @@ impl Widget for FolioView {
             } else {
                 "Enter applies · Esc cancels"
             };
-            let width = 380.0_f64.min(self.size.width - 24.0);
-            if let Some(panel) = self.panel_at_caret(width, LINE * 2.0 + 12.0) {
+            if let Some(panel) = self.link_panel() {
+                let width = panel.width();
                 scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &panel.to_rounded_rect(6.0));
                 scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, line, None, &panel.to_rounded_rect(6.0));
                 let (fcx, lcx) = ctx.text_contexts();
