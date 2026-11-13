@@ -2,7 +2,7 @@
 
 A rich text editor library in Rust. It edits like Obsidian's live preview, stores a block tree in Yrs and reads and writes Markdown. `folio` is a working name.
 
-The project is at the start. The document model, Markdown import and export, and the editing session with its block buffer exist and run headless. There is no window yet.
+The project is at the start. The document model, Markdown import and export, and the editing session with its block buffer, commands and undo exist and run headless. There is no window yet.
 
 - [Design](docs/design.md)
 - [Implementation plan](docs/implementation-plan.md)
@@ -13,7 +13,7 @@ The project is at the start. The document model, Markdown import and export, and
 | --- | --- |
 | `folio-model` | Yrs document, schema, repair, inline content, positions |
 | `folio-markdown` | Inline parser and serializer, import and export of files, checked save |
-| `folio-editor` | Editing session and block buffer |
+| `folio-editor` | Editing session, block buffer, selection, commands, input rules, undo, scenario tests |
 
 ## Development
 
