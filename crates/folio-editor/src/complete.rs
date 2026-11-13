@@ -248,6 +248,13 @@ impl CompletionMenu {
         self.trigger = trigger;
     }
 
+    /// Put the highlight on an item, as a pointer over it does.
+    pub fn highlight_at(&mut self, index: usize) {
+        if index < self.items.len() {
+            self.highlight = index;
+        }
+    }
+
     /// Move the highlight up or down, around the ends.
     pub fn step(&mut self, down: bool) {
         let count = self.items.len();

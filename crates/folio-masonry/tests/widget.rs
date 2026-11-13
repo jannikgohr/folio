@@ -1042,3 +1042,59 @@ fn a_selection_reaches_the_markers_at_its_edge() {
     assert!(!harness.root_widget().link_popover().is_open());
     assert_eq!(state(&harness), "[**«some|**](https://a.b) plain words\n");
 }
+
+/// The completion menu takes the mouse: the item under the pointer is
+/// marked, a click picks it and the wheel walks the list.
+#[test]
+fn the_completion_menu_takes_the_mouse() {
+    let mut harness = harness("text\n\n<br>");
+    named(&mut harness, NamedKey::ArrowDown);
+    harness.keyboard_type_chars("/");
+    let _ = harness.render();
+    let (panel, row) = harness.root_widget().menu_rect().expect("the menu is open");
+    // The place of the item with this number, counted from the top of
+    // what the menu shows.
+    let item = |number: f64| Point::new(panel.x0 + 40.0, panel.y0 + 4.0 + row * (number + 0.5));
+
+    // The pointer marks what it is over, and the list stays put.
+    harness.mouse_move(item(3.0));
+    assert_eq!(harness.root_widget().menu().highlight(), 3);
+    harness.mouse_move(item(7.0));
+    assert_eq!(harness.root_widget().menu().highlight(), 7);
+    harness.mouse_move(item(0.0));
+    assert_eq!(harness.root_widget().menu().highlight(), 0);
+    // The wheel goes down the list, past what was shown at first.
+    for _ in 0..9 {
+        harness.mouse_wheel(masonry::kurbo::Vec2::new(0.0, -40.0));
+    }
+    assert_eq!(harness.root_widget().menu().highlight(), 9);
+    assert_eq!(harness.root_widget().menu().items()[9].label, "Math block");
+    let _ = harness.render();
+    // The list moved by two, so the item under the pointer is the third.
+    harness.mouse_move(item(1.0));
+    assert_eq!(
+        harness.root_widget().menu().items()[harness.root_widget().menu().highlight()].label,
+        "Heading 3"
+    );
+
+    // A click picks the item under it.
+    harness.mouse_move(item(2.0));
+    harness.mouse_button_press(PointerButton::Primary);
+    harness.mouse_button_release(PointerButton::Primary);
+    assert!(!harness.root_widget().menu().is_open());
+    assert_eq!(state(&harness), "text\n\n- |\n");
+
+    // A click in the text closes the menu and puts the caret there.
+    harness.keyboard_type_chars("[[");
+    assert!(harness.root_widget().menu_rect().is_none(), "nothing to offer without a host");
+    named(&mut harness, NamedKey::Backspace);
+    named(&mut harness, NamedKey::Backspace);
+    named(&mut harness, NamedKey::Backspace);
+    harness.keyboard_type_chars("/h");
+    assert!(harness.root_widget().menu().is_open());
+    harness.mouse_move(Point::new(60.0, 44.0));
+    harness.mouse_button_press(PointerButton::Primary);
+    harness.mouse_button_release(PointerButton::Primary);
+    assert!(!harness.root_widget().menu().is_open());
+    assert!(state(&harness).lines().next().is_some_and(|line| line.contains('|')), "{}", state(&harness));
+}
