@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.0.0"
@@ -23,3 +24,7 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# A copy with one fix for dead keys, see vendor/ui-events-winit/PATCHES.md.
+[patch.crates-io]
+ui-events-winit = { path = "vendor/ui-events-winit" }
