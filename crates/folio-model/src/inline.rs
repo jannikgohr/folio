@@ -1,6 +1,7 @@
 //! Inline content of a block: text and atoms, each carrying a set of marks.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// The value of a mark. Most marks are plain switches, links carry attributes.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -114,7 +115,9 @@ impl UnitKind<'_> {
 /// describe the same content.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Inline {
-    spans: Vec<Span>,
+    /// Shared, so that a clone costs nothing. The tree is rebuilt after
+    /// every change to its structure and clones the text of every block.
+    spans: Arc<Vec<Span>>,
 }
 
 impl Inline {
@@ -144,13 +147,13 @@ impl Inline {
         if text.is_empty() {
             return;
         }
-        if let Some(Span::Text { text: last, marks: last_marks }) = self.spans.last_mut()
+        if let Some(Span::Text { text: last, marks: last_marks }) = Arc::make_mut(&mut self.spans).last_mut()
             && last_marks == marks
         {
             last.push_str(text);
             return;
         }
-        self.spans.push(Span::Text { text: text.to_owned(), marks: marks.clone() });
+        Arc::make_mut(&mut self.spans).push(Span::Text { text: text.to_owned(), marks: marks.clone() });
     }
 
     pub fn push_char(&mut self, c: char, marks: &Marks) {
@@ -158,7 +161,7 @@ impl Inline {
     }
 
     pub fn push_atom(&mut self, atom: Atom, marks: &Marks) {
-        self.spans.push(Span::Atom { atom, marks: marks.clone() });
+        Arc::make_mut(&mut self.spans).push(Span::Atom { atom, marks: marks.clone() });
     }
 
     pub fn push_unit(&mut self, unit: Unit<'_>) {
@@ -170,7 +173,7 @@ impl Inline {
 
     pub fn units(&self) -> Vec<Unit<'_>> {
         let mut units = Vec::new();
-        for span in &self.spans {
+        for span in self.spans.iter() {
             match span {
                 Span::Text { text, marks } => {
                     units.extend(text.chars().map(|c| Unit { kind: UnitKind::Char(c), marks }));
@@ -223,7 +226,7 @@ impl Inline {
     /// The text with every atom replaced by U+FFFC.
     pub fn plain_text(&self) -> String {
         let mut out = String::new();
-        for span in &self.spans {
+        for span in self.spans.iter() {
             match span {
                 Span::Text { text, .. } => out.push_str(text),
                 Span::Atom { .. } => out.push('\u{FFFC}'),

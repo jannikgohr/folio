@@ -1,6 +1,4 @@
-use std::collections::HashMap;
-
-use folio_model::{Attrs, BlockId, Inline, RawBlock, RawDoc, Schema, kind, repair};
+use folio_model::{Attrs, BlockId, IdMap, Inline, RawBlock, RawDoc, Schema, kind, repair};
 
 fn id(name: &str) -> BlockId {
     BlockId::new(name)
@@ -8,7 +6,7 @@ fn id(name: &str) -> BlockId {
 
 /// Build a raw document from `(id, kind, children)` rows.
 fn raw(root: &[&str], rows: &[(&str, &str, &[&str])]) -> RawDoc {
-    let blocks: HashMap<BlockId, RawBlock> = rows
+    let blocks: IdMap<RawBlock> = rows
         .iter()
         .map(|(name, kind, children)| {
             let block = RawBlock {
