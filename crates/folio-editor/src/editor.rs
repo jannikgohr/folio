@@ -53,6 +53,8 @@ pub struct Editor {
     /// Whether an opening bracket brings its closing one, see
     /// [`Editor::set_auto_pair`].
     pub(crate) auto_pair: bool,
+    /// What the host's checkers found, attached to the content.
+    pub(crate) diagnostics: Vec<crate::diagnostics::Stuck>,
     /// The completion trigger the user closed the menu on.
     pub(crate) dismissed: std::cell::RefCell<crate::complete::Dismissed>,
 }
@@ -68,6 +70,7 @@ impl Editor {
             typing: false,
             auto_pair: true,
             dismissed: std::cell::RefCell::new(None),
+            diagnostics: Vec::new(),
         }
     }
 

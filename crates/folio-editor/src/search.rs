@@ -164,6 +164,12 @@ impl Editor {
         Ok(matches.len())
     }
 
+    /// Replace a stretch of a block with text, as one step, and put the
+    /// caret behind it.
+    pub(crate) fn replace_range(&mut self, found: &Match, text: &str) -> Result<(), EditorError> {
+        self.replace_matches(std::slice::from_ref(found), "", text, &SearchOptions::default())
+    }
+
     /// Replace one match and put the caret behind it.
     pub fn replace_match(
         &mut self,

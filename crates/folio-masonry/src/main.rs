@@ -1,13 +1,14 @@
 //! A demo of the Folio editor: `folio-demo note.md` opens a Markdown file,
 //! Ctrl+S saves it.
 
-use folio_editor::{CompletionItem, CompletionSource, TriggerKind};
+use folio_editor::{Checker, CompletionItem, CompletionSource, Finding, Segment, Severity, TriggerKind};
 use folio_masonry::{FolioAction, FolioView, open};
 use masonry::core::{ErasedAction, NewWidget, WidgetId};
 use masonry::theme::default_property_set;
 use masonry_winit::app::{AppDriver, DriverCtx, MasonryState, NewWindow, WindowId};
 use masonry_winit::winit::window::Window;
 use std::path::PathBuf;
+use unicode_segmentation::UnicodeSegmentation;
 
 const SAMPLE: &str = include_str!("sample.md");
 
@@ -73,6 +74,35 @@ impl CompletionSource for Notes {
     }
 }
 
+/// A small checker to show how findings look: a word written twice in a
+/// row.
+struct Doubles;
+
+impl Checker for Doubles {
+    fn check(&self, segment: &Segment) -> Vec<Finding> {
+        let mut findings = Vec::new();
+        let mut previous: Option<(usize, &str)> = None;
+        for (at, word) in segment.text.split_word_bound_indices() {
+            if word.trim().is_empty() {
+                continue;
+            }
+            if let Some((start, before)) = previous
+                && before.eq_ignore_ascii_case(word)
+                && word.chars().all(char::is_alphabetic)
+            {
+                findings.push(Finding {
+                    range: start as u32..(at + word.len()) as u32,
+                    severity: Severity::Warning,
+                    message: format!("\"{word}\" is written twice"),
+                    fixes: vec![before.to_owned()],
+                });
+            }
+            previous = Some((at, word));
+        }
+        findings
+    }
+}
+
 /// Hand a link to the system. Only web and mail links go out, since a
 /// link in a note can say anything.
 fn open_link(href: &str) {
@@ -117,7 +147,7 @@ fn main() {
             true => PathBuf::from("."),
             false => folder.to_owned(),
         });
-    let view = FolioView::new(open(&markdown), path).with_completions(Notes { folder });
+    let view = FolioView::new(open(&markdown), path).with_completions(Notes { folder }).with_checker(Doubles);
     let editor = WidgetId::next();
     // The view scrolls its own content, so it is the whole window.
     let root = NewWidget::new_with_id(view, editor);

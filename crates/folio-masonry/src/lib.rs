@@ -18,7 +18,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use folio_editor::{
-    BufferSelection, CompletionMenu, CompletionSource, Editor, FindBar, Highlighter, Selection, Token,
+    BufferSelection, Checker, CompletionMenu, CompletionSource, Editor, FindBar, Highlighter, Selection,
+    Severity, Token,
 };
 use folio_markdown::{attr, import, save};
 use folio_model::{
@@ -200,6 +201,10 @@ pub struct FolioView {
     menu: CompletionMenu,
     /// What colors code blocks, if the host has something.
     highlighter: Option<Box<dyn Highlighter>>,
+    /// What checks prose as it is typed, and the text of each block as it
+    /// was when it was last checked.
+    checker: Option<Box<dyn Checker>>,
+    checked: IdMap<u64>,
     /// The accessibility node of each block on the screen, and Parley's
     /// record of the text runs below it.
     access: HashMap<BlockId, (NodeId, LayoutAccessibility)>,
@@ -234,6 +239,8 @@ impl FolioView {
             find: None,
             source: None,
             highlighter: None,
+            checker: None,
+            checked: IdMap::default(),
             menu: CompletionMenu::default(),
             access: HashMap::new(),
             laid_out: 0,
@@ -249,6 +256,13 @@ impl FolioView {
     /// Color code blocks with the host's highlighter.
     pub fn with_highlighter(mut self, highlighter: impl Highlighter + 'static) -> Self {
         self.highlighter = Some(Box::new(highlighter));
+        self
+    }
+
+    /// Check prose with the host's checker. Blocks are checked when they
+    /// come onto the screen and again when their text changes.
+    pub fn with_checker(mut self, checker: impl Checker + 'static) -> Self {
+        self.checker = Some(Box::new(checker));
         self
     }
 
@@ -602,6 +616,24 @@ impl FolioView {
         }
         let keep: Vec<&BlockId> = wanted.iter().map(|index| &self.rows[*index].id).collect();
         self.laid.retain(|id, _| keep.contains(&id));
+
+        // Check the prose that is laid out and changed since its last check.
+        if let Some(checker) = &self.checker {
+            for index in &wanted {
+                let id = &self.rows[*index].id;
+                let Some(segment) = self.editor.segment(id) else {
+                    self.checked.remove(id);
+                    continue;
+                };
+                let mut hasher = DefaultHasher::new();
+                segment.text.hash(&mut hasher);
+                let text = hasher.finish();
+                if self.checked.insert(id.clone(), text) != Some(text) {
+                    let findings = checker.check(&segment);
+                    self.editor.set_diagnostics(&segment, findings);
+                }
+            }
+        }
         self.follow_caret = false;
     }
 
@@ -859,6 +891,11 @@ impl FolioView {
         };
         let done = match key {
             Key::Character(c) if command => match c.to_lowercase().as_str() {
+                // Take the first fix of the finding at the caret.
+                "." => match self.editor.diagnostic_at_caret() {
+                    Some(found) => self.editor.apply_fix(&found, 0).map(drop),
+                    None => Ok(()),
+                },
                 "b" => self.editor.toggle_mark(mark::STRONG).map(drop),
                 "i" => self.editor.toggle_mark(mark::EM).map(drop),
                 "e" => self.editor.toggle_mark(mark::CODE).map(drop),
@@ -1253,6 +1290,33 @@ impl Widget for FolioView {
             }
         }
 
+        // What the checkers found: a line under each finding.
+        for found in self.editor.diagnostics() {
+            let Some(row) = self.row_of(&found.block).map(|index| &self.rows[index]) else { continue };
+            let Some(laid) = self.laid.get(&row.id).filter(|_| on_screen(&row)) else { continue };
+            let place = |offset: u32, affinity: Affinity| {
+                let position = Position::new(found.block.clone(), offset, affinity);
+                Cursor::from_byte_index(
+                    &laid.layout,
+                    self.shown_offset(row, laid, &position),
+                    Default::default(),
+                )
+            };
+            let range = masonry::parley::Selection::new(
+                place(found.range.start, Affinity::After),
+                place(found.range.end, Affinity::Before),
+            );
+            let color = match found.severity {
+                Severity::Error => Color::from_rgb8(0xd9, 0x3a, 0x3a),
+                Severity::Warning => Color::from_rgb8(0xe0, 0x8a, 0x00),
+                Severity::Hint => Color::from_rgb8(0x4a, 0x86, 0xd8),
+            };
+            for (rect, _) in range.geometry(&laid.layout) {
+                let rect = bounding_box_to_rect(rect) + Vec2::new(row.x, row.y) + up;
+                fill(scene, color, Rect::new(rect.x0, rect.y1 - 3.0, rect.x1, rect.y1 - 1.5));
+            }
+        }
+
         // What the find bar found, the current match in a stronger color.
         if let Some(bar) = &self.find {
             for (number, found) in bar.matches().iter().enumerate() {
@@ -1337,6 +1401,27 @@ impl Widget for FolioView {
                 let layout = Self::text_layout(fcx, lcx, &item.label, 14.0, &[], width - 24.0);
                 render_text(scene, Affine::translate((x + 12.0, top + 3.0)), &layout, &brushes, true);
             }
+        }
+        let menu_open = self.menu.is_open() && !self.menu.items().is_empty();
+        if let (false, Some(found), Some(caret)) =
+            (menu_open, self.editor.diagnostic_at_caret(), self.caret_rect())
+        {
+            // What the finding at the caret says, and how to take its fix.
+            let fix = found.fixes.first().map(|fix| format!("   Ctrl+. → {fix}")).unwrap_or_default();
+            let text = format!("{}{fix}", found.message);
+            let (fcx, lcx) = ctx.text_contexts();
+            let layout = Self::text_layout(fcx, lcx, &text, 13.0, &[], 360.0);
+            let (width, height) = (f64::from(layout.width()) + 20.0, f64::from(layout.height()) + 10.0);
+            let x = caret.x0.min(self.size.width - width - 12.0).max(8.0);
+            let y = if caret.y1 + height + 6.0 > self.size.height {
+                caret.y0 - height - 6.0
+            } else {
+                caret.y1 + 6.0
+            };
+            let panel = Rect::new(x, y, x + width, y + height);
+            scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &panel.to_rounded_rect(6.0));
+            scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, line, None, &panel.to_rounded_rect(6.0));
+            render_text(scene, Affine::translate((x + 10.0, y + 5.0)), &layout, &brushes, true);
         }
         if let Some(bar) = &self.find {
             // The bar itself: two lines in a box at the top right.

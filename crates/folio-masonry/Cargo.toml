@@ -11,6 +11,7 @@ folio-model.workspace = true
 folio-markdown.workspace = true
 folio-editor.workspace = true
 masonry = "0.4"
+unicode-segmentation.workspace = true
 masonry_winit = "0.4"
 
 [[bin]]
