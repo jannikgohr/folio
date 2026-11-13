@@ -12,11 +12,12 @@ impl CompletionSource for Host {
         let (names, link): (&[&str], fn(&str) -> String) = match kind {
             TriggerKind::Wikilink => (&["Garden", "Garlic", "Notes"], |name| format!("[[{name}]]")),
             TriggerKind::Mention => (&["alice", "bob"], |name| format!("@{name} ")),
+            TriggerKind::Slash => (&["Garden note"], |name| format!("[[{name}]]")),
         };
         names
             .iter()
             .filter(|name| name.to_lowercase().starts_with(&query.to_lowercase()))
-            .map(|name| CompletionItem { label: (*name).to_owned(), insert: link(name) })
+            .map(|name| CompletionItem::insert(*name, link(name)))
             .collect()
     }
 }
@@ -136,4 +137,102 @@ fn code_and_selections_have_no_menu() {
     }
     assert!(load("mail@exam|").trigger().is_none());
     assert!(load("hi @ali|").trigger().is_some());
+}
+
+/// Type `/` and a query in a scenario, pick the first item and show the
+/// document.
+fn slash(scenario: &str, query: &str) -> String {
+    let mut editor = load(scenario);
+    let mut menu = CompletionMenu::default();
+    typed(&mut editor, &mut menu, &format!("/{query}"));
+    assert!(menu.is_open(), "/{query} in {scenario:?} opens the menu");
+    assert!(menu.commit(&mut editor).unwrap());
+    assert!(editor.doc().tree().is_valid(editor.doc().schema()));
+    // One undo brings back what was typed, and one more the start.
+    let done = show(&editor).trim_end().to_owned();
+    assert!(editor.undo());
+    assert!(show(&editor).contains(&format!("/{query}")), "undo after /{query} in {scenario:?}");
+    assert!(editor.redo());
+    assert_eq!(show(&editor).trim_end(), done);
+    done
+}
+
+#[test]
+fn a_slash_at_the_start_of_a_block_opens_the_menu() {
+    let mut editor = load("|");
+    let mut menu = CompletionMenu::default();
+    typed(&mut editor, &mut menu, "/");
+    assert_eq!(
+        labels(&menu),
+        [
+            "Text",
+            "Heading 1",
+            "Heading 2",
+            "Heading 3",
+            "Bullet list",
+            "Numbered list",
+            "Task list",
+            "Quote",
+            "Code block",
+            "Divider",
+            "Table",
+            // What the host adds comes last.
+            "Garden note",
+        ]
+    );
+    typed(&mut editor, &mut menu, "h");
+    // `hr` is another name for the divider.
+    assert_eq!(labels(&menu), ["Heading 1", "Heading 2", "Heading 3", "Divider"]);
+    typed(&mut editor, &mut menu, "2");
+    assert_eq!(labels(&menu), ["Heading 2"]);
+    // Nothing matches: the menu has no items and takes no keys.
+    typed(&mut editor, &mut menu, "x");
+    assert!(menu.items().is_empty());
+
+    for (query, found) in [("list", 3), ("todo", 1), ("hr", 1), ("code", 1), ("numbered", 1), ("g", 2)] {
+        let mut editor = load("|");
+        typed(&mut editor, &mut menu, &format!("/{query}"));
+        assert_eq!(menu.items().len(), found, "/{query}");
+    }
+
+    // Only at the start of a block, not in code and not in a table.
+    for scenario in ["a |", "km|", "```\n|\n```", "| ‸ | b |\n| --- | --- |"] {
+        let mut editor = load(scenario);
+        typed(&mut editor, &mut menu, "/h");
+        assert!(!menu.is_open(), "{scenario:?}");
+    }
+    let mut editor = load("|");
+    typed(&mut editor, &mut menu, "/a b");
+    assert!(!menu.is_open(), "a blank ends the query");
+}
+
+#[test]
+fn a_command_changes_the_block() {
+    assert_eq!(slash("|", "h2"), "## |");
+    assert_eq!(slash("|some text", "h1"), "# |some text");
+    assert_eq!(slash("|a", "bullet"), "- |a");
+    assert_eq!(slash("|a", "numbered"), "1. |a");
+    assert_eq!(slash("|a", "todo"), "- [ ] |a");
+    assert_eq!(slash("|a", "quote"), "> |a");
+    assert_eq!(slash("|a", "code"), "```\n|a\n```");
+    assert_eq!(slash("# |a", "text"), "|a");
+    // A list item becomes a heading and its children move out.
+    assert_eq!(slash("- |a\n  - b", "h3"), "### |a\n\n- b");
+    assert_eq!(slash("- |a", "todo"), "- [ ] |a");
+    assert_eq!(slash("> |a", "bullet"), "> - |a");
+}
+
+#[test]
+fn a_command_puts_a_block_in() {
+    // An empty paragraph gives its place away.
+    assert_eq!(slash("a\n\n|", "divider"), "a\n\n---\n\n|");
+    assert_eq!(slash("|", "table"), "| ‸ |  |\n| --- | --- |\n|  |  |");
+    assert_eq!(slash("a\n\n|\n\nb", "table"), "a\n\n| ‸ |  |\n| --- | --- |\n|  |  |\n\nb");
+    // A block with text keeps its place and the new block follows.
+    assert_eq!(slash("|a", "divider"), "a\n\n---\n\n|");
+    assert_eq!(slash("|a\n\nb", "divider"), "a\n\n---\n\n|b");
+    assert_eq!(slash("|a", "table"), "a\n\n| ‸ |  |\n| --- | --- |\n|  |  |");
+    assert_eq!(slash("- |a\n- b", "divider"), "- a\n\n---\n\n- |b");
+    // The host's own item is Markdown, as for the other triggers.
+    assert_eq!(slash("|", "garden"), "[[Garden note]]|");
 }

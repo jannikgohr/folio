@@ -1083,9 +1083,14 @@ impl FolioView {
             // The document may have changed under the matches.
             bar.search(&self.editor);
         }
-        if let Some(source) = &self.source {
-            self.menu.update(&self.editor, source.as_ref());
+        // Without a host there is still the slash menu.
+        struct Nothing;
+        impl CompletionSource for Nothing {
+            fn items(&self, _: folio_editor::TriggerKind, _: &str) -> Vec<folio_editor::CompletionItem> {
+                Vec::new()
+            }
         }
+        self.menu.update(&self.editor, self.source.as_deref().unwrap_or(&Nothing));
         self.refresh(ctx);
         if let Some(caret) = self.caret_rect() {
             // The input method puts its window next to the caret.

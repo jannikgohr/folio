@@ -1,6 +1,7 @@
-//! Completion for wikilinks and mentions.
+//! Completion for wikilinks and mentions, and the slash menu.
 //!
-//! A trigger is `[[` or `@` in front of the caret with a query behind it.
+//! A trigger is `[[` or `@` in front of the caret with a query behind it,
+//! or `/` at the start of a block.
 //! It is worked out from the buffer and the caret each time it is asked
 //! for, so it cannot drift from the text. The only thing remembered is
 //! that the user closed the menu on a trigger, until the caret leaves it.
@@ -12,11 +13,13 @@ use folio_model::BlockId;
 
 use crate::buffer::{BufferSelection, EditorError};
 use crate::editor::Editor;
+use crate::slash::BlockCommand;
 
 /// The longest query a trigger may have. Past it, the text is prose that
 /// happens to follow a marker.
 const WIKILINK_QUERY: usize = 80;
 const MENTION_QUERY: usize = 64;
+const SLASH_QUERY: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TriggerKind {
@@ -24,6 +27,8 @@ pub enum TriggerKind {
     Wikilink,
     /// `@` and a user name.
     Mention,
+    /// `/` at the start of a block and the name of a command.
+    Slash,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,10 +102,18 @@ fn mention(text: &str, caret: usize) -> Option<Trigger> {
     Some(Trigger { kind: TriggerKind::Mention, start, query: before[start + 1..].to_owned(), end })
 }
 
+/// The slash trigger: a `/` that opens the block, with letters and digits
+/// up to the caret. A slash anywhere else is a slash.
+fn slash(text: &str, caret: usize) -> Option<Trigger> {
+    let query = text[..caret].strip_prefix('/')?;
+    let fits = query.chars().count() <= SLASH_QUERY && query.chars().all(char::is_alphanumeric);
+    fits.then(|| Trigger { kind: TriggerKind::Slash, start: 0, query: query.to_owned(), end: caret })
+}
+
 /// The trigger the caret is in, if any. At most one kind fires for any
 /// text.
 pub fn find_trigger(text: &str, caret: usize) -> Option<Trigger> {
-    mention(text, caret).or_else(|| wikilink(text, caret))
+    mention(text, caret).or_else(|| wikilink(text, caret)).or_else(|| slash(text, caret))
 }
 
 impl Editor {
@@ -120,6 +133,8 @@ impl Editor {
             (open && rich && !in_code)
                 .then(|| find_trigger(buffer.text(), selection.head))
                 .flatten()
+                // A cell of a table stays a cell.
+                .filter(|trigger| trigger.kind != TriggerKind::Slash || kind != folio_model::kind::TABLE_CELL)
                 .map(|trigger| (buffer.block().clone(), trigger))
         });
         let place = found.as_ref().map(|(block, trigger)| (block.clone(), trigger.start));
@@ -159,12 +174,28 @@ impl Editor {
 pub struct CompletionItem {
     /// What the menu shows.
     pub label: String,
-    /// The Markdown that replaces the trigger when the item is picked.
-    pub insert: String,
+    /// What happens when the item is picked.
+    pub action: Action,
+}
+
+impl CompletionItem {
+    /// An item that puts Markdown in the place of the trigger.
+    pub fn insert(label: impl Into<String>, markdown: impl Into<String>) -> Self {
+        CompletionItem { label: label.into(), action: Action::Insert(markdown.into()) }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// The Markdown that replaces the trigger.
+    Insert(String),
+    /// The trigger goes and the block at the caret changes.
+    Command(BlockCommand),
 }
 
 /// What the host knows: the notes a wikilink can point to and the users a
-/// mention can name.
+/// mention can name. For the slash menu it may add items of its own, which
+/// follow the built-in ones.
 pub trait CompletionSource {
     fn items(&self, kind: TriggerKind, query: &str) -> Vec<CompletionItem>;
 }
@@ -205,8 +236,14 @@ impl CompletionMenu {
         };
         if !same_query {
             self.highlight = 0;
-            self.items =
-                trigger.as_ref().map_or_else(Vec::new, |trigger| source.items(trigger.kind, &trigger.query));
+            self.items = trigger.as_ref().map_or_else(Vec::new, |trigger| {
+                let mut items = match trigger.kind {
+                    TriggerKind::Slash => crate::slash::items(&trigger.query),
+                    _ => Vec::new(),
+                };
+                items.extend(source.items(trigger.kind, &trigger.query));
+                items
+            });
         }
         self.trigger = trigger;
     }
@@ -223,7 +260,10 @@ impl CompletionMenu {
     /// there was one.
     pub fn commit(&mut self, editor: &mut Editor) -> Result<bool, EditorError> {
         let Some(item) = self.items.get(self.highlight).filter(|_| self.is_open()) else { return Ok(false) };
-        let done = editor.commit_trigger(&item.insert)?;
+        let done = match &item.action {
+            Action::Insert(markdown) => editor.commit_trigger(markdown)?,
+            Action::Command(command) => editor.commit_command(command)?,
+        };
         self.trigger = None;
         Ok(done)
     }

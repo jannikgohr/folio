@@ -245,6 +245,8 @@ Desktop IME composition and dead keys come first. Android needs a bridge to `Inp
 
 Slash menu, selection toolbar, block handles, link popovers and the find bar are state machines in the core. Each exposes a trigger, a query, items and an anchor rectangle. The Masonry crate ships default widgets and a host can replace them.
 
+The slash menu is a trigger of the completion menu, next to `[[` and `@`. It opens on a `/` that starts a block, followed by letters and digits. A slash anywhere else is a slash, so no sentence opens a menu by accident. An item either writes Markdown in the place of the trigger or runs a command on the block. The commands that come with Folio turn the block into text, a heading, a list item, a task or a code block, put it into a quote, or put a divider or a table in. An empty paragraph gives its place to the divider or table, and any other block is followed by it. Picking an item is one step for undo.
+
 ## Host traits
 
 The editor asks the host for everything outside the document.
