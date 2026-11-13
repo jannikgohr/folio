@@ -19,16 +19,16 @@ use folio_model::{
     Affinity, AttrValue, BlockId, Doc, MarkValue, Node, Origin, Parent, Position, Schema, TextKind, kind,
     mark,
 };
-use masonry::accesskit::{Node as AccessNode, Role};
+use masonry::accesskit::{Node as AccessNode, NodeId, Role, TextSelection, Toggled};
 use masonry::core::keyboard::{Key, KeyState, NamedKey};
 use masonry::core::{
     AccessCtx, AccessEvent, BoxConstraints, BrushIndex, ChildrenIds, EventCtx, Ime, LayoutCtx, PaintCtx,
     PointerButton, PointerButtonEvent, PointerEvent, PointerUpdate, PropertiesMut, PropertiesRef,
-    RegisterCtx, TextEvent, Widget, render_text,
+    RegisterCtx, TextEvent, Widget, WidgetId, render_text,
 };
 use masonry::kurbo::{Affine, BezPath, Line, Point, Rect, Size, Stroke, Vec2};
 use masonry::parley::style::{FontFamily, FontStack, FontStyle, FontWeight, GenericFamily, LineHeight};
-use masonry::parley::{Cursor, FontContext, Layout, LayoutContext, StyleProperty};
+use masonry::parley::{Cursor, FontContext, Layout, LayoutAccessibility, LayoutContext, StyleProperty};
 use masonry::peniko::{Brush, Color, Fill};
 use masonry::util::bounding_box_to_rect;
 use masonry::vello::Scene;
@@ -80,6 +80,8 @@ struct Row {
     marker: Option<Layout<BrushIndex>>,
     /// The box of a task and whether it is ticked.
     task: Option<bool>,
+    /// The level of a heading.
+    level: Option<usize>,
 }
 
 impl Row {
@@ -125,6 +127,9 @@ pub struct FolioView {
     /// What Ctrl+C or Ctrl+X took, until the event handler hands it on.
     copied: Option<String>,
     actions: Vec<FolioAction>,
+    /// The accessibility node of each block, and Parley's record of the
+    /// text runs below it.
+    access: HashMap<BlockId, (NodeId, LayoutAccessibility)>,
     /// How many layouts had to be made since the last event. Tests read
     /// this.
     laid_out: usize,
@@ -146,6 +151,7 @@ impl FolioView {
             unsaved: false,
             copied: None,
             actions: Vec::new(),
+            access: HashMap::new(),
             laid_out: 0,
         }
     }
@@ -272,6 +278,7 @@ impl FolioView {
                 layout: None,
                 marker: None,
                 task: None,
+                level: None,
             };
             if let Some(checked) = node.attrs.get(attr::CHECKED).filter(|_| is_item) {
                 row.task = Some(checked == &AttrValue::Bool(true));
@@ -284,12 +291,13 @@ impl FolioView {
             if text_kind == TextKind::None {
                 row.height = if node.kind == kind::DIVIDER { 17.0 } else { 0.0 };
             } else {
-                let size = match node.attrs.get(attr::LEVEL) {
-                    Some(AttrValue::Int(level)) if node.kind == kind::HEADING => {
-                        HEADING_SIZES[(*level).clamp(1, 6) as usize - 1]
-                    }
-                    _ => FONT_SIZE,
-                };
+                if node.kind == kind::HEADING {
+                    row.level = Some(match node.attrs.get(attr::LEVEL) {
+                        Some(AttrValue::Int(level)) => (*level).clamp(1, 6) as usize,
+                        _ => 1,
+                    });
+                }
+                let size = row.level.map_or(FONT_SIZE, |level| HEADING_SIZES[level - 1]);
                 row.shown = self.shown(node, text_kind);
                 let width = self.width - x - PADDING;
                 let mut hasher = DefaultHasher::new();
@@ -573,6 +581,7 @@ impl FolioView {
         }
         ctx.request_layout();
         ctx.request_render();
+        ctx.request_accessibility_update();
     }
 }
 
@@ -823,11 +832,61 @@ impl Widget for FolioView {
         Role::Document
     }
 
-    fn accessibility(&mut self, _ctx: &mut AccessCtx<'_>, _props: &PropertiesRef<'_>, node: &mut AccessNode) {
-        // The tree of blocks and text runs comes with the accessibility
-        // slice. Until then a reader gets the plain text.
-        let text: Vec<String> = self.editor.doc().tree().iter().map(|node| node.text.plain_text()).collect();
-        node.set_value(text.join("\n"));
+    /// Every block is a node with its text runs below it, so a screen
+    /// reader can read by block and by line and follow the caret. The
+    /// blocks are a flat list for now, nesting is not told.
+    fn accessibility(&mut self, ctx: &mut AccessCtx<'_>, _props: &PropertiesRef<'_>, node: &mut AccessNode) {
+        let mut access = std::mem::take(&mut self.access);
+        access.retain(|id, _| self.rows.iter().any(|row| &row.id == id));
+        for row in &self.rows {
+            let Some(layout) = row.layout() else { continue };
+            let (id, runs) = access
+                .entry(row.id.clone())
+                .or_insert_with(|| (NodeId::from(WidgetId::next()), LayoutAccessibility::default()));
+            let mut block = AccessNode::new(match row.kind.as_str() {
+                kind::HEADING => Role::Heading,
+                kind::LIST_ITEM => Role::ListItem,
+                kind::CODE_BLOCK => Role::Code,
+                _ => Role::Paragraph,
+            });
+            if let Some(level) = row.level {
+                block.set_level(level);
+            }
+            if let Some(checked) = row.task {
+                block.set_toggled(if checked { Toggled::True } else { Toggled::False });
+            }
+            let bounds = row.rect(self.width);
+            block.set_bounds(masonry::accesskit::Rect {
+                x0: bounds.x0,
+                y0: bounds.y0,
+                x1: bounds.x1,
+                y1: bounds.y1,
+            });
+            // The text the layout was made from, which is never empty.
+            let text = if row.shown.text.is_empty() { " " } else { row.shown.text.as_str() };
+            let next = || NodeId::from(WidgetId::next());
+            runs.build_nodes(text, layout, ctx.tree_update(), &mut block, next, row.x, row.y);
+            ctx.tree_update().nodes.push((*id, block));
+            node.push_child(*id);
+        }
+        self.access = access;
+
+        // The selection, as places in the text runs.
+        let place = |position: &Position, own: Option<usize>| {
+            let row = &self.rows[self.row_of(&position.block)?];
+            let (layout, (_, runs)) = (row.layout()?, self.access.get(&row.id)?);
+            let shown = own.map_or_else(|| self.shown_offset(row, position), |own| row.shown.to_shown(own));
+            Cursor::from_byte_index(layout, shown, Default::default()).to_access_position(layout, runs)
+        };
+        if let (Some(selection), Some(buffer)) = (self.editor.selection(), self.editor.buffer()) {
+            let own = buffer.selection();
+            let same_block = selection.anchor.block == selection.head.block;
+            let anchor = place(&selection.anchor, same_block.then_some(own.anchor));
+            let focus = place(&selection.head, Some(own.head));
+            if let (Some(anchor), Some(focus)) = (anchor, focus) {
+                node.set_text_selection(TextSelection { anchor, focus });
+            }
+        }
     }
 
     fn children_ids(&self) -> ChildrenIds {

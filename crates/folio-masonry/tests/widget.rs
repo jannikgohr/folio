@@ -196,3 +196,32 @@ fn the_host_hears_about_unsaved_changes_and_saves() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "bca\n");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_screen_reader_gets_blocks_text_and_the_caret() {
+    use masonry::accesskit::{Role, Toggled};
+
+    let mut harness = harness("# Title\n\nsome **bold** text\n\n- [x] done");
+    named(&mut harness, NamedKey::ArrowDown);
+    for _ in 0..3 {
+        named(&mut harness, NamedKey::ArrowRight);
+    }
+    press(&mut harness, Key::Named(NamedKey::ArrowRight), Modifiers::SHIFT);
+
+    // The tree is brought up to date when the window is drawn.
+    let _ = harness.render();
+    let root = harness.access_node(harness.root_id()).unwrap();
+    let blocks: Vec<_> = root.children().collect();
+    let roles: Vec<Role> = blocks.iter().map(|block| block.role()).collect();
+    assert_eq!(roles, [Role::Heading, Role::Paragraph, Role::ListItem]);
+    assert_eq!(blocks[0].data().level(), Some(1));
+    assert_eq!(blocks[2].toggled(), Some(Toggled::True));
+    let texts: Vec<String> =
+        blocks.iter().map(|block| block.children().filter_map(|run| run.value()).collect()).collect();
+    assert_eq!(texts, ["Title", "some bold text", "done"]);
+    assert!(blocks.iter().all(|block| block.children().all(|run| run.role() == Role::TextRun)));
+
+    // The fourth character of the paragraph is selected.
+    let selection = root.text_selection().expect("the caret is told");
+    assert_eq!(selection.text(), "e");
+}

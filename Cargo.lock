@@ -1042,6 +1042,7 @@ dependencies = [
  "folio-markdown",
  "folio-model",
  "proptest",
+ "unicode-segmentation",
 ]
 
 [[package]]

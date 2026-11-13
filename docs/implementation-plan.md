@@ -86,6 +86,15 @@ Status: done on Linux. `folio-masonry` holds one widget and the binary `folio-de
 
 Exit test: Japanese and German dead-key input work on all three desktops. Orca or NVDA reads the document and follows the caret.
 
+Status: built, and tested only through simulated events. The exit test needs a person at each system.
+
+- Composed text shows underlined at the caret before it is committed, and the input method is told where the caret is
+- Dead keys type, through a patched copy of `ui-events-winit`
+- The caret moves and deletes by grapheme cluster, by word, and to the edges of the line as it is broken on the screen
+- Every block is an AccessKit node with its text runs below it, headings carry their level, tasks their state, and the selection is told as places in the runs
+
+Still open: the caret moves in the order of the text, not of the screen, in right-to-left text. The accessibility tree is a flat list of blocks and does not tell nesting. Actions a screen reader sends, such as setting the caret, are not handled.
+
 ### Slice 7: scale
 
 - Viewport-only layout and paint, estimated heights, per-block layout cache

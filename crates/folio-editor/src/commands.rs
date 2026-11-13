@@ -136,9 +136,9 @@ impl Editor {
             return self.place(&Selection::caret(if forward { end } else { start }));
         }
         let next = if forward {
-            text[own.head..].chars().next().map(|c| own.head + c.len_utf8())
+            crate::buffer::next_boundary(text, own.head)
         } else {
-            text[..own.head].chars().next_back().map(|c| own.head - c.len_utf8())
+            crate::buffer::previous_boundary(text, own.head)
         };
         if let Some(head) = next {
             let buffer = self.buffer.as_mut().ok_or(EditorError::NoFocus)?;

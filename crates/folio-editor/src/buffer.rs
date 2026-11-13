@@ -3,6 +3,8 @@
 use std::fmt;
 use std::ops::Range;
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use folio_markdown::{ParsedInline, parse_inline, parse_plain, serialize_inline};
 use folio_model::{Affinity, BlockId, Doc, Inline, ModelError, Origin, Position, StickyPosition, TextKind};
 
@@ -165,9 +167,8 @@ impl BlockBuffer {
     pub(crate) fn backspace(&mut self, doc: &mut Doc) -> Result<(), EditorError> {
         let mut range = self.selection.range();
         if range.is_empty() {
-            // Grapheme clusters arrive with the text input slice.
-            let Some(previous) = self.text[..range.start].chars().next_back() else { return Ok(()) };
-            range.start -= previous.len_utf8();
+            let Some(previous) = previous_boundary(&self.text, range.start) else { return Ok(()) };
+            range.start = previous;
         }
         self.replace(doc, range, "")
     }
@@ -176,8 +177,8 @@ impl BlockBuffer {
     pub(crate) fn delete(&mut self, doc: &mut Doc) -> Result<(), EditorError> {
         let mut range = self.selection.range();
         if range.is_empty() {
-            let Some(next) = self.text[range.end..].chars().next() else { return Ok(()) };
-            range.end += next.len_utf8();
+            let Some(next) = next_boundary(&self.text, range.end) else { return Ok(()) };
+            range.end = next;
         }
         self.replace(doc, range, "")
     }
@@ -217,6 +218,18 @@ impl BlockBuffer {
             && self.text.is_char_boundary(range.end);
         if valid { Ok(()) } else { Err(EditorError::InvalidRange(range.clone())) }
     }
+}
+
+/// The start of the grapheme cluster that ends at `at`: what a person
+/// sees as the character in front of the caret. An emoji with a skin tone
+/// or a letter with a combining accent is one.
+pub(crate) fn previous_boundary(text: &str, at: usize) -> Option<usize> {
+    text[..at].grapheme_indices(true).next_back().map(|(start, _)| start)
+}
+
+/// The end of the grapheme cluster that starts at `at`.
+pub(crate) fn next_boundary(text: &str, at: usize) -> Option<usize> {
+    text[at..].graphemes(true).next().map(|cluster| at + cluster.len())
 }
 
 fn is_plain(doc: &Doc, block: &BlockId) -> bool {

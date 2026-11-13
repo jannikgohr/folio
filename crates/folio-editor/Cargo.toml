@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 folio-model.workspace = true
 folio-markdown.workspace = true
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

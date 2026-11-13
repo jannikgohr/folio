@@ -256,6 +256,22 @@ fn a_mark_at_a_caret_is_a_pair_of_markers() {
 }
 
 #[test]
+fn a_character_is_what_a_person_sees_as_one() {
+    // A thumbs up with a skin tone, a family joined by zero width joiners,
+    // an `e` with a combining accent and a flag.
+    for cluster in ["👍🏽", "👨‍👩‍👧", "e\u{301}", "🇩🇪"] {
+        let before = format!("a{cluster}|b");
+        let moved = format!("a|{cluster}b");
+        check(&[(&before, &[Backspace], "a|b"), (&moved, &[Delete], "a|b")]);
+        let mut editor = load(&before);
+        editor.move_caret(false, false).unwrap();
+        assert_eq!(show(&editor).trim_end(), moved, "one step back over {cluster:?}");
+        editor.move_caret(true, false).unwrap();
+        assert_eq!(show(&editor).trim_end(), before);
+    }
+}
+
+#[test]
 fn words_move_select_and_delete() {
     check(&[
         ("one two| three", &[WordLeft], "one |two three"),
