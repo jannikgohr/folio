@@ -33,9 +33,11 @@ const SPECIAL: &str = "\\`*_~[]!<&";
 /// Characters that can start a block at the start of a line.
 const LINE_START: &str = "#>+-=";
 
-/// Past this many escapes, the serializer keeps them all instead of testing
-/// each one.
+/// How many times the serializer may parse a text to find the escapes it
+/// can take back, and how many bytes all those parses may read together.
+/// Past either, the escapes not yet looked at stay.
 const MAX_ESCAPE_TRIALS: usize = 256;
+const TRIAL_BYTES: usize = 400_000;
 
 /// Past this many marks moved from markers to tags one at a time, the
 /// serializer writes every mark as a tag. Both limits bound the work on a
@@ -96,19 +98,41 @@ fn serialize(content: &Inline, shape: Option<&Shape<'_>>) -> String {
     }
 
     // Otherwise take back every escape the text parses the same without.
-    if escaped.len() <= MAX_ESCAPE_TRIALS {
-        // Going backwards leaves the escape on the opening character.
-        for index in escaped.into_iter().rev() {
-            plan[index].escape = false;
-            let trial = render(&plan);
-            if reads_back(&trial.text) {
-                rendered = trial;
-            } else {
-                plan[index].escape = true;
-            }
-        }
-    }
+    // Each trial parses the whole text, so a long text gets fewer of them.
+    let mut trials = (TRIAL_BYTES / rendered.text.len().max(1)).clamp(16, MAX_ESCAPE_TRIALS);
+    clear_escapes(&mut plan, &escaped, &reads_back, &mut rendered, &mut trials);
     rendered.text
+}
+
+/// Take back the escapes at `indexes` where the text still reads back
+/// without them. A stretch of escapes is tried as a whole first and only
+/// split in two when that fails, so text that needs few escapes costs few
+/// trials however many it started with. The back half goes first, which
+/// leaves an escape on the opening character of a pair. When the trials
+/// run out, the escapes not yet looked at stay.
+fn clear_escapes(
+    plan: &mut [PlanUnit],
+    indexes: &[usize],
+    reads_back: &impl Fn(&str) -> bool,
+    rendered: &mut Rendered,
+    trials: &mut usize,
+) {
+    if *trials == 0 || indexes.is_empty() {
+        return;
+    }
+    *trials -= 1;
+    indexes.iter().for_each(|index| plan[*index].escape = false);
+    let trial = render(plan);
+    if reads_back(&trial.text) {
+        *rendered = trial;
+        return;
+    }
+    indexes.iter().for_each(|index| plan[*index].escape = true);
+    if indexes.len() > 1 {
+        let (front, back) = indexes.split_at(indexes.len() / 2);
+        clear_escapes(plan, back, reads_back, rendered, trials);
+        clear_escapes(plan, front, reads_back, rendered, trials);
+    }
 }
 
 /// Render the plan with every special character escaped, moving marks from

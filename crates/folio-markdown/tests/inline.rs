@@ -496,3 +496,17 @@ proptest! {
         }
     }
 }
+
+/// Closing runs with nothing to close must not make the parser look back
+/// over the whole text for each of them.
+#[test]
+fn many_unmatched_markers_parse_in_linear_time() {
+    let start = std::time::Instant::now();
+    for pattern in ["a* ", "a_ ", "a** ", "a~~ ", "*a ", "a*** b"] {
+        let src = pattern.repeat(40_000);
+        let parsed = parse_inline(&src);
+        assert_eq!(parsed.content, Inline::plain(&src), "{pattern:?} is all text");
+    }
+    // Quadratic time would take minutes here, even with optimizations.
+    assert!(start.elapsed().as_secs() < 20, "took {:?}", start.elapsed());
+}
