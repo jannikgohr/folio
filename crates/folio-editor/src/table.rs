@@ -35,6 +35,11 @@ impl Place {
 }
 
 /// An empty row of a table with `columns` cells.
+/// A table with a head and one row, all cells empty.
+pub(crate) fn empty_table(columns: usize) -> Block {
+    Block::new(kind::TABLE).children(vec![empty_row(columns), empty_row(columns)])
+}
+
 fn empty_row(columns: usize) -> Block {
     Block::new(kind::TABLE_ROW).children(vec![Block::new(kind::TABLE_CELL); columns])
 }

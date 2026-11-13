@@ -768,7 +768,7 @@ impl Editor {
         })
     }
 
-    fn turn_into_at(&mut self, row: &Row, kind: &str, attrs: Attrs) -> Result<()> {
+    pub(crate) fn turn_into_at(&mut self, row: &Row, kind: &str, attrs: Attrs) -> Result<()> {
         let schema = self.doc.schema().clone();
         let outline = Outline::of(&self.doc);
         self.doc.edit(Origin::Local, |edit| {

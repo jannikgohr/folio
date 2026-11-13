@@ -137,7 +137,9 @@ Status: done. The tests of these mindstream-notes plugins run against Folio: aut
 
 ## Milestone two: block interface and Android
 
-- Slash menu, selection toolbar, block handles with drag to reorder, link popover
+- Slash menu (done: `/` at the start of a block opens the completion menu with commands that turn the block into another kind or put a divider or a table in. A host adds items of its own)
+- Selection toolbar, block handles with drag to reorder, link popover
+- Table controls like Milkdown's: handles on rows and columns to add, remove, move and align them
 - Images and other assets through the host trait
 - Math with `mitex` and Typst
 - External file changes diffed into the tree

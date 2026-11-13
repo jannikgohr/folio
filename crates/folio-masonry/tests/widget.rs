@@ -330,7 +330,7 @@ fn the_completion_menu_offers_what_the_host_knows() {
             ["Garden", "Garlic", "Notes"]
                 .iter()
                 .filter(|title| title.to_lowercase().starts_with(&query.to_lowercase()))
-                .map(|title| CompletionItem { label: (*title).to_owned(), insert: format!("[[{title}]]") })
+                .map(|title| CompletionItem::insert(*title, format!("[[{title}]]")))
                 .collect()
         }
     }
@@ -354,6 +354,30 @@ fn the_completion_menu_offers_what_the_host_knows() {
     named(&mut harness, NamedKey::Escape);
     named(&mut harness, NamedKey::Enter);
     assert_eq!(harness.root_widget().editor().doc().tree().blocks.len(), 2);
+}
+
+#[test]
+fn the_slash_menu_needs_no_host() {
+    let view = NewWidget::new(FolioView::new(open("a\n\n<br>"), None));
+    let mut harness = TestHarness::create_with_size(default_property_set(), view, Size::new(500.0, 300.0));
+    let root = harness.root_id();
+    harness.focus_on(Some(root));
+    named(&mut harness, NamedKey::ArrowDown);
+
+    harness.keyboard_type_chars("/");
+    assert_eq!(harness.root_widget().menu().items().len(), 11);
+    let _ = harness.render();
+    harness.keyboard_type_chars("tab");
+    named(&mut harness, NamedKey::Enter);
+    assert_eq!(state(&harness), "a\n\n| ‸ |  |\n| --- | --- |\n|  |  |\n");
+    let _ = harness.render();
+
+    // Up from the table, then a heading out of the first block.
+    named(&mut harness, NamedKey::ArrowUp);
+    named(&mut harness, NamedKey::Home);
+    harness.keyboard_type_chars("/h2");
+    named(&mut harness, NamedKey::Tab);
+    assert!(state(&harness).starts_with("## ‸a\n"), "{}", state(&harness));
 }
 
 #[test]

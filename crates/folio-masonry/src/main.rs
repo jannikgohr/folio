@@ -69,7 +69,7 @@ impl CompletionSource for Notes {
         titles.sort();
         titles
             .into_iter()
-            .map(|title| CompletionItem { insert: format!("[[{title}]]"), label: title })
+            .map(|title| CompletionItem::insert(title.clone(), format!("[[{title}]]")))
             .collect()
     }
 }
