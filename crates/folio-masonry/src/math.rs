@@ -135,7 +135,7 @@ impl MathRenderer for Typst {
         // The renderer multiplies alpha into the colors. A picture has
         // them apart.
         let mut rgba = pixmap.data().to_vec();
-        for pixel in rgba.chunks_exact_mut(4) {
+        for pixel in rgba.as_chunks_mut::<4>().0 {
             let alpha = u32::from(pixel[3]);
             if alpha > 0 && alpha < 255 {
                 for channel in &mut pixel[..3] {
@@ -179,8 +179,8 @@ mod tests {
                 picture.height
             );
             // Something is drawn, on a clear ground.
-            assert!(picture.rgba.chunks_exact(4).any(|pixel| pixel[3] > 200), "{latex}");
-            assert!(picture.rgba.chunks_exact(4).any(|pixel| pixel[3] == 0), "{latex}");
+            assert!(picture.rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 200), "{latex}");
+            assert!(picture.rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] == 0), "{latex}");
             let block = typst.render(latex, true, 16.0, 2.0).unwrap();
             assert!(block.picture.height >= picture.height, "{latex}");
         }
