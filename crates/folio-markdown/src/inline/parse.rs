@@ -8,13 +8,19 @@
 //! without syntax of its own is `<span data-atom="kind"></span>`. The
 //! serializer falls back to these where the markers cannot say what it
 //! needs, so every content has a spelling.
+//!
+//! Any other complete HTML tag or comment, and a tag from the list above
+//! that finds no partner, is an atom that keeps its source.
+//! `<https://example.com>` and `<me@example.com>` are links. Character
+//! references such as `&amp;` stand for their character.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 use folio_model::{Atom, Inline, MarkValue, Marks, is_name, mark};
 
 use super::atom;
+use super::entity::{decode, entity};
 use super::map::{OffsetMap, UnitSpan};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +31,9 @@ pub enum ConstructKind {
     Atom(String),
     /// A backslash escape. The backslash is the marker.
     Escape,
+    /// A character reference such as `&amp;`. Its whole source is the
+    /// marker and it stands for one character.
+    Entity,
 }
 
 /// A piece of syntax in the buffer. The view shows a construct's markers
@@ -44,8 +53,51 @@ pub struct ParsedInline {
     pub constructs: Vec<Construct>,
 }
 
+/// Link reference definitions, such as `[label]: /url "title"`, collected
+/// from a file. Labels match without regard to case and spacing.
+#[derive(Clone, Debug, Default)]
+pub struct LinkRefs(HashMap<String, (String, Option<String>)>);
+
+impl LinkRefs {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add a definition. The first one for a label wins.
+    pub fn insert(&mut self, label: &str, href: impl Into<String>, title: Option<String>) {
+        self.0.entry(Self::normalize(label)).or_insert((href.into(), title));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Add the definitions of `other` for labels that have none yet.
+    pub(crate) fn merge(&mut self, other: LinkRefs) {
+        for (label, definition) in other.0 {
+            self.0.entry(label).or_insert(definition);
+        }
+    }
+
+    fn get(&self, label: &str) -> Option<&(String, Option<String>)> {
+        self.0.get(&Self::normalize(label))
+    }
+
+    fn normalize(label: &str) -> String {
+        let collapsed = label.split_whitespace().collect::<Vec<_>>().join(" ");
+        // Lower then upper case is close to Unicode case folding.
+        collapsed.to_lowercase().to_uppercase()
+    }
+}
+
 pub fn parse_inline(src: &str) -> ParsedInline {
-    let mut parser = Parser { src, items: Vec::new(), escapes: Vec::new() };
+    parse_inline_with(src, &LinkRefs::default())
+}
+
+/// Parse inline content from a file. `[text][label]`, `[label][]` and
+/// `[label]` become links where `refs` defines the label.
+pub fn parse_inline_with(src: &str, refs: &LinkRefs) -> ParsedInline {
+    let mut parser = Parser { src, refs, items: Vec::new(), escapes: Vec::new(), entities: Vec::new() };
     parser.scan();
     let nodes = process_emphasis(src, parser.items);
 
@@ -54,6 +106,11 @@ pub fn parse_inline(src: &str) -> ParsedInline {
     flat.constructs.extend(parser.escapes.into_iter().map(|range| Construct {
         kind: ConstructKind::Escape,
         markers: std::iter::once(range.start..range.start + 1).collect(),
+        range,
+    }));
+    flat.constructs.extend(parser.entities.into_iter().map(|range| Construct {
+        kind: ConstructKind::Entity,
+        markers: vec![range.clone()],
         range,
     }));
     flat.constructs.sort_by_key(|construct| (construct.range.start, std::cmp::Reverse(construct.range.end)));
@@ -147,8 +204,13 @@ fn into_node(src: &str, item: Item) -> Node {
         Item::Node(node) => node,
         Item::Delim(delim) => Node::Units(literal(src, delim.range)),
         Item::Bracket(bracket) => Node::Units(literal(src, bracket.range)),
-        Item::Tag(tag) => Node::Units(literal(src, tag.range)),
+        Item::Tag(tag) => html_atom(src, tag.range),
     }
+}
+
+/// A tag that forms no mark is raw HTML like any other tag.
+fn html_atom(src: &str, range: Range<usize>) -> Node {
+    Node::Atom { atom: Atom::new(atom::HTML).with("source", &src[range.clone()]), src: range }
 }
 
 fn is_punctuation(c: char) -> bool {
@@ -160,8 +222,10 @@ fn is_punctuation(c: char) -> bool {
 
 struct Parser<'a> {
     src: &'a str,
+    refs: &'a LinkRefs,
     items: Vec<Item>,
     escapes: Vec<Range<usize>>,
+    entities: Vec<Range<usize>>,
 }
 
 impl Parser<'_> {
@@ -195,7 +259,9 @@ impl Parser<'_> {
     /// an escape.
     fn escaped(&self, index: usize) -> Option<char> {
         match (self.byte(index), self.byte(index + 1)) {
-            (Some(b'\\'), Some(next)) if next.is_ascii_punctuation() => Some(next as char),
+            // `\|` stays as it is. In a table it keeps a pipe inside its
+            // cell, and until Folio models tables their rows are text.
+            (Some(b'\\'), Some(next)) if next.is_ascii_punctuation() && next != b'|' => Some(next as char),
             _ => None,
         }
     }
@@ -209,6 +275,17 @@ impl Parser<'_> {
                     self.escapes.push(i..i + 2);
                     i += 2;
                 }
+                b'&' => match entity(&self.src[i..]) {
+                    Some((decoded, len)) => {
+                        self.push_unit(decoded, i..i + len);
+                        self.entities.push(i..i + len);
+                        i += len;
+                    }
+                    None => {
+                        self.push_unit('&', i..i + 1);
+                        i += 1;
+                    }
+                },
                 b'`' => i = self.code_span(i),
                 b'*' | b'_' | b'~' => {
                     let len = self.run_len(i, byte);
@@ -252,10 +329,7 @@ impl Parser<'_> {
                         self.items.push(Item::Node(Node::Atom { atom, src: i..end }));
                         i = end;
                     }
-                    None => {
-                        self.push_unit('<', i..i + 1);
-                        i += 1;
-                    }
+                    None => i = self.angle(i),
                 },
                 _ => {
                     let ch = self.char_at(i).expect("the scanner stays on character boundaries");
@@ -323,6 +397,42 @@ impl Parser<'_> {
         Delim { ch, range: start..start + len, orig: len, can_open, can_close }
     }
 
+    /// Handle a `<` that starts none of the tags that stand for marks: an
+    /// autolink, raw HTML or a plain character. Returns where to continue.
+    fn angle(&mut self, start: usize) -> usize {
+        if let Some((href, end)) = autolink(&self.src[start..]) {
+            let end = start + end;
+            self.items.push(Item::Node(Node::Marked {
+                name: mark::LINK.to_owned(),
+                value: MarkValue::Attrs(BTreeMap::from([("href".to_owned(), href)])),
+                open: start..start + 1,
+                close: end - 1..end,
+                children: vec![Node::Units(literal(self.src, start + 1..end - 1))],
+            }));
+            self.close_brackets();
+            return end;
+        }
+        if let Some(len) = html_tag(&self.src[start..]) {
+            let end = start + len;
+            self.items.push(Item::Node(html_atom(self.src, start..end)));
+            return end;
+        }
+        self.push_unit('<', start..start + 1);
+        start + 1
+    }
+
+    /// Links do not nest, so once one has formed, no earlier bracket may
+    /// open another around it.
+    fn close_brackets(&mut self) {
+        for item in &mut self.items {
+            if let Item::Bracket(bracket) = item
+                && !bracket.image
+            {
+                bracket.active = false;
+            }
+        }
+    }
+
     /// Read the tag at `start`, where a `<` stands. Returns what it is and
     /// the offset behind it.
     fn tag(&self, start: usize) -> Option<(TagToken, usize)> {
@@ -365,7 +475,7 @@ impl Parser<'_> {
             if !is_name(key) {
                 return None;
             }
-            pairs.push((key.to_owned(), decode_entities(&value[..value_len])));
+            pairs.push((key.to_owned(), decode(&value[..value_len])));
             i += "data-".len() + key_len + 2 + value_len + 1;
         }
         let mut pairs = pairs.into_iter();
@@ -396,7 +506,7 @@ impl Parser<'_> {
     fn close_tag(&mut self, range: Range<usize>, slot: &'static str) {
         let open = self.items.iter().rposition(|item| matches!(item, Item::Tag(tag) if tag.slot == slot));
         let Some(index) = open.filter(|index| index + 1 < self.items.len()) else {
-            self.push_literal(range);
+            self.items.push(Item::Node(html_atom(self.src, range)));
             return;
         };
         let inner = self.items.split_off(index + 1);
@@ -459,7 +569,11 @@ impl Parser<'_> {
         let (range, image, active) = (bracket.range.clone(), bracket.image, bracket.active);
         // A link needs text. An image may have an empty description.
         let has_content = image || index + 1 < self.items.len();
-        let tail = if active && has_content { self.link_tail(at + 1) } else { None };
+        let tail = if active && has_content {
+            self.link_tail(at + 1).or_else(|| self.reference(at + 1, &self.src[range.end..at]))
+        } else {
+            None
+        };
         let Some((href, title, end)) = tail else {
             // The bracket did not become a link, so it is text.
             self.items[index] = Item::Node(Node::Units(literal(self.src, range)));
@@ -492,17 +606,44 @@ impl Parser<'_> {
                 close: at..end,
                 children,
             }));
-            // Links do not nest, so no earlier bracket may open one around
-            // this link.
-            for item in &mut self.items {
-                if let Item::Bracket(bracket) = item
-                    && !bracket.image
-                {
-                    bracket.active = false;
-                }
-            }
+            self.close_brackets();
         }
         end
+    }
+
+    /// Resolve a reference link whose closing bracket ends at `at`: a
+    /// second bracket pair with a label, an empty pair, or nothing, in
+    /// which case `own` is the label. Returns the destination, the title
+    /// and the offset behind the reference.
+    fn reference(&self, at: usize, own: &str) -> Option<(String, Option<String>, usize)> {
+        if self.refs.is_empty() {
+            return None;
+        }
+        let (label, end) = match self.src[at..].strip_prefix('[') {
+            Some(rest) => {
+                let mut len = None;
+                let mut bytes = rest.bytes().enumerate();
+                while let Some((offset, byte)) = bytes.next() {
+                    match byte {
+                        b'\\' => {
+                            bytes.next();
+                        }
+                        b'[' => return None,
+                        b']' => {
+                            len = Some(offset);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                let len = len?;
+                let label = if rest[..len].trim().is_empty() { own } else { &rest[..len] };
+                (label, at + 1 + len + 1)
+            }
+            None => (own, at),
+        };
+        let (href, title) = self.refs.get(label)?;
+        Some((href.clone(), title.clone(), end))
     }
 
     /// Parse `(destination "title")` at `at`. Returns the destination, the
@@ -512,7 +653,7 @@ impl Parser<'_> {
             return None;
         }
         let skip_spaces = |mut i: usize| {
-            while matches!(self.byte(i), Some(b' ' | b'\t')) {
+            while matches!(self.byte(i), Some(b' ' | b'\t' | b'\n')) {
                 i += 1;
             }
             i
@@ -529,6 +670,11 @@ impl Parser<'_> {
                     '\\' if self.escaped(i).is_some() => {
                         href.push(self.escaped(i)?);
                         i += 2;
+                    }
+                    '&' if entity(&self.src[i..]).is_some() => {
+                        let (decoded, len) = entity(&self.src[i..])?;
+                        href.push(decoded);
+                        i += len;
                     }
                     c => {
                         href.push(c);
@@ -547,10 +693,16 @@ impl Parser<'_> {
                         i += 2;
                         continue;
                     }
+                    '&' if entity(&self.src[i..]).is_some() => {
+                        let (decoded, len) = entity(&self.src[i..])?;
+                        href.push(decoded);
+                        i += len;
+                        continue;
+                    }
                     '(' => depth += 1,
                     ')' if depth == 0 => break,
                     ')' => depth -= 1,
-                    c if c.is_whitespace() || c.is_control() => break,
+                    c if c.is_ascii_whitespace() || c.is_ascii_control() => break,
                     _ => {}
                 }
                 href.push(c);
@@ -565,18 +717,25 @@ impl Parser<'_> {
         i = skip_spaces(i);
         let mut title = None;
         if i > after_dest
-            && let Some(quote @ (b'"' | b'\'')) = self.byte(i)
+            && let Some(quote @ (b'"' | b'\'' | b'(')) = self.byte(i)
         {
+            let close = if quote == b'(' { ')' } else { quote as char };
             let mut text = String::new();
             i += 1;
             loop {
                 let c = self.char_at(i)?;
-                if c == quote as char {
+                if c == close {
                     break;
+                }
+                if c == '(' && close == ')' {
+                    return None;
                 }
                 if c == '\\' && self.escaped(i).is_some() {
                     text.push(self.escaped(i)?);
                     i += 2;
+                } else if let Some((decoded, len)) = entity(&self.src[i..]).filter(|_| c == '&') {
+                    text.push(decoded);
+                    i += len;
                 } else {
                     text.push(c);
                     i += c.len_utf8();
@@ -589,37 +748,121 @@ impl Parser<'_> {
     }
 }
 
-/// Undo the entity escapes the serializer writes in attribute values.
-/// Anything else that starts with `&` is literal.
-fn decode_entities(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find('&') {
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        let entity = rest.find(';').and_then(|end| {
-            let decoded = match &rest[1..end] {
-                "amp" => '&',
-                "quot" => '"',
-                "lt" => '<',
-                "gt" => '>',
-                name => char::from_u32(name.strip_prefix('#')?.parse().ok()?)?,
-            };
-            Some((decoded, end + 1))
-        });
-        match entity {
-            Some((decoded, len)) => {
-                out.push(decoded);
-                rest = &rest[len..];
+/// The autolink at the start of `text`, which begins with `<`: an absolute
+/// URI or an email address in angle brackets. Returns the link destination
+/// and the length up to and including the `>`.
+pub(crate) fn autolink(text: &str) -> Option<(String, usize)> {
+    let end = text.find('>')?;
+    let body = &text[1..end];
+    if body.is_empty() || body.chars().any(|c| c.is_ascii_control() || c == ' ' || c == '<') {
+        return None;
+    }
+    let scheme = body.split(':').next().filter(|scheme| scheme.len() < body.len());
+    let is_uri = scheme.is_some_and(|scheme| {
+        (2..=32).contains(&scheme.len())
+            && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+    });
+    if is_uri {
+        return Some((body.to_owned(), end + 1));
+    }
+    is_email(body).then(|| (format!("mailto:{body}"), end + 1))
+}
+
+/// Whether `text` is an email address as CommonMark defines it.
+fn is_email(text: &str) -> bool {
+    let Some((local, domain)) = text.split_once('@') else { return false };
+    let label = |label: &str| {
+        (1..=63).contains(&label.len())
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    !local.is_empty()
+        && local.bytes().all(|b| b.is_ascii_alphanumeric() || b".!#$%&'*+/=?^_`{|}~-".contains(&b))
+        && domain.split('.').all(label)
+}
+
+/// The length of the raw HTML at the start of `text`, which begins with
+/// `<`: an opening or closing tag, a comment, a processing instruction, a
+/// declaration or a CDATA section.
+fn html_tag(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let through = |from: usize, close: &str| text[from..].find(close).map(|at| from + at + close.len());
+    if text.starts_with("<!-->") {
+        return Some(5);
+    }
+    if text.starts_with("<!--->") {
+        return Some(6);
+    }
+    if text.starts_with("<!--") {
+        return through(4, "-->");
+    }
+    if text.starts_with("<?") {
+        return through(2, "?>");
+    }
+    if text.starts_with("<![CDATA[") {
+        return through(9, "]]>");
+    }
+    if text.starts_with("<!") && bytes.get(2).is_some_and(u8::is_ascii_alphabetic) {
+        return through(2, ">");
+    }
+
+    let at = |i: usize| bytes.get(i).copied();
+    let spaces = |mut i: usize| {
+        while matches!(at(i), Some(b' ' | b'\t' | b'\n')) {
+            i += 1;
+        }
+        i
+    };
+    let name = |mut i: usize| {
+        if !at(i).is_some_and(|b| b.is_ascii_alphabetic()) {
+            return None;
+        }
+        while at(i).is_some_and(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            i += 1;
+        }
+        Some(i)
+    };
+    if at(1) == Some(b'/') {
+        let i = spaces(name(2)?);
+        return (at(i) == Some(b'>')).then_some(i + 1);
+    }
+    let mut i = name(1)?;
+    loop {
+        let after = spaces(i);
+        match at(after)? {
+            b'>' => return Some(after + 1),
+            b'/' => return (at(after + 1) == Some(b'>')).then_some(after + 2),
+            // An attribute needs whitespace in front.
+            _ if after == i => return None,
+            b if b.is_ascii_alphabetic() || b == b'_' || b == b':' => {}
+            _ => return None,
+        }
+        i = after;
+        while at(i).is_some_and(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b)) {
+            i += 1;
+        }
+        let equals = spaces(i);
+        if at(equals) != Some(b'=') {
+            continue;
+        }
+        i = spaces(equals + 1);
+        match at(i)? {
+            quote @ (b'"' | b'\'') => {
+                i = i + 1 + text[i + 1..].find(quote as char)? + 1;
             }
-            None => {
-                out.push('&');
-                rest = &rest[1..];
+            _ => {
+                let start = i;
+                while at(i).is_some_and(|b| !b" \t\n\"'=<>`".contains(&b)) {
+                    i += 1;
+                }
+                if i == start {
+                    return None;
+                }
             }
         }
     }
-    out.push_str(rest);
-    out
 }
 
 fn plain_text(nodes: &[Node], out: &mut String) {
@@ -639,14 +882,13 @@ fn plain_text(nodes: &[Node], out: &mut String) {
 /// the CommonMark "process emphasis" procedure. Runs that find no partner
 /// become text.
 fn process_emphasis(src: &str, mut items: Vec<Item>) -> Vec<Node> {
-    // Brackets and tags that found no partner are text.
+    // Brackets that found no partner are text, and tags are raw HTML.
     for item in &mut items {
-        let range = match item {
-            Item::Bracket(bracket) => bracket.range.clone(),
-            Item::Tag(tag) => tag.range.clone(),
+        *item = Item::Node(match item {
+            Item::Bracket(bracket) => Node::Units(literal(src, bracket.range.clone())),
+            Item::Tag(tag) => html_atom(src, tag.range.clone()),
             _ => continue,
-        };
-        *item = Item::Node(Node::Units(literal(src, range)));
+        });
     }
 
     let mut closer = 0;

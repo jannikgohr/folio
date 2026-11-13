@@ -13,6 +13,9 @@ folio-model = { path = "crates/folio-model" }
 folio-markdown = { path = "crates/folio-markdown" }
 folio-editor = { path = "crates/folio-editor" }
 yrs = "0.28"
+pulldown-cmark = { version = "0.13", default-features = false }
+entities = "1.0.1"
+serde_json = "1"
 proptest = "1"
 
 [workspace.lints.rust]

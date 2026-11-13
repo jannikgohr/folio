@@ -1,0 +1,14 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8856401155e1c6303367085345119456cb1cb745f72483fad626b22071005035 # shrinks to blocks = [Block { kind: "list_item", attrs: {}, text: Inline { spans: [] }, children: [Block { kind: "list_item", attrs: {}, text: Inline { spans: [] }, children: [Block { kind: "code_block", attrs: {"info": Str("~~~")}, text: Inline { spans: [] }, children: [] }] }] }]
+cc 296fe8c37f0378266be3d23ba0ce34ec22d36b1053d154408d9ee48b78977484 # shrinks to markdown = "> ---\n- [a]: b\n---\n"
+cc eae79b89baa4acb263db22263c5f93e7b7ed48623557d488a4d7e57e8971d33d # shrinks to markdown = "> [^1]: n\n    [^1]: n\n"
+cc d63d9ec744d09b4011b273a9abeaae2f57b5b139bc62a7b072f051db4ded5fbf # shrinks to blocks = [Block { kind: "quote", attrs: {}, text: Inline { spans: [] }, children: [Block { kind: "quote", attrs: {}, text: Inline { spans: [] }, children: [Block { kind: "divider", attrs: {}, text: Inline { spans: [] }, children: [] }, Block { kind: "paragraph", attrs: {}, text: Inline { spans: [] }, children: [] }] }] }, Block { kind: "quote", attrs: {}, text: Inline { spans: [] }, children: [] }, Block { kind: "divider", attrs: {}, text: Inline { spans: [] }, children: [] }]
+cc 587afa205bada1f79e8e636dbb7fbe172d66e96aca4c1ea360b026cc365d151c # shrinks to markdown = "- - \n\n    - ```\n    <div>"
+cc daec9499f43687e902e83d8e0ab8c8040721428553d028bb9f91a3f7f35c537b # shrinks to blocks = [Block { kind: "list_item", attrs: {}, text: Inline { spans: [] }, children: [Block { kind: "heading", attrs: {"level": Int(1)}, text: Inline { spans: [Atom { atom: Atom { kind: "html", attrs: {"source": "<a\nb>"} }, marks: {} }, Text { text: "_", marks: {"link": Attrs({"href": "https://a\0b"})} }] }, children: [] }] }]
+cc d7643d56406d1dec2468434a06675b5796be871cb74c7a5b525461cdb27f0e00 # shrinks to blocks = [Block { kind: "list_item", attrs: {}, text: Inline { spans: [] }, children: [Block { kind: "list_item", attrs: {}, text: Inline { spans: [Text { text: "~\n***", marks: {} }] }, children: [Block { kind: "paragraph", attrs: {}, text: Inline { spans: [] }, children: [] }] }] }]
+cc 3eba2c5f054453b4b8e5716afb2def4204289112be49df2d535eb82f02223347 # shrinks to markdown = ":[a]: b\n-```\n> [^1]: n\n    - [a]: b\n"

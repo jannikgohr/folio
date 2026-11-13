@@ -1,0 +1,360 @@
+use std::collections::BTreeMap;
+
+use folio_markdown::{SaveError, attr, canonical, export, export_checked, import, load, save};
+use std::sync::Arc;
+
+use folio_model::{
+    Atom, AttrValue, Block, Doc, Inline, MarkValue, Marks, Origin, Parent, Schema, kind, mark,
+};
+use proptest::prelude::*;
+
+fn marks(names: &[&str]) -> Marks {
+    names.iter().map(|name| ((*name).to_owned(), MarkValue::On)).collect()
+}
+
+fn p(text: &str) -> Block {
+    Block::new(kind::PARAGRAPH).text(Inline::plain(text))
+}
+
+fn item(text: &str) -> Block {
+    Block::new(kind::LIST_ITEM).text(Inline::plain(text))
+}
+
+fn numbered(text: &str) -> Block {
+    item(text).attr(attr::ORDERED, true)
+}
+
+fn heading(level: i64, text: &str) -> Block {
+    Block::new(kind::HEADING).attr(attr::LEVEL, level).text(Inline::plain(text))
+}
+
+fn code(info: &str, text: &str) -> Block {
+    let block = Block::new(kind::CODE_BLOCK).text(Inline::plain(text));
+    if info.is_empty() { block } else { block.attr(attr::INFO, info) }
+}
+
+fn opaque(text: &str) -> Block {
+    Block::new(kind::OPAQUE).text(Inline::plain(text))
+}
+
+fn quote(children: Vec<Block>) -> Block {
+    Block::new(kind::QUOTE).children(children)
+}
+
+/// A file in Folio's own style and the blocks it stands for. Each case
+/// must hold in both directions.
+#[test]
+fn files_and_blocks_match() {
+    let cases: Vec<(&str, Vec<Block>)> = vec![
+        ("", vec![]),
+        ("one\n\ntwo\n", vec![p("one"), p("two")]),
+        ("line\nbreak\n", vec![p("line\nbreak")]),
+        ("# Title\n\n###### Deep\n\n##\n", vec![heading(1, "Title"), heading(6, "Deep"), heading(2, "")]),
+        ("<br>\n\na\n\n<br>\n", vec![p(""), p("a"), p("")]),
+        ("---\n\na\n", vec![Block::new(kind::DIVIDER), p("a")]),
+        (
+            "---\ntitle: x\n---\n\na\n",
+            vec![Block::new(kind::FRONTMATTER).text(Inline::plain("title: x")), p("a")],
+        ),
+        ("```rust\nfn x() {}\n\n```\n", vec![code("rust", "fn x() {}\n")]),
+        ("```\n```\n", vec![code("", "")]),
+        ("````\n```\n````\n", vec![code("", "```")]),
+        ("~~~a`b\nx\n~~~\n", vec![code("a`b", "x")]),
+        ("- a\n- b\n", vec![item("a"), item("b")]),
+        ("- a\n  - b\n    - c\n- d\n", vec![item("a").child(item("b").child(item("c"))), item("d")]),
+        ("1. a\n2. b\n", vec![numbered("a"), numbered("b")]),
+        ("3. a\n4. b\n", vec![numbered("a").attr(attr::START, 3i64), numbered("b")]),
+        (
+            "1. a\n\n7) b\n8) c\n\n1. d\n",
+            vec![
+                numbered("a"),
+                numbered("b").attr(attr::START, 7i64),
+                numbered("c"),
+                numbered("d").attr(attr::START, 1i64),
+            ],
+        ),
+        ("- a\n\n1. b\n\n- c\n", vec![item("a"), numbered("b"), item("c")]),
+        (
+            "- [ ] open\n- [x] done\n- [ ] <br>\n- plain\n",
+            vec![
+                item("open").attr(attr::CHECKED, false),
+                item("done").attr(attr::CHECKED, true),
+                item("").attr(attr::CHECKED, false),
+                item("plain"),
+            ],
+        ),
+        ("-\n- a\n", vec![item(""), item("a")]),
+        (
+            "- a\n\n  para\n\n  ```\n  x\n  ```\n- b\n",
+            vec![item("a").child(p("para")).child(code("", "x")), item("b")],
+        ),
+        ("- <br>\n\n  para\n", vec![item("").child(p("para"))]),
+        ("- a\n\n  2. b\n", vec![item("a").child(numbered("b").attr(attr::START, 2i64))]),
+        ("- a\n\n  -\n", vec![item("a").child(item(""))]),
+        ("10. a\n    - b\n", vec![numbered("a").attr(attr::START, 10i64).child(item("b"))]),
+        ("> a\n> b\n>\n> - c\n>   d\n", vec![quote(vec![p("a\nb"), item("c\nd")])]),
+        (">\n", vec![quote(vec![])]),
+        ("> > a\n", vec![quote(vec![quote(vec![p("a")])])]),
+        ("<div>\nhi\n</div>\n\na\n", vec![opaque("<div>\nhi\n</div>"), p("a")]),
+        ("[^1]: A note\n    on two lines\n", vec![opaque("[^1]: A note\n    on two lines")]),
+        ("| a | b |\n| --- | --- |\n| 1 | 2 |\n", vec![p("| a | b |\n| --- | --- |\n| 1 | 2 |")]),
+    ];
+    for (markdown, blocks) in cases {
+        assert_eq!(import(markdown), blocks, "importing {markdown:?}");
+        assert_eq!(export(&blocks), markdown, "exporting {markdown:?}");
+        assert_eq!(export_checked(&blocks).as_deref(), Ok(markdown));
+    }
+}
+
+/// Text that looks like block syntax is escaped so that it stays text.
+#[test]
+fn text_that_looks_like_a_block_is_escaped() {
+    let cases = [
+        ("# not a heading", r"\# not a heading"),
+        ("#hashtag and C#", "#hashtag and C#"),
+        ("- not an item", r"\- not an item"),
+        ("-not an item", "-not an item"),
+        ("1. not an item", r"1\. not an item"),
+        ("1.5 is a number", "1.5 is a number"),
+        ("> not a quote", r"\> not a quote"),
+        ("---", r"\---"),
+        ("a\n---", "a\n\\---"),
+        ("a\n===", "a\n\\==="),
+        ("```", r"\```"),
+        ("    not code", "&#32;   not code"),
+        ("trailing ", "trailing&#32;"),
+        ("a\n\nb", "a\n&#10;b"),
+        ("a\n  b", "a\n&#32; b"),
+        ("[label]: /url", r"\[label]: /url"),
+        ("<div>", r"\<div>"),
+        ("AT&T &amp; co", r"AT&T \&amp; co"),
+        ("a\n# b\n- c\n1) d", "a\n\\# b\n\\- c\n1\\) d"),
+    ];
+    for (text, markdown) in cases {
+        assert_eq!(export(&[p(text)]), format!("{markdown}\n"), "exporting {text:?}");
+        assert_eq!(import(markdown), vec![p(text)], "importing {markdown:?}");
+    }
+    assert_eq!(export(&[heading(2, "a\nb #")]), "## a&#10;b \\#\n");
+    assert_eq!(export(&[item("[ ] not a task")]), "- \\[ ] not a task\n");
+    assert_eq!(export(&[item("[x] task").attr(attr::CHECKED, true)]), "- [x] [x] task\n");
+}
+
+/// What other tools write differently comes out in Folio's style.
+#[test]
+fn import_normalizes() {
+    let cases = [
+        ("Title\n=====\n\nSub\n---\n", "# Title\n\n## Sub\n"),
+        ("# Closed ##\n", "# Closed\n"),
+        ("* a\n* b\n\n+ c\n", "- a\n- b\n- c\n"),
+        ("- a\n\n- b\n", "- a\n- b\n"),
+        ("1. a\n1. b\n1. c\n", "1. a\n2. b\n3. c\n"),
+        ("    indented\n    code\n", "```\nindented\ncode\n```\n"),
+        ("***\n", "---\n"),
+        ("a\r\nb\r\n", "a\nb\n"),
+        ("> lazy\ncontinuation\n", "> lazy\n> continuation\n"),
+        ("-   wide\n    marker\n", "- wide\n  marker\n"),
+        ("[a][ref] and [ref]\n\n[ref]: /url \"t\"\n", "[a](/url \"t\") and [ref](/url \"t\")\n"),
+        ("a &copy; b\n", "a © b\n"),
+        ("- [ ]\n", "- [ ] <br>\n"),
+    ];
+    for (markdown, normalized) in cases {
+        let blocks = import(markdown);
+        assert_eq!(export(&blocks), normalized, "normalizing {markdown:?}");
+        assert_eq!(import(normalized), blocks, "reading back {normalized:?}");
+    }
+}
+
+#[test]
+fn inline_content_comes_through_the_inline_parser() {
+    let blocks = import("> - **bold** and [[Note]]\n>   `code\n>   span`\n");
+    let mut text = Inline::new();
+    text.push_text("bold", &marks(&[mark::STRONG]));
+    text.push_text(" and ", &Marks::new());
+    text.push_atom(Atom::new("wikilink").with("target", "Note"), &Marks::new());
+    text.push_text("\n", &Marks::new());
+    text.push_text("code\nspan", &marks(&[mark::CODE]));
+    assert_eq!(blocks, vec![quote(vec![Block::new(kind::LIST_ITEM).text(text)])]);
+    assert_eq!(export(&blocks), "> - **bold** and [[Note]]\n>   `code\n>   span`\n");
+    // A line inside backticks can start a block, and then the code is a tag.
+    let mut text = Inline::new();
+    text.push_text("a\n# b", &marks(&[mark::CODE]));
+    assert_eq!(export(&[Block::new(kind::PARAGRAPH).text(text)]), "<code>a\n\\# b</code>\n");
+}
+
+/// The check that guards a save names the block Markdown cannot hold.
+#[test]
+fn the_check_reports_what_markdown_cannot_hold() {
+    let unknown = Block::new("callout").text(Inline::plain("x"));
+    assert_eq!(export_checked(&[p("a"), unknown]).unwrap_err().path, [1]);
+    let extra = p("a").attr("color", "red");
+    assert_eq!(export_checked(&[quote(vec![p("b"), extra])]).unwrap_err().path, [0, 1]);
+    let not_html = opaque("just text");
+    assert_eq!(export_checked(&[not_html]).unwrap_err().path, [0]);
+}
+
+#[test]
+fn canonical_form_drops_what_says_nothing() {
+    let blocks = [
+        Block::new(kind::HEADING).text(Inline::plain("a")),
+        numbered("b").attr(attr::START, 1i64),
+        item("c").attr(attr::ORDERED, false).attr(attr::START, 4i64),
+        code("", "d").attr(attr::INFO, ""),
+    ];
+    assert_eq!(canonical(&blocks), [heading(1, "a"), numbered("b"), item("c"), code("", "d")]);
+    assert!(export_checked(&blocks).is_ok());
+}
+
+fn arb_text() -> impl Strategy<Value = Inline> {
+    let piece = prop_oneof![
+        6 => "[ab1 \n#>+=.)*_`~<&;:|\\[\\]\\\\-]{1,5}".prop_map(Ok),
+        1 => prop::sample::select(vec![
+            "<div>", "</div>", "<br>", "<!-- c -->", "---", "```", "1. ", "- ", "[ ] ", "[x] ", "&amp;", "&#10;", "    ",
+            "\n\n", "https://a.b", "<https://a.b>", "[a]: b", "[^1]: b", "***", "===", "<span>", "a|b\n-|-",
+        ])
+        .prop_map(|text| Ok(text.to_owned())),
+        1 => prop_oneof![
+            Just(Atom::new("wikilink").with("target", "N")),
+            Just(Atom::new("html").with("source", "<br>")),
+            Just(Atom::new("html").with("source", "<div>")),
+            Just(Atom::new("html").with("source", "<a\nb>")),
+            Just(Atom::new("math").with("src", "x")),
+        ]
+        .prop_map(Err),
+    ];
+    let names = prop::collection::btree_set(
+        prop::sample::select(vec![mark::STRONG, mark::EM, mark::STRIKE, mark::CODE, "note"]),
+        0..3,
+    );
+    let link = prop::option::weighted(0.15, "(https://a.b|a b|x)");
+    prop::collection::vec((piece, names, link), 0..5).prop_map(|pieces| {
+        let mut inline = Inline::new();
+        for (piece, names, link) in pieces {
+            let mut marks: Marks = names.into_iter().map(|name| (name.to_owned(), MarkValue::On)).collect();
+            if let Some(href) = link {
+                marks.insert(
+                    mark::LINK.to_owned(),
+                    MarkValue::Attrs(BTreeMap::from([("href".to_owned(), href)])),
+                );
+            }
+            match piece {
+                Ok(text) => inline.push_text(&text, &marks),
+                Err(atom) => inline.push_atom(atom, &marks),
+            }
+        }
+        inline
+    })
+}
+
+fn arb_plain() -> impl Strategy<Value = Inline> {
+    "[ab \n`~#<>-]{0,8}".prop_map(|text| Inline::plain(&text))
+}
+
+fn arb_block() -> impl Strategy<Value = Block> {
+    let leaf = prop_oneof![
+        4 => arb_text().prop_map(|text| Block::new(kind::PARAGRAPH).text(text)),
+        2 => (1..=6i64, arb_text())
+            .prop_map(|(level, text)| Block::new(kind::HEADING).attr(attr::LEVEL, level).text(text)),
+        1 => Just(Block::new(kind::DIVIDER)),
+        2 => (arb_plain(), "(|rust|a b|c`d|~~~)").prop_map(|(text, info)| {
+            let block = Block::new(kind::CODE_BLOCK).text(text);
+            if info.is_empty() { block } else { block.attr(attr::INFO, info.as_str()) }
+        }),
+        1 => prop::sample::select(vec!["<div>\nx\n</div>", "<!-- c -->", "[^1]: n\n    m", "<pre>\n\n</pre>"])
+            .prop_map(opaque),
+    ];
+    leaf.prop_recursive(4, 24, 4, |inner| {
+        let children = prop::collection::vec(inner, 0..4);
+        prop_oneof![
+            1 => children.clone().prop_map(quote),
+            3 => (
+                arb_text(),
+                prop::option::of(prop::option::of(0..1200i64)),
+                prop::option::of(any::<bool>()),
+                children
+            )
+                .prop_map(|(text, ordered, checked, children)| {
+                    let mut block = Block::new(kind::LIST_ITEM).text(text).children(children);
+                    if let Some(start) = ordered {
+                        block = block.attr(attr::ORDERED, true);
+                        if let Some(start) = start {
+                            block = block.attr(attr::START, start);
+                        }
+                    }
+                    if let Some(checked) = checked {
+                        block = block.attr(attr::CHECKED, checked);
+                    }
+                    block
+                }),
+        ]
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(600))]
+
+    /// The slice's exit test: whatever blocks Markdown can hold, the file
+    /// written for them reads back as the same blocks.
+    #[test]
+    fn export_then_import_is_the_identity(blocks in prop::collection::vec(arb_block(), 0..5)) {
+        let markdown = export(&blocks);
+        prop_assert_eq!(import(&markdown), canonical(&blocks), "via {:?}", markdown);
+        // Writing the same blocks again gives the same file.
+        prop_assert_eq!(export(&import(&markdown)), markdown);
+    }
+
+    /// Import takes any text, and what it makes of it survives a save.
+    #[test]
+    fn any_file_settles_after_one_save(
+        markdown in "([ab \n#>+=.)*_`~<&;:|\\[\\]\\\\-]|    |\n\n|- |1. |> |```\n|---\n|<div>|\\[a\\]: b\n|\\[\\^1\\]: n\n|\\[ \\] |<br>){0,24}"
+    ) {
+        let blocks = import(&markdown);
+        prop_assert_eq!(&canonical(&blocks), &blocks, "import gives canonical blocks");
+        let saved = export(&blocks);
+        prop_assert_eq!(import(&saved), blocks, "{:?} saved as {:?}", markdown, saved);
+    }
+}
+
+#[test]
+fn attribute_values_have_the_expected_types() {
+    let blocks = import("## h\n\n3. [x] a\n\n```rs\n```\n");
+    assert_eq!(blocks[0].attrs[attr::LEVEL], AttrValue::Int(2));
+    assert_eq!(blocks[1].attrs[attr::ORDERED], AttrValue::Bool(true));
+    assert_eq!(blocks[1].attrs[attr::START], AttrValue::Int(3));
+    assert_eq!(blocks[1].attrs[attr::CHECKED], AttrValue::Bool(true));
+    assert_eq!(blocks[2].attrs[attr::INFO], AttrValue::Str("rs".to_owned()));
+}
+
+#[test]
+fn a_save_that_would_lose_something_keeps_the_old_file() {
+    let dir = std::env::temp_dir().join(format!("folio-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("note.md");
+
+    let blocks = vec![heading(1, "Title"), item("a").child(p("b"))];
+    save(&path, &blocks).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Title\n\n- a\n\n  b\n");
+    assert_eq!(load(&path).unwrap(), blocks);
+
+    let unknown = vec![p("new"), Block::new("callout")];
+    let error = save(&path, &unknown).unwrap_err();
+    assert!(matches!(error, SaveError::Export(ref error) if error.path == [1]), "{error}");
+    assert_eq!(load(&path).unwrap(), blocks, "the file is untouched");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file is left");
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_file_goes_through_a_document_unchanged() {
+    let markdown =
+        "---\ntitle: x\n---\n\n# Title\n\n- [x] **done**\n  1. sub\n\n> quote\n\n```rs\ncode\n```\n";
+    let mut doc = Doc::new(Arc::new(Schema::core()));
+    doc.edit(Origin::System, |edit| {
+        for block in import(markdown) {
+            edit.insert_tree(Parent::Root, u32::MAX, &block).unwrap();
+        }
+    });
+    let tree = doc.tree();
+    assert!(tree.is_valid(doc.schema()));
+    assert_eq!(export_checked(&tree.to_blocks()).as_deref(), Ok(markdown));
+}
