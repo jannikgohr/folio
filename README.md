@@ -22,7 +22,7 @@ The project is at the start. The document model, Markdown import and export, and
 cargo run --release -p folio-masonry -- note.md
 ```
 
-Without a file name the demo opens a sample document. Ctrl+S saves, Ctrl+Z and Ctrl+Y undo and redo, Ctrl+B, Ctrl+I and Ctrl+E toggle bold, italic and code over a selection. Tab and Shift+Tab move a list item in and out, Ctrl+Up and Ctrl+Down move a block. Three backticks and Enter start a code block. Ctrl+Enter, a third Enter at its end, or Down on its last line leave it. Ctrl+Shift+Enter, or Up on the first line of a code block that opens the document, starts a paragraph above.
+Without a file name the demo opens a sample document. Ctrl+S saves, Ctrl+Z and Ctrl+Y undo and redo, Ctrl+B, Ctrl+I and Ctrl+E toggle bold, italic and code. Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste Markdown. Ctrl with Left, Right, Backspace or Delete works on words. Ctrl and a click opens a link. Tab and Shift+Tab move a list item in and out, Ctrl+Up and Ctrl+Down move a block. Three backticks and Enter start a code block. Ctrl+Enter, a third Enter at its end, or Down on its last line leave it. Ctrl+Shift+Enter, or Up on the first line of a code block that opens the document, starts a paragraph above.
 
 ## Development
 

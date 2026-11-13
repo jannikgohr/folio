@@ -745,6 +745,17 @@ impl Editor {
         let caret = buffer.selection().head;
         let text = buffer.text();
         let empty_pair = text[..caret].ends_with(marker) && text[caret..].starts_with(marker);
+        // Inside text that has the mark already, more markers would only
+        // break it up.
+        let units = buffer.parsed().content.units();
+        let inside = buffer.parsed().map.sources().zip(&units).any(|(source, unit)| {
+            source.start < caret && caret <= source.end && unit.marks.contains_key(name)
+        }) && buffer.parsed().map.sources().zip(&units).any(|(source, unit)| {
+            source.start >= caret && unit.marks.contains_key(name) && source.start - caret <= marker.len()
+        });
+        if inside && !empty_pair {
+            return Ok(false);
+        }
         self.change(false, |editor| {
             let buffer = editor.buffer.as_mut().ok_or(EditorError::NoFocus)?;
             if empty_pair {

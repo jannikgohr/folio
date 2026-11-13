@@ -69,14 +69,14 @@ Status: done. `crates/folio-editor/tests/scenarios.rs` holds the suite and a pro
 
 Exit test: the demo edits a real note with mouse and keyboard on Linux, Windows and macOS.
 
-Status: a first demo exists. `folio-masonry` holds one widget and the binary `folio-demo`. It lays out every block on each change, shows the Markdown of the block with the caret and the formatted content of the others, and handles typing, the commands, caret movement, mouse selection, paste and save. Tests drive it through Masonry's harness without a window. It has run in an X11 window on Linux under a virtual display, where clicking, typing, an input rule and saving worked. Wayland, Windows and macOS are untested.
+Status: done on Linux. `folio-masonry` holds one widget and the binary `folio-demo`. Tests drive it through Masonry's harness without a window, and it has run in an X11 window under a virtual display. Wayland, Windows and macOS are untested by the author of the code.
 
-Still open in this slice:
+- A construct shows its markers only while the selection touches it
+- A block keeps its Parley layout until its shown text, styles or width change
+- Copy, cut and paste carry Markdown. Word movement, double and triple click, a click on a task box, Ctrl and a click on a link
+- The host hears about unsaved changes and saves, and the demo shows both in the window title
 
-- `folio-view` as its own crate, with layout cached per block
-- Markers revealed only around the caret, where now the whole block shows its source
-- Copy and cut, word and line movement, double click
-- A sign that a save failed, which now only reaches the accessibility tree
+`folio-view` is not a crate of its own. What a block shows and how that maps to its source is the module `view` of the widget crate, without a dependency on Masonry. It moves out when a second adapter needs it.
 
 ### Slice 6: text input and accessibility
 
