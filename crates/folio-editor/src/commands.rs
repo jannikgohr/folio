@@ -462,6 +462,20 @@ impl Editor {
         })
     }
 
+    /// Start a new paragraph in front of the block that has the caret. This
+    /// is how text gets above a code block that opens the document.
+    pub fn open_above(&mut self) -> Result<()> {
+        self.change(false, |editor| {
+            let (id, _) = editor.caret()?;
+            let outline = Outline::of(&editor.doc);
+            let row = outline.row(&id)?;
+            let new = editor.doc.edit(Origin::Local, |edit| {
+                edit.insert_block(row.parent(), row.index, NewBlock::new(kind::PARAGRAPH))
+            })?;
+            editor.place_caret(&new, 0)
+        })
+    }
+
     fn paragraph_after(&mut self, row: &Row) -> Result<()> {
         let new = self.doc.edit(Origin::Local, |edit| {
             edit.insert_block(row.parent(), row.index + 1, NewBlock::new(kind::PARAGRAPH))
@@ -471,10 +485,20 @@ impl Editor {
 
     /// Whether the caret is in the last block that has text.
     pub fn in_last_block(&self) -> bool {
+        self.at_edge(false)
+    }
+
+    /// Whether the caret is in the first block that has text.
+    pub fn in_first_block(&self) -> bool {
+        self.at_edge(true)
+    }
+
+    fn at_edge(&self, first: bool) -> bool {
         let Ok((id, _)) = self.caret() else { return false };
         let outline = Outline::of(&self.doc);
-        let last = outline.rows.iter().rfind(|row| text_kind(&self.doc, &row.kind) != TextKind::None);
-        last.is_some_and(|row| row.id == id)
+        let mut texts = outline.rows.iter().filter(|row| text_kind(&self.doc, &row.kind) != TextKind::None);
+        let edge = if first { texts.next() } else { texts.next_back() };
+        edge.is_some_and(|row| row.id == id)
     }
 
     /// Make the block the last child of the block before it.

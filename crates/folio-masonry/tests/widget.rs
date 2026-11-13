@@ -95,3 +95,13 @@ fn down_at_the_end_of_code_opens_a_paragraph() {
     press(&mut harness, Key::Character("@".into()), Modifiers::CONTROL | Modifiers::ALT);
     assert_eq!(state(&harness), "```\ncode\n```\n\n@|\n\n<br>\n");
 }
+
+#[test]
+fn up_at_the_start_of_code_opens_a_paragraph() {
+    let mut harness = harness("```\ncode\n```\n\nlast");
+    named(&mut harness, NamedKey::ArrowUp);
+    assert_eq!(state(&harness), "|\n\n```\ncode\n```\n\nlast\n");
+    // Up in an ordinary first block does nothing.
+    named(&mut harness, NamedKey::ArrowUp);
+    assert_eq!(state(&harness), "|\n\n```\ncode\n```\n\nlast\n");
+}

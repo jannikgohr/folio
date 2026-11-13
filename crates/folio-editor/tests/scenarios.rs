@@ -12,6 +12,7 @@ enum Key {
     Type(&'static str),
     Enter,
     CtrlEnter,
+    CtrlShiftEnter,
     Backspace,
     Delete,
     Tab,
@@ -37,6 +38,7 @@ fn press(editor: &mut Editor, key: Key) {
         }
         Enter => editor.enter().unwrap(),
         CtrlEnter => editor.exit_block().unwrap(),
+        CtrlShiftEnter => editor.open_above().unwrap(),
         Backspace => editor.backspace().unwrap(),
         Delete => editor.delete().unwrap(),
         Tab => editor.indent().unwrap(),
@@ -95,6 +97,10 @@ fn there_are_ways_out_of_a_code_block() {
         ("```\na|b\n```", &[Enter, Enter, Enter], "```\na\n\n\n|b\n```"),
         ("```\n|\n```", &[Backspace], "|"),
         ("- a|\n- b", &[CtrlEnter], "- a\n\n|\n\n- b"),
+        // And a way in front of one.
+        ("```\na|b\n```", &[CtrlShiftEnter], "|\n\n```\nab\n```"),
+        ("```\na|b\n```", &[CtrlShiftEnter, Undo], "```\na|b\n```"),
+        ("a\n\n# b|", &[CtrlShiftEnter, Type("x")], "a\n\nx|\n\n# b"),
     ]);
 }
 
@@ -274,6 +280,7 @@ mod random {
                 .prop_map(Key::Type),
             2 => Just(Key::Enter),
             1 => Just(Key::CtrlEnter),
+            1 => Just(Key::CtrlShiftEnter),
             2 => Just(Key::Backspace),
             1 => Just(Key::Delete),
             1 => Just(Key::Tab),
