@@ -660,23 +660,28 @@ fn span_open<'a>(
         out.push_str(" data-");
         out.push_str(key);
         out.push_str("=\"");
-        for c in value.chars() {
-            match c {
-                '&' => out.push_str("&amp;"),
-                '"' => out.push_str("&quot;"),
-                '<' => out.push_str("&lt;"),
-                '>' => out.push_str("&gt;"),
-                c if c.is_control() => {
-                    out.push_str("&#");
-                    out.push_str(&u32::from(c).to_string());
-                    out.push(';');
-                }
-                c => out.push(c),
-            }
-        }
+        encode_value(value, out);
         out.push('"');
     }
     out.push('>');
+}
+
+/// Write the value of an attribute of a tag, without its quotes.
+pub(crate) fn encode_value(value: &str, out: &mut String) {
+    for c in value.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            c if c.is_control() => {
+                out.push_str("&#");
+                out.push_str(&u32::from(c).to_string());
+                out.push(';');
+            }
+            c => out.push(c),
+        }
+    }
 }
 
 /// Write a code span and return the ranges of its two markers.

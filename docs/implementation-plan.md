@@ -119,7 +119,7 @@ Still slow, and known: a change to the shape of the document, such as Enter, rea
 ### Slice 8: first extensions
 
 - Inline syntax registry, so wikilinks stop being built into the parser
-- A Markdown spelling for block kinds and attributes that extensions add, so a save does not refuse them
+- A Markdown spelling for block kinds and attributes that extensions add, so a save does not refuse them (done: a block Markdown has no syntax for is written between `<div data-block="kind">` and `</div>` with its attributes in the tag and Markdown inside. A property test writes and reads any block)
 - Wikilinks and mentions with completion popups and host lookup traits (done: `[[` and `@` open a menu that the host fills through `CompletionSource`. A picked item is Markdown the host writes. `@name` at the start of a word is a mention atom and is saved that way)
 - Diagnostics from the host, drawn as underlines that follow edits, with fixes (done: the editor hands out the prose block by block and takes findings back, also late ones. A finding follows its text and is dropped when the text changes. Ctrl+. takes a fix)
 - Find and replace (done: matching in the content with case, whole word, regular expression and keep-case options, a find bar as a state machine in `folio-editor`, drawn by the widget)

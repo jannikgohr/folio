@@ -187,7 +187,7 @@ Inline, any complete HTML tag or comment that is not one of the mark tags is an 
 
 ### Export is exact too
 
-Blocks follow the same rule as inline content. For every tree Markdown can hold, `import(export(t)) == t`.
+Blocks follow the same rule as inline content. For every tree, `import(export(t)) == t`.
 
 Text that would start a block is escaped. A paragraph that says `# not a heading` is written `\# not a heading`, and `1. x` becomes `1\. x`. Blanks at the start of a line or the end of a block, and line breaks that would end the block, are written as character references such as `&#32;` and `&#10;`.
 
@@ -197,7 +197,21 @@ Before a save replaces a file, Folio imports the whole output and compares it wi
 
 Trees are compared in a canonical form, since some attribute values mean the same thing. A heading without a level is level 1, and a list that starts at 1 says nothing about its start.
 
-Markdown cannot hold everything a document can. A block kind this build does not know, an attribute Markdown has no place for, or an opaque block whose text is no longer an HTML block or a footnote, fails the check. The save is refused and the document is unharmed. Slice 8 gives extension kinds a spelling.
+Markdown has no syntax for every block a document can hold: a kind an extension added, an attribute without a place such as a color on a paragraph, or an opaque block whose text is no longer an HTML block or a footnote. Such a block is written between two tags, in the way a mark without syntax is written as a span:
+
+```
+<div data-block="callout" data-text data-tone="warn" data-level=2>
+
+The text of the block.
+
+Its children.
+
+</div>
+```
+
+The first attribute names the kind. `data-text` without a value says that the first block inside is the text of the block itself. That text is a paragraph, or a code fence when it is plain text of several lines. A string stands in quotes, a number and `true` or `false` stand bare. To any other Markdown reader both tags are HTML blocks and what stands between them is Markdown. A tag without its partner stays an HTML block.
+
+Only a kind or an attribute whose name is not an ASCII letter followed by letters, digits, `-` or `_` has no spelling. The check before a save reports it, the save is refused and the document is unharmed.
 
 ## Storage and sync
 

@@ -2,6 +2,7 @@
 
 pub(crate) mod export;
 pub(crate) mod import;
+mod wrap;
 
 /// Block attributes the Markdown syntax carries.
 pub mod attr {
