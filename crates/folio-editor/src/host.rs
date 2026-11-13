@@ -21,3 +21,14 @@ pub trait Highlighter {
     /// or lie outside the code are ignored.
     fn highlight(&self, info: &str, code: &str) -> Vec<(Range<usize>, Token)>;
 }
+
+/// Checks prose as the user types: spelling, style, whatever the host
+/// has. A view calls it for the blocks on the screen whose text changed.
+///
+/// This is for checkers that answer at once. One that takes its time, or
+/// asks a server, does not go through this trait. It reads
+/// [`Editor::segments`](crate::Editor::segments) when it likes and hands
+/// its findings to [`Editor::set_diagnostics`](crate::Editor::set_diagnostics).
+pub trait Checker {
+    fn check(&self, segment: &crate::Segment) -> Vec<crate::Finding>;
+}

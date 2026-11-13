@@ -385,3 +385,50 @@ fn the_hosts_highlighter_colors_code() {
     // range outside the code is ignored.
     assert_eq!((keywords(0), keywords(1), keywords(2)), (0, 2, 0));
 }
+
+#[test]
+fn the_hosts_checker_runs_on_what_is_on_the_screen() {
+    use folio_editor::{Checker, Finding, Segment, Severity};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Flags `teh` and counts how often it is asked.
+    struct Speller(Arc<AtomicUsize>);
+    impl Checker for Speller {
+        fn check(&self, segment: &Segment) -> Vec<Finding> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            segment
+                .text
+                .match_indices("teh")
+                .map(|(at, _)| Finding {
+                    range: at as u32..at as u32 + 3,
+                    severity: Severity::Warning,
+                    message: "Did you mean the?".to_owned(),
+                    fixes: vec!["the".to_owned()],
+                })
+                .collect()
+        }
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let view = FolioView::new(open("teh first\n\nsecond\n\n```\nteh code\n```"), None);
+    let view = NewWidget::new(view.with_checker(Speller(calls.clone())));
+    let mut harness = TestHarness::create_with_size(default_property_set(), view, Size::new(500.0, 400.0));
+    let root = harness.root_id();
+    harness.focus_on(Some(root));
+    let _ = harness.render();
+    assert_eq!(calls.load(Ordering::Relaxed), 2, "two blocks of prose, the code is not asked about");
+    assert_eq!(harness.root_widget().editor().diagnostics().len(), 1);
+
+    // Moving the caret checks nothing. Typing checks the one block again.
+    named(&mut harness, NamedKey::ArrowRight);
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    harness.keyboard_type_chars("x");
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+    assert!(harness.root_widget().editor().diagnostics().is_empty(), "txeh is not flagged");
+    named(&mut harness, NamedKey::Backspace);
+    let _ = harness.render();
+
+    // Ctrl+. takes the fix of the finding at the caret.
+    press(&mut harness, Key::Character(".".into()), Modifiers::CONTROL);
+    assert_eq!(state(&harness), "the| first\n\nsecond\n\n```\nteh code\n```\n");
+}

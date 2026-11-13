@@ -1066,6 +1066,7 @@ dependencies = [
  "folio-model",
  "masonry",
  "masonry_winit",
+ "unicode-segmentation",
 ]
 
 [[package]]

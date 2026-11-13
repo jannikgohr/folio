@@ -144,6 +144,8 @@ Find and replace looks in the content, not in the Markdown. Markers never match,
 
 An opening bracket, `(`, `[` or `{`, brings its closing one or wraps the selection. A closing bracket typed in front of the same one steps over it, and Backspace inside an empty pair takes both. Code is left alone. Quotes and backticks do not pair.
 
+Diagnostics come from the host. The editor cuts the document into segments, one per block of prose, and marks code and atoms in each as not prose. The host checks them when and where it likes and hands its findings back with the segment it checked. If the block was edited meanwhile, a finding moves to where its text is now, or is dropped when that text was changed. A finding is attached to the content and follows edits. Text that moves to another block, as in a split, loses its findings, and the host checks the changed blocks again. Nothing changes the document until the user takes a fix.
+
 `[[` and `@` in front of the caret open a completion menu. The trigger is worked out from the buffer and the caret every time, so it cannot drift from the text: the nearest `[[` on the line with no `]` behind it, or an `@` at the start of a word. The host supplies the items and the Markdown each one becomes. Escape closes the menu until the caret leaves that trigger. Code has no menu.
 
 The clipboard carries Markdown. A paste of one paragraph is text. A paste of several blocks splits the block at the caret, and the first and last pasted block join the two halves, so cutting text and pasting it back changes nothing.
