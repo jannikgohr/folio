@@ -605,7 +605,9 @@ fn a_selection_has_a_toolbar() {
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/folio-toolbar.png");
     image.save(out).unwrap();
 
-    // A button changes the selection and leaves it selected.
+    // A button changes the selection and leaves it selected. The
+    // markers that show now push the text along, and the toolbar stays
+    // where it is, under the pointer.
     click(&mut harness, ToolbarItem::Bold);
     assert_eq!(state(&harness), "**«some|** plain words\n");
     click(&mut harness, ToolbarItem::Italic);
@@ -1097,4 +1099,44 @@ fn the_completion_menu_takes_the_mouse() {
     harness.mouse_button_release(PointerButton::Primary);
     assert!(!harness.root_widget().menu().is_open());
     assert!(state(&harness).lines().next().is_some_and(|line| line.contains('|')), "{}", state(&harness));
+}
+
+/// The toolbar stays under the pointer while its buttons are used, though
+/// the markers that show push the text and the caret along.
+#[test]
+fn the_toolbar_stays_put_while_it_is_used() {
+    use folio_editor::ToolbarItem;
+
+    let mut harness = harness("one two three four five six");
+    for _ in 0..4 {
+        press(&mut harness, Key::Named(NamedKey::ArrowRight), Modifiers::CONTROL);
+    }
+    named(&mut harness, NamedKey::ArrowRight);
+    press(&mut harness, Key::Named(NamedKey::ArrowRight), Modifiers::CONTROL | Modifiers::SHIFT);
+    assert_eq!(state(&harness), "one two three four «five| six\n");
+    let before = harness.root_widget().toolbar_rects();
+    let click = |harness: &mut TestHarness<FolioView>, item: ToolbarItem| {
+        let rects = harness.root_widget().toolbar_rects();
+        let (_, rect) = rects.into_iter().find(|(other, _)| *other == item).expect("the toolbar is shown");
+        harness.mouse_move(rect.center());
+        harness.mouse_button_press(PointerButton::Primary);
+        harness.mouse_button_release(PointerButton::Primary);
+    };
+    click(&mut harness, ToolbarItem::Bold);
+    click(&mut harness, ToolbarItem::Italic);
+    let _ = harness.render();
+    assert_eq!(shown(&harness)[0], "one two three four ***five*** six");
+    assert_eq!(harness.root_widget().toolbar_rects(), before);
+    // A second click on the same spot takes the mark off again, which is
+    // only possible because the button is still there.
+    click(&mut harness, ToolbarItem::Italic);
+    assert_eq!(state(&harness), "one two three four **«five|** six\n");
+    assert_eq!(harness.root_widget().toolbar_rects(), before);
+
+    // A key lets the toolbar go back to the caret, which has moved.
+    press(&mut harness, Key::Named(NamedKey::ArrowLeft), Modifiers::SHIFT);
+    press(&mut harness, Key::Named(NamedKey::ArrowRight), Modifiers::SHIFT);
+    let _ = harness.render();
+    let after = harness.root_widget().toolbar_rects();
+    assert!(after[0].1.x0 > before[0].1.x0 + 5.0, "{:?} and {:?}", after[0], before[0]);
 }

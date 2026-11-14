@@ -298,6 +298,10 @@ pub struct FolioView {
     /// that is being dragged by its handle.
     hover_block: Option<BlockId>,
     block_drag: Option<BlockDrag>,
+    /// Where the selection toolbar stays while its buttons are used.
+    /// A button changes the text, which moves the caret, and a toolbar
+    /// that followed it would slip away from under the pointer.
+    toolbar_pin: Option<Point>,
     /// The popover that edits the address of a link.
     link: LinkPopover,
     /// The pointer is held down in the text, so a selection is in the
@@ -370,6 +374,7 @@ impl FolioView {
             hover_table: None,
             hover_block: None,
             block_drag: None,
+            toolbar_pin: None,
             link: LinkPopover::default(),
             dragging: false,
             access: HashMap::new(),
@@ -1324,6 +1329,7 @@ impl FolioView {
 
     /// Handle a key. Returns whether it meant something.
     fn key(&mut self, key: &Key, shift: bool, command: bool, alt: bool) -> bool {
+        self.toolbar_pin = None;
         if let Some(handled) = self.find_key(key, shift, command, alt) {
             return handled;
         }
@@ -1620,7 +1626,10 @@ impl FolioView {
         }
         let width_of = |item: ToolbarItem| if item == ToolbarItem::Link { 48.0 } else { 32.0 };
         let width: f64 = items.iter().map(|(item, _)| width_of(*item)).sum::<f64>() + 8.0;
-        let panel = self.panel_at_caret(width, 32.0)?;
+        let panel = match self.toolbar_pin {
+            Some(origin) => Rect::from_origin_size(origin, (width, 32.0)),
+            None => self.panel_at_caret(width, 32.0)?,
+        };
         let mut x = panel.x0 + 4.0;
         let buttons = items
             .into_iter()
@@ -1676,6 +1685,7 @@ impl FolioView {
         if !panel.contains(point) {
             return false;
         }
+        self.toolbar_pin = Some(panel.origin());
         match buttons.into_iter().find(|(_, _, rect)| rect.contains(point)) {
             Some((ToolbarItem::Link, _, _)) => drop(self.link.open(&self.editor)),
             Some((item, _, _)) => {
@@ -1961,6 +1971,7 @@ impl Widget for FolioView {
                 ctx.set_handled();
             }
             PointerEvent::Scroll(PointerScrollEvent { delta, .. }) => {
+                self.toolbar_pin = None;
                 let by = match delta {
                     ScrollDelta::PixelDelta(PhysicalPosition { y, .. }) => -y,
                     ScrollDelta::LineDelta(_, y) => -f64::from(*y) * LINE * 3.0,
@@ -2008,6 +2019,8 @@ impl Widget for FolioView {
                     self.changed(ctx);
                     return;
                 }
+                // Any other press lets the toolbar go back to the caret.
+                self.toolbar_pin = None;
                 // A click on an item of the completion menu picks it.
                 // One on the frame of the menu does nothing, and one
                 // anywhere else is a click in the text, which closes it.
