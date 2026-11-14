@@ -2,6 +2,8 @@ package dev.folio.input;
 
 import android.app.Activity;
 import android.content.Context;
+import android.graphics.Insets;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
@@ -11,6 +13,7 @@ import android.text.TextUtils;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.ExtractedText;
@@ -46,6 +49,12 @@ public final class FolioInput extends View {
     /** The keyboard sent a key that is no text. Called on the main thread. */
     private static native void onKey(int code, int epoch);
 
+    /**
+     * How many pixels the system covers at the top and at the bottom of the
+     * window: its bars and the keyboard. Called on the main thread.
+     */
+    private static native void onInsets(int top, int bottom);
+
     /** Put the view into the activity. Called from any thread. */
     public static void attach(final Activity activity) {
         activity.runOnUiThread(new Runnable() {
@@ -57,6 +66,25 @@ public final class FolioInput extends View {
                 view = new FolioInput(activity);
                 activity.addContentView(view, new ViewGroup.LayoutParams(1, 1));
                 view.requestFocus();
+                // A native activity draws on the whole window, under the
+                // bars and under the keyboard. It has to be told where
+                // they are.
+                View decor = activity.getWindow().getDecorView();
+                decor.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+                    @Override
+                    public WindowInsets onApplyWindowInsets(View decor, WindowInsets insets) {
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            Insets bars = insets.getInsets(
+                                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                            Insets keyboard = insets.getInsets(WindowInsets.Type.ime());
+                            onInsets(bars.top, Math.max(bars.bottom, keyboard.bottom));
+                        } else {
+                            onInsets(insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetBottom());
+                        }
+                        return decor.onApplyWindowInsets(insets);
+                    }
+                });
+                decor.requestApplyInsets();
             }
         });
     }

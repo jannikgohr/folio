@@ -12,6 +12,7 @@
 //! older text than the last one sent is dropped, since it no longer fits.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use folio_editor::{InputState, SoftKeyboard};
@@ -33,6 +34,9 @@ struct Shared {
     vm: JavaVM,
     class: GlobalRef,
     mailbox: Mailbox,
+    /// What the system covers at the top and the bottom of the window,
+    /// in pixels.
+    insets: (AtomicI32, AtomicI32),
     /// Tells the thread of the editor that something is waiting.
     wake: Box<dyn Fn() + Send + Sync>,
 }
@@ -66,6 +70,16 @@ impl Keyboard {
     /// into [`FolioView::keyboard_input`](folio_masonry::FolioView::keyboard_input).
     pub fn take(&self) -> Vec<KeyboardInput> {
         self.shared.mailbox.take()
+    }
+
+    /// How many pixels of the screen the system covers at the top and at
+    /// the bottom of the window: its bars, and the keyboard while it is
+    /// up. `wake` is called when this changes. Divided by the scale of
+    /// the window it goes into
+    /// [`FolioView::set_insets`](folio_masonry::FolioView::set_insets).
+    pub fn insets(&self) -> (f64, f64) {
+        let (top, bottom) = &self.shared.insets;
+        (f64::from(top.load(Ordering::Relaxed)), f64::from(bottom.load(Ordering::Relaxed)))
     }
 
     fn call(
@@ -149,6 +163,11 @@ fn load(app: &AndroidApp, wake: Box<dyn Fn() + Send + Sync>) -> jni::errors::Res
                     fn_ptr: on_state as *mut c_void,
                 },
                 NativeMethod { name: "onKey".into(), sig: "(II)V".into(), fn_ptr: on_key as *mut c_void },
+                NativeMethod {
+                    name: "onInsets".into(),
+                    sig: "(II)V".into(),
+                    fn_ptr: on_insets as *mut c_void,
+                },
             ];
             env.register_native_methods(&class, &natives)?;
             env.call_static_method(
@@ -167,7 +186,7 @@ fn load(app: &AndroidApp, wake: Box<dyn Fn() + Send + Sync>) -> jni::errors::Res
         }
         made?
     };
-    Ok(Shared { vm, class, mailbox: Mailbox::default(), wake })
+    Ok(Shared { vm, class, mailbox: Mailbox::default(), insets: Default::default(), wake })
 }
 
 /// Queue what the keyboard did, unless it was done to a text the editor
@@ -208,4 +227,13 @@ extern "system" fn on_key(_env: JNIEnv<'_>, _class: JClass<'_>, code: jint, epoc
         _ => return,
     };
     queue(epoch, KeyboardInput::Key(key));
+}
+
+extern "system" fn on_insets(_env: JNIEnv<'_>, _class: JClass<'_>, top: jint, bottom: jint) {
+    let Some(shared) = SHARED.get() else { return };
+    let before =
+        (shared.insets.0.swap(top, Ordering::Relaxed), shared.insets.1.swap(bottom, Ordering::Relaxed));
+    if before != (top, bottom) {
+        (shared.wake)();
+    }
 }

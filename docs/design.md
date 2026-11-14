@@ -260,7 +260,11 @@ The keyboard and the editor each hold a copy of that text, on two threads, and n
 
 Backspace at the start of a block changes no text the keyboard can see, so it comes as a key. So do Enter, Tab and the arrows when a keyboard sends them as keys.
 
-`folio-android` holds the Android side: a Java view of one pixel that owns the `InputConnection`, compiled to a dex file that is checked in and loaded from memory, so a host needs no Java build. It works with a plain `NativeActivity`. Touch selection handles are still to come.
+`folio-android` holds the Android side: a Java view of one pixel that owns the `InputConnection`, compiled to a dex file that is checked in and loaded from memory, so a host needs no Java build. It works with a plain `NativeActivity`.
+
+A native activity draws on the whole window, under the bars of the system and under the keyboard. The Java view hears where they are and the view is told through `set_insets`. The text starts below the top bar, and the view counts only what is above the keyboard as its screen, so the caret stays in sight.
+
+A finger is not a mouse. A drag scrolls, and the document glides on when the finger lets go. A tap is a click and brings the keyboard up. A tap on a link follows it, unless the caret is already in that block. A finger that rests selects the word under it and gives the selection a handle at each end. A drag on a handle moves that end. The handles go when a key is pressed or the keyboard changes the text.
 
 Slash menu, selection toolbar, block handles, link popovers and the find bar are state machines in the core. Each exposes a trigger, a query, items and an anchor rectangle. The Masonry crate ships default widgets and a host can replace them.
 
