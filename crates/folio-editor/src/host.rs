@@ -82,3 +82,17 @@ pub trait Assets {
     /// how a note refers to it. `None` when the host cannot keep it.
     fn store(&self, name: &str, bytes: &[u8]) -> Option<String>;
 }
+
+/// A keyboard that edits the text itself instead of sending keys, as the
+/// soft keyboards of Android do. It keeps a copy of the text around the
+/// caret, see [`InputState`](crate::InputState). What it makes of the copy
+/// comes back through the view. This trait is the other direction.
+pub trait SoftKeyboard {
+    /// The text around the caret is now `state`, and the keyboard did not
+    /// make it so: the caret went to another block, a command ran, or
+    /// typing did more than put a letter in.
+    fn update(&self, state: &crate::InputState);
+
+    /// Bring the keyboard up, or put it away.
+    fn show(&self, visible: bool);
+}

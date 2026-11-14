@@ -7,6 +7,7 @@ mod complete;
 mod diagnostics;
 mod editor;
 mod host;
+mod input;
 pub mod scenario;
 mod search;
 mod slash;
@@ -21,7 +22,8 @@ pub use complete::{
 pub use diagnostics::{ATOM, Diagnostic, Finding, Segment, Severity};
 pub use editor::{Editor, Selection};
 pub use folio_markdown::{InlineSyntax, Syntax};
-pub use host::{Assets, Checker, Formula, Highlighter, MathRenderer, Picture, Token};
+pub use host::{Assets, Checker, Formula, Highlighter, MathRenderer, Picture, SoftKeyboard, Token};
+pub use input::InputState;
 pub use search::{FindBar, Match, SearchOptions};
 pub use slash::BlockCommand;
 pub use table::{TableAction, TableAxis, TableMenu, TablePosition};

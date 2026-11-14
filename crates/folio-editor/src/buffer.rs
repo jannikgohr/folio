@@ -56,7 +56,7 @@ impl Refresh {
 
 /// A selection in buffer bytes. `anchor` stays put while `head` moves. Both
 /// are equal for a caret.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BufferSelection {
     pub anchor: usize,
     pub head: usize,
