@@ -1228,3 +1228,151 @@ fn a_soft_keyboard_edits_the_block_under_the_caret() {
     send(&mut harness, KeyboardInput::Key(SoftKey::Enter));
     assert_eq!(state(&harness), "onexy\n\n<br>\n\n[«two|](a.c)\n");
 }
+
+/// One event of a finger at a point, `ms` milliseconds into the test.
+fn finger(harness: &mut TestHarness<FolioView>, what: &str, point: Point, ms: u64) {
+    use masonry::core::{
+        PointerButtonEvent, PointerEvent, PointerInfo, PointerState, PointerType, PointerUpdate,
+    };
+    use masonry::dpi::PhysicalPosition;
+
+    let pointer =
+        PointerInfo { pointer_id: None, persistent_device_id: None, pointer_type: PointerType::Touch };
+    let state = PointerState {
+        time: ms * 1_000_000,
+        position: PhysicalPosition { x: point.x, y: point.y },
+        count: 1,
+        ..Default::default()
+    };
+    harness.process_pointer_event(match what {
+        "down" => PointerEvent::Down(PointerButtonEvent { button: None, pointer, state }),
+        "up" => PointerEvent::Up(PointerButtonEvent { button: None, pointer, state }),
+        _ => PointerEvent::Move(PointerUpdate {
+            pointer,
+            current: state,
+            coalesced: vec![],
+            predicted: vec![],
+        }),
+    });
+}
+
+/// A finger scrolls where a mouse would select, and a tap is a click.
+#[test]
+fn a_finger_scrolls_and_taps() {
+    let lines: Vec<String> = (0..80).map(|line| format!("line {line}")).collect();
+    let board = Board::default();
+    let view = FolioView::new(open(&lines.join("\n\n")), None).with_keyboard(board.clone());
+    let mut harness =
+        TestHarness::create_with_size(default_property_set(), NewWidget::new(view), Size::new(400.0, 600.0));
+    let root = harness.root_id();
+    harness.focus_on(Some(root));
+    let _ = harness.render();
+    let top = |harness: &TestHarness<FolioView>| harness.root_widget().scroll();
+    assert_eq!(top(&harness), 0.0);
+
+    // A drag moves the document along and selects nothing.
+    finger(&mut harness, "down", Point::new(200.0, 500.0), 0);
+    for step in 1..=10u32 {
+        finger(&mut harness, "move", Point::new(200.0, 500.0 - 30.0 * f64::from(step)), u64::from(step) * 16);
+    }
+    assert_eq!(top(&harness), 300.0);
+    assert!(harness.root_widget().editor().selection().unwrap().is_caret());
+    assert!(!board.shown.get(), "a drag is no tap");
+
+    // Let go while moving, and the document glides on and comes to rest.
+    finger(&mut harness, "up", Point::new(200.0, 200.0), 170);
+    harness.animate_ms(16);
+    harness.animate_ms(16);
+    let gliding = top(&harness);
+    assert!(gliding > 300.0, "it glides on: {gliding}");
+    for _ in 0..400 {
+        harness.animate_ms(16);
+    }
+    let rest = top(&harness);
+    harness.animate_ms(16);
+    assert_eq!(top(&harness), rest);
+    assert!(rest > gliding);
+
+    // A finger that comes down stops the glide, and a tap puts the caret
+    // there and brings the keyboard up.
+    let before = state(&harness);
+    finger(&mut harness, "down", Point::new(300.0, 300.0), 9000);
+    finger(&mut harness, "up", Point::new(300.0, 300.0), 9050);
+    let _ = harness.render();
+    assert_ne!(state(&harness), before);
+    assert!(harness.root_widget().editor().selection().unwrap().is_caret());
+    assert!(board.shown.get());
+    assert_eq!(top(&harness), rest, "a tap does not scroll");
+}
+
+/// A long press selects a word and gives it handles to drag.
+#[test]
+fn a_long_press_selects_a_word_with_handles() {
+    let mut harness = harness("one two three four\n\nfive six seven");
+    let _ = harness.render();
+    assert_eq!(harness.root_widget().selection_handle_rects(), None);
+
+    // Find the word under a point by tapping first.
+    finger(&mut harness, "down", Point::new(100.0, 45.0), 0);
+    harness.animate_ms(200);
+    assert!(harness.root_widget().editor().selection().unwrap().is_caret(), "not yet");
+    harness.animate_ms(300);
+    finger(&mut harness, "move", Point::new(101.0, 45.0), 520);
+    finger(&mut harness, "up", Point::new(101.0, 45.0), 540);
+    let _ = harness.render();
+    let selected = harness.root_widget().editor().selected_markdown();
+    assert!(["one", "two", "three"].contains(&selected.as_str()), "a word: {selected:?}");
+    let (anchor, head) = harness.root_widget().selection_handle_rects().expect("handles");
+    assert!(anchor.x0 < head.x0);
+
+    // The handle at the head, dragged into the next block.
+    let grab = head.center();
+    finger(&mut harness, "down", grab, 1000);
+    finger(&mut harness, "move", Point::new(grab.x + 40.0, grab.y + 50.0), 1100);
+    finger(&mut harness, "up", Point::new(grab.x + 40.0, grab.y + 50.0), 1200);
+    let _ = harness.render();
+    let wider = harness.root_widget().editor().selected_markdown();
+    assert!(wider.starts_with(&selected) && wider.contains("five"), "{wider:?}");
+
+    // The handle at the anchor, dragged to the very start.
+    let (anchor, _) = harness.root_widget().selection_handle_rects().expect("handles");
+    finger(&mut harness, "down", anchor.center(), 2000);
+    finger(&mut harness, "move", Point::new(0.0, 40.0), 2100);
+    finger(&mut harness, "up", Point::new(0.0, 40.0), 2200);
+    let _ = harness.render();
+    assert!(harness.root_widget().editor().selected_markdown().starts_with("one two"));
+
+    // Typing replaces the selection, and the handles go.
+    harness.keyboard_type_chars("x");
+    assert_eq!(harness.root_widget().selection_handle_rects(), None);
+}
+
+/// What the system covers stays clear of text.
+#[test]
+fn the_text_keeps_clear_of_bars_and_keyboard() {
+    let lines: Vec<String> = (0..40).map(|line| format!("line {line}")).collect();
+    let view = NewWidget::new(FolioView::new(open(&lines.join("\n\n")), None));
+    let mut harness = TestHarness::create_with_size(default_property_set(), view, Size::new(400.0, 600.0));
+    let root = harness.root_id();
+    harness.focus_on(Some(root));
+    let _ = harness.render();
+    let caret = |harness: &TestHarness<FolioView>| harness.root_widget().caret_rect_on_screen().unwrap();
+    let plain = caret(&harness);
+
+    // A bar at the top pushes the text down.
+    harness.edit_root_widget(|mut view| FolioView::set_insets(&mut view, 40.0, 0.0));
+    let _ = harness.render();
+    assert_eq!(caret(&harness).y0, plain.y0 + 40.0);
+
+    // The caret far down stays above the keyboard.
+    for _ in 0..12 {
+        named(&mut harness, NamedKey::ArrowDown);
+    }
+    let _ = harness.render();
+    let low = caret(&harness);
+    assert!(low.y1 > 350.0, "{low:?}");
+    harness.edit_root_widget(|mut view| FolioView::set_insets(&mut view, 40.0, 300.0));
+    let _ = harness.render();
+    let kept = caret(&harness);
+    assert!(kept.y1 < 300.0 && kept.y0 > 40.0, "{kept:?}");
+}

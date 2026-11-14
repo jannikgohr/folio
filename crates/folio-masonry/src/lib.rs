@@ -32,9 +32,9 @@ use masonry::accesskit::{Node as AccessNode, NodeId, Role, TextSelection, Toggle
 use masonry::core::keyboard::{Key, KeyState, NamedKey};
 use masonry::core::{
     AccessCtx, AccessEvent, BoxConstraints, BrushIndex, ChildrenIds, EventCtx, Ime, LayoutCtx, MutateCtx,
-    PaintCtx, PointerButton, PointerButtonEvent, PointerEvent, PointerScrollEvent, PointerUpdate,
-    PropertiesMut, PropertiesRef, RegisterCtx, ScrollDelta, TextEvent, Widget, WidgetId, WidgetMut,
-    render_text,
+    PaintCtx, PointerButton, PointerButtonEvent, PointerEvent, PointerScrollEvent, PointerType,
+    PointerUpdate, PropertiesMut, PropertiesRef, RegisterCtx, ScrollDelta, TextEvent, UpdateCtx, Widget,
+    WidgetId, WidgetMut, render_text,
 };
 use masonry::dpi::PhysicalPosition;
 use masonry::kurbo::{Affine, BezPath, Line, Point, Rect, Size, Stroke, Vec2};
@@ -176,6 +176,41 @@ macro_rules! pass {
 
 pass!(EventCtx<'_>, |ctx: &EventCtx<'_>| Some(ctx.get_scale_factor()));
 pass!(MutateCtx<'_>, |_| None);
+pass!(UpdateCtx<'_>, |_| None);
+
+/// A finger on the screen.
+struct Touch {
+    start: Point,
+    last: Point,
+    /// When the finger was last seen, in nanoseconds.
+    time: u64,
+    /// How fast the finger moves down the screen, in pixels a second.
+    speed: f64,
+    /// How long the finger has rested where it came down, in seconds.
+    rested: f64,
+    doing: Gesture,
+    /// How far above the finger the selection ends while it is dragged.
+    /// A handle hangs below its line, and the finger is on the handle.
+    lift: f64,
+}
+
+/// What a finger is doing.
+#[derive(Clone, Copy, PartialEq)]
+enum Gesture {
+    /// Nothing yet. It becomes a tap, a scroll or a long press.
+    Resting,
+    Scrolling,
+    /// Dragging the head of the selection: after a long press, or by a
+    /// handle.
+    Selecting,
+}
+
+/// How far a finger may slip and still tap.
+const SLOP: f64 = 10.0;
+/// How long a finger rests before it selects the word under it.
+const LONG_PRESS: f64 = 0.45;
+/// The radius of a selection handle.
+const KNOB: f64 = 9.0;
 
 /// What stands in front of a list item.
 #[derive(Clone, Copy, PartialEq)]
@@ -376,6 +411,15 @@ pub struct FolioView {
     /// that is being dragged by its handle.
     hover_block: Option<BlockId>,
     block_drag: Option<BlockDrag>,
+    /// The finger on the screen, and how fast the document still glides
+    /// after one let go, in pixels a second.
+    touch: Option<Touch>,
+    glide: f64,
+    /// The selection was made by touch and shows a handle at each end.
+    handles: bool,
+    /// What the system covers of the view at its top and bottom: bars,
+    /// and the soft keyboard.
+    insets: (f64, f64),
     /// Where the selection toolbar stays while its buttons are used.
     /// A button changes the text, which moves the caret, and a toolbar
     /// that followed it would slip away from under the pointer.
@@ -454,6 +498,10 @@ impl FolioView {
             hover_table: None,
             hover_block: None,
             block_drag: None,
+            touch: None,
+            glide: 0.0,
+            handles: false,
+            insets: (0.0, 0.0),
             toolbar_pin: None,
             link: LinkPopover::default(),
             dragging: false,
@@ -486,6 +534,174 @@ impl FolioView {
     pub fn with_assets(mut self, assets: impl Assets + 'static) -> Self {
         self.assets = Some(Box::new(assets));
         self
+    }
+
+    /// Say what the system covers of the view at its top and at its
+    /// bottom, in the units of the layout: the status bar, the navigation
+    /// bar, the soft keyboard. The text keeps clear of both, and the
+    /// caret stays above the keyboard.
+    pub fn set_insets(this: &mut WidgetMut<'_, Self>, top: f64, bottom: f64) {
+        let view = &mut *this.widget;
+        let insets = (top.max(0.0), bottom.max(0.0));
+        if view.insets == insets {
+            return;
+        }
+        // The rows start further down, so they are placed again. What
+        // is on the screen moves down with them.
+        view.scroll -= insets.0 - view.insets.0;
+        view.insets = insets;
+        view.shape = u64::MAX;
+        view.follow_caret = true;
+        this.ctx.request_layout();
+        this.ctx.request_render();
+        this.ctx.request_accessibility_update();
+    }
+
+    /// The caret in widget coordinates, when its block is laid out.
+    pub fn caret_rect_on_screen(&self) -> Option<Rect> {
+        self.caret_rect()
+    }
+
+    /// The handles at the two ends of a selection that was made by touch,
+    /// in widget coordinates: first the one at the anchor, then the one
+    /// at the head.
+    pub fn selection_handle_rects(&self) -> Option<(Rect, Rect)> {
+        let selection = self.editor.selection().filter(|selection| self.handles && !selection.is_caret())?;
+        let knob = |position: &Position| {
+            let end = self.position_rect(position)?;
+            let center = Point::new(end.center().x, end.y1 + KNOB);
+            Some(Rect::from_center_size(center, (KNOB * 2.0, KNOB * 2.0)))
+        };
+        Some((knob(&selection.anchor)?, knob(&selection.head)?))
+    }
+
+    /// Where a position of the document is on the screen, as the caret
+    /// would stand there. `None` when its block is not laid out.
+    fn position_rect(&self, position: &Position) -> Option<Rect> {
+        let row = &self.rows[self.row_of(&position.block)?];
+        let laid = self.laid.get(&row.id)?;
+        let index = self.shown_offset(row, laid, position);
+        let cursor = Cursor::from_byte_index(&laid.layout, index, Default::default());
+        Some(bounding_box_to_rect(cursor.geometry(&laid.layout, 1.5)) + Vec2::new(row.x, row.y - self.scroll))
+    }
+
+    /// A finger came down.
+    fn touch_down(&mut self, ctx: &mut EventCtx<'_>, point: Point, time: u64) {
+        self.glide = 0.0;
+        let (mut doing, mut lift) = (Gesture::Resting, 0.0);
+        if let Some((anchor, head)) = self.selection_handle_rects() {
+            let reach = |knob: Rect| knob.inflate(KNOB, KNOB).contains(point);
+            // The end that is taken becomes the head, which a drag moves.
+            if !reach(head)
+                && reach(anchor)
+                && let Some(selection) = self.editor.selection()
+            {
+                let turned = Selection { anchor: selection.head, head: selection.anchor };
+                let _ = self.editor.select(&turned);
+            }
+            if reach(head) || reach(anchor) {
+                doing = Gesture::Selecting;
+                lift = KNOB + LINE / 2.0;
+                self.dragging = true;
+            }
+        }
+        self.touch = Some(Touch { start: point, last: point, time, speed: 0.0, rested: 0.0, doing, lift });
+        // The frames count how long the finger rests.
+        ctx.request_anim_frame();
+        ctx.request_render();
+    }
+
+    /// The finger moved.
+    fn touch_move(&mut self, ctx: &mut EventCtx<'_>, point: Point, time: u64) {
+        let Some(touch) = &mut self.touch else { return };
+        if touch.doing == Gesture::Resting && (point - touch.start).hypot() > SLOP {
+            touch.doing = Gesture::Scrolling;
+        }
+        let by = point.y - touch.last.y;
+        let seconds = time.saturating_sub(touch.time) as f64 / 1e9;
+        if seconds > 0.0 {
+            // Smoothed, since single moves jitter.
+            touch.speed = touch.speed * 0.4 + (by / seconds) * 0.6;
+        }
+        (touch.last, touch.time) = (point, time);
+        match touch.doing {
+            Gesture::Resting => {}
+            Gesture::Scrolling => {
+                self.toolbar_pin = None;
+                self.scroll = (self.scroll - by).clamp(0.0, self.max_scroll());
+                self.refresh(ctx);
+            }
+            Gesture::Selecting => {
+                // After a long press the word stays as it is until the
+                // finger really moves.
+                let (lift, still) = (touch.lift, (point - touch.start).hypot() <= SLOP);
+                let above = Point::new(point.x, point.y - lift);
+                if let Some((row, shown)) = self.hit(above).filter(|_| lift > 0.0 || !still) {
+                    let before = self.editor.selection();
+                    self.select_at(row, shown, true);
+                    if self.editor.selection() != before {
+                        self.settle(ctx);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The finger went up.
+    fn touch_up(&mut self, ctx: &mut EventCtx<'_>) {
+        let Some(touch) = self.touch.take() else { return };
+        self.dragging = false;
+        match touch.doing {
+            Gesture::Resting => self.tap(ctx, touch.start),
+            // The document glides on and slows down.
+            Gesture::Scrolling if touch.speed.abs() > 200.0 => {
+                self.glide = touch.speed.clamp(-6000.0, 6000.0);
+                ctx.request_anim_frame();
+            }
+            Gesture::Scrolling | Gesture::Selecting => {}
+        }
+        ctx.request_render();
+    }
+
+    /// A tap: what a click does, and the keyboard comes up.
+    fn tap(&mut self, ctx: &mut EventCtx<'_>, point: Point) {
+        // A tap on a link follows it, unless the caret is already in its
+        // block, where a tap places the caret to edit it.
+        let link = self.hit(point).filter(|(row, _)| !self.is_focused(&self.rows[*row]));
+        let on_panel = [self.link_panel(), self.toolbar().map(|(panel, _)| panel)]
+            .into_iter()
+            .flatten()
+            .any(|panel| panel.contains(point));
+        if let Some(href) = link.and_then(|(row, shown)| self.link_at(row, shown)).filter(|_| !on_panel) {
+            self.actions.push(FolioAction::OpenLink(href));
+            self.changed(ctx);
+            return;
+        }
+        self.press(ctx, point, false, false, 1);
+        // A press may have taken hold of something. A tap holds nothing.
+        self.block_drag = None;
+        self.thumb_grip = None;
+        self.dragging = false;
+        // A tap in the text leaves a caret, and with it no handles.
+        self.handles &= self.editor.selection().is_some_and(|selection| !selection.is_caret());
+        if let Some(keyboard) = &self.keyboard {
+            keyboard.show(true);
+        }
+        ctx.request_render();
+    }
+
+    /// The finger rested long enough: select the word under it.
+    fn long_press(&mut self, ctx: &mut impl Pass) {
+        let Some(touch) = &mut self.touch else { return };
+        touch.doing = Gesture::Selecting;
+        let start = touch.start;
+        let Some((row, shown)) = self.hit(start) else { return };
+        self.select_at(row, shown, false);
+        let selected = self.editor.select_word();
+        self.report(selected);
+        self.handles = true;
+        self.dragging = true;
+        self.settle(ctx);
     }
 
     /// Take text from a keyboard that edits it itself, as the soft
@@ -537,6 +753,12 @@ impl FolioView {
 
     /// Take over the text of the keyboard.
     fn keyboard_text(&mut self, state: InputState) {
+        // A keyboard also answers a new text with what it composes of
+        // it. Only a change takes the handles of a selection away.
+        let same = |now: InputState| now.text == state.text && now.selection == state.selection;
+        if !self.input_field().is_some_and(same) {
+            self.handles = false;
+        }
         // A field of one line is typed at its end. What the keyboard
         // changed is taken from where the two texts part.
         let retype = |old: &str| {
@@ -576,7 +798,11 @@ impl FolioView {
     /// The part of the caret's block that the soft keyboard is still
     /// composing, in bytes of the buffer. The view underlines it.
     pub fn composing(&self) -> Option<Range<usize>> {
-        let open = self.link.is_open() || self.find.is_some();
+        // A keyboard that is shown a caret at the head of a selection
+        // may compose the word there. With the selection on the screen
+        // that line would only confuse.
+        let caret = self.editor.selection().is_some_and(|selection| selection.is_caret());
+        let open = self.link.is_open() || self.find.is_some() || !caret;
         self.keyboard_state.as_ref().filter(|_| !open)?.composing.clone().filter(|range| !range.is_empty())
     }
 
@@ -1007,7 +1233,7 @@ impl FolioView {
         let schema = self.editor.doc().schema().clone();
         let mut placed =
             Placed { rows: Vec::with_capacity(self.rows.len()), bars: Vec::new(), grids: Vec::new() };
-        let mut y = PADDING;
+        let mut y = PADDING + self.insets.0;
         self.place(&tree.blocks, PADDING, &mut y, &mut placed, &schema);
         let Placed { rows, bars, grids } = placed;
         self.grids = grids;
@@ -1065,7 +1291,7 @@ impl FolioView {
             {
                 // The exact place is only known once the row is laid out.
                 let caret = self.caret_rect_in_document().unwrap_or(row.rect(self.size.width));
-                let (top, bottom) = (caret.y0 - 24.0, caret.y1 + 24.0);
+                let (top, bottom) = (caret.y0 - 24.0 - self.insets.0, caret.y1 + 24.0);
                 if top < self.scroll {
                     self.scroll = top;
                 } else if bottom > self.scroll + self.size.height {
@@ -1507,6 +1733,7 @@ impl FolioView {
     /// Handle a key. Returns whether it meant something.
     fn key(&mut self, key: &Key, shift: bool, command: bool, alt: bool) -> bool {
         self.toolbar_pin = None;
+        self.handles = false;
         if let Some(handled) = self.find_key(key, shift, command, alt) {
             return handled;
         }
@@ -1662,10 +1889,102 @@ impl FolioView {
         true
     }
 
+    /// A press at a point of the widget: a click of the mouse, or a tap
+    /// of a finger.
+    fn press(&mut self, ctx: &mut EventCtx<'_>, point: Point, shift: bool, command: bool, count: u8) {
+        self.column = None;
+        self.preedit = None;
+        // The scrollbar: a grip on the thumb, or a jump to the
+        // place that was clicked.
+        if point.x >= self.size.width - SCROLLBAR
+            && let Some(thumb) = self.thumb()
+        {
+            let inside = thumb.y0 <= point.y && point.y <= thumb.y1;
+            self.thumb_grip = Some(if inside { point.y - thumb.y0 } else { thumb.height() / 2.0 });
+            self.drag_thumb(point.y);
+            self.refresh(ctx);
+            return;
+        }
+        // A press next to the link popover ends it. One on it
+        // leaves it open, and one on the toolbar is for its
+        // buttons. Neither touches the selection.
+        if self.link.is_open() {
+            if !self.link_panel().is_some_and(|panel| panel.contains(point)) {
+                self.link.close();
+            }
+            self.changed(ctx);
+            return;
+        }
+        if self.toolbar_press(point) {
+            self.changed(ctx);
+            return;
+        }
+        // Any other press lets the toolbar go back to the caret.
+        self.toolbar_pin = None;
+        // A click on an item of the completion menu picks it.
+        // One on the frame of the menu does nothing, and one
+        // anywhere else is a click in the text, which closes it.
+        if let Some((panel, _, _)) = self.menu_panel()
+            && panel.contains(point)
+        {
+            if let Some(index) = self.menu_item_at(point) {
+                self.menu.highlight_at(index);
+                let picked = self.menu.commit(&mut self.editor).map(drop);
+                self.report(picked);
+            }
+            self.changed(ctx);
+            return;
+        }
+        // The handle of a block: the start of a drag, or a click.
+        if let Some(id) = self.hover_block.clone()
+            && self.block_handle_rect().is_some_and(|rect| rect.inflate(4.0, 4.0).contains(point))
+        {
+            self.block_drag = Some(BlockDrag { id, from: point, moved: false, target: None });
+            return;
+        }
+        // The handles of a table and the menu behind them.
+        if self.table_press(point) {
+            self.changed(ctx);
+            return;
+        }
+        // A click on the box of a task ticks it.
+        let in_document = point + Vec2::new(0.0, self.scroll);
+        let task = self
+            .rows
+            .iter()
+            .find(|row| matches!(row.marker, Marker::Task(_)) && row.task_box().contains(in_document));
+        if let Some(id) = task.map(|row| row.id.clone()) {
+            let toggled = self.editor.toggle_task(&id);
+            self.report(toggled);
+            self.changed(ctx);
+            return;
+        }
+        let Some((row, shown)) = self.hit(point) else { return };
+        if let Some(href) = self.link_at(row, shown).filter(|_| command) {
+            self.actions.push(FolioAction::OpenLink(href));
+            self.changed(ctx);
+            return;
+        }
+        self.dragging = true;
+        self.select_at(row, shown, shift);
+        let _ = match count {
+            2 => self.editor.select_word(),
+            3 => self.editor.select_block(),
+            _ => Ok(()),
+        };
+        self.changed(ctx);
+    }
+
     /// After a change: lay out again, keep the caret on the screen and
     /// tell the host what happened.
     fn changed(&mut self, ctx: &mut impl Pass) {
         self.follow_caret = true;
+        self.settle(ctx);
+    }
+
+    /// The same without bringing the caret onto the screen, for a change
+    /// under a finger: the document stays where it is.
+    fn settle(&mut self, ctx: &mut impl Pass) {
         if let Some(bar) = &mut self.find {
             // The document may have changed under the matches.
             bar.search(&self.editor);
@@ -1781,9 +2100,11 @@ impl FolioView {
     fn panel_at_caret(&self, width: f64, height: f64) -> Option<Rect> {
         let caret = self.caret_rect()?;
         let x = (caret.x0 - width / 2.0).min(self.size.width - width - 12.0).max(8.0);
-        let (above, below) = (caret.y0 - height - 8.0, caret.y1 + 8.0);
+        // A handle hangs below the line, and the panel stays clear of it.
+        let knob = if self.handles { KNOB * 2.0 + 4.0 } else { 0.0 };
+        let (above, below) = (caret.y0 - height - 8.0, caret.y1 + knob + 8.0);
         let fits_below = below + height <= self.size.height;
-        let y = if (self.selects_forward() && fits_below) || above < 0.0 { below } else { above };
+        let y = if (self.selects_forward() && fits_below) || above < self.insets.0 { below } else { above };
         Some(Rect::new(x, y, x + width, y + height))
     }
 
@@ -2161,102 +2482,48 @@ impl Widget for FolioView {
                 self.refresh(ctx);
                 ctx.set_handled();
             }
+            PointerEvent::Down(PointerButtonEvent { pointer, state, .. })
+                if pointer.pointer_type == PointerType::Touch =>
+            {
+                if self.follow_disk() {
+                    self.changed(ctx);
+                }
+                ctx.request_focus();
+                ctx.capture_pointer();
+                self.column = None;
+                self.preedit = None;
+                self.touch_down(ctx, ctx.local_position(state.position), state.time);
+            }
+            PointerEvent::Move(PointerUpdate { current, .. }) if self.touch.is_some() => {
+                self.touch_move(ctx, ctx.local_position(current.position), current.time);
+            }
+            PointerEvent::Up(_) | PointerEvent::Cancel(_) if self.touch.is_some() => {
+                if matches!(event, PointerEvent::Cancel(_))
+                    && let Some(touch) = &mut self.touch
+                {
+                    // The system took the gesture away. It was no tap.
+                    touch.doing = Gesture::Selecting;
+                }
+                self.touch_up(ctx);
+            }
             PointerEvent::Down(PointerButtonEvent {
                 button: None | Some(PointerButton::Primary),
                 state,
                 ..
             }) => {
+                self.handles = false;
+                if let Some(keyboard) = &self.keyboard {
+                    keyboard.show(true);
+                }
                 if self.follow_disk() {
                     self.changed(ctx);
                 }
                 let point = ctx.local_position(state.position);
-                ctx.request_focus();
-                ctx.capture_pointer();
-                if let Some(keyboard) = &self.keyboard {
-                    keyboard.show(true);
-                }
-                self.column = None;
-                self.preedit = None;
-                // The scrollbar: a grip on the thumb, or a jump to the
-                // place that was clicked.
-                if point.x >= self.size.width - SCROLLBAR
-                    && let Some(thumb) = self.thumb()
-                {
-                    let inside = thumb.y0 <= point.y && point.y <= thumb.y1;
-                    self.thumb_grip = Some(if inside { point.y - thumb.y0 } else { thumb.height() / 2.0 });
-                    self.drag_thumb(point.y);
-                    self.refresh(ctx);
-                    return;
-                }
-                // A press next to the link popover ends it. One on it
-                // leaves it open, and one on the toolbar is for its
-                // buttons. Neither touches the selection.
-                if self.link.is_open() {
-                    if !self.link_panel().is_some_and(|panel| panel.contains(point)) {
-                        self.link.close();
-                    }
-                    self.changed(ctx);
-                    return;
-                }
-                if self.toolbar_press(point) {
-                    self.changed(ctx);
-                    return;
-                }
-                // Any other press lets the toolbar go back to the caret.
-                self.toolbar_pin = None;
-                // A click on an item of the completion menu picks it.
-                // One on the frame of the menu does nothing, and one
-                // anywhere else is a click in the text, which closes it.
-                if let Some((panel, _, _)) = self.menu_panel()
-                    && panel.contains(point)
-                {
-                    if let Some(index) = self.menu_item_at(point) {
-                        self.menu.highlight_at(index);
-                        let picked = self.menu.commit(&mut self.editor).map(drop);
-                        self.report(picked);
-                    }
-                    self.changed(ctx);
-                    return;
-                }
-                // The handle of a block: the start of a drag, or a click.
-                if let Some(id) = self.hover_block.clone()
-                    && self.block_handle_rect().is_some_and(|rect| rect.inflate(4.0, 4.0).contains(point))
-                {
-                    self.block_drag = Some(BlockDrag { id, from: point, moved: false, target: None });
-                    return;
-                }
-                // The handles of a table and the menu behind them.
-                if self.table_press(point) {
-                    self.changed(ctx);
-                    return;
-                }
-                // A click on the box of a task ticks it.
-                let in_document = point + Vec2::new(0.0, self.scroll);
-                let task = self.rows.iter().find(|row| {
-                    matches!(row.marker, Marker::Task(_)) && row.task_box().contains(in_document)
-                });
-                if let Some(id) = task.map(|row| row.id.clone()) {
-                    let toggled = self.editor.toggle_task(&id);
-                    self.report(toggled);
-                    self.changed(ctx);
-                    return;
-                }
-                let Some((row, shown)) = self.hit(point) else { return };
                 let command =
                     if cfg!(target_os = "macos") { state.modifiers.meta() } else { state.modifiers.ctrl() };
-                if let Some(href) = self.link_at(row, shown).filter(|_| command) {
-                    self.actions.push(FolioAction::OpenLink(href));
-                    self.changed(ctx);
-                    return;
-                }
-                self.dragging = true;
-                self.select_at(row, shown, state.modifiers.shift());
-                let _ = match state.count {
-                    2 => self.editor.select_word(),
-                    3 => self.editor.select_block(),
-                    _ => Ok(()),
-                };
-                self.changed(ctx);
+                ctx.request_focus();
+                ctx.capture_pointer();
+                self.press(ctx, point, state.modifiers.shift(), command, state.count);
             }
             PointerEvent::Move(PointerUpdate { current, .. }) if ctx.is_active() => {
                 let point = ctx.local_position(current.position);
@@ -2418,6 +2685,34 @@ impl Widget for FolioView {
     ) {
     }
 
+    fn on_anim_frame(&mut self, ctx: &mut UpdateCtx<'_>, _props: &mut PropertiesMut<'_>, interval: u64) {
+        let seconds = interval as f64 / 1e9;
+        let resting = self.touch.as_mut().filter(|touch| touch.doing == Gesture::Resting).map(|touch| {
+            touch.rested += seconds;
+            touch.rested
+        });
+        match resting {
+            Some(rested) if rested >= LONG_PRESS => self.long_press(ctx),
+            Some(_) => ctx.request_anim_frame(),
+            None => {}
+        }
+        if self.glide != 0.0 && self.touch.is_none() {
+            // A frame may come late. It still moves the document only so
+            // far.
+            let seconds = seconds.min(0.05);
+            let to = (self.scroll - self.glide * seconds).clamp(0.0, self.max_scroll());
+            // Friction: the speed falls to a third in a second or so.
+            self.glide *= (-seconds * 3.0).exp();
+            if to == self.scroll || self.glide.abs() < 30.0 {
+                self.glide = 0.0;
+            } else {
+                ctx.request_anim_frame();
+            }
+            self.scroll = to;
+            self.refresh(ctx);
+        }
+    }
+
     fn accepts_focus(&self) -> bool {
         true
     }
@@ -2442,11 +2737,13 @@ impl Widget for FolioView {
             self.heights.clear();
             self.shape = u64::MAX;
         }
-        self.size = Size::new(width, height);
+        // What the keyboard covers is not there to show text in.
+        self.size = Size::new(width, (height - self.insets.1).max(LINE));
         let (fcx, lcx) = ctx.text_contexts();
         self.rebuild(fcx, lcx);
-        ctx.set_clip_path(self.size.to_rect());
-        self.size
+        let whole = Size::new(width, height);
+        ctx.set_clip_path(whole.to_rect());
+        whole
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx<'_>, _props: &PropertiesRef<'_>, scene: &mut Scene) {
@@ -2639,6 +2936,21 @@ impl Widget for FolioView {
         }
         if focused && let Some(caret) = self.caret_rect() {
             fill(scene, accent, caret);
+        }
+        // Text that scrolls up goes under the bars of the system.
+        if self.insets.0 > 0.0 {
+            let bar = Rect::new(0.0, 0.0, ctx.size().width, self.insets.0);
+            fill(scene, Color::from_rgb8(0xfc, 0xfc, 0xfa), bar);
+        }
+        // A selection made by touch has a handle at each end to drag.
+        if let Some((anchor, head)) = self.selection_handle_rects() {
+            for knob in [anchor, head] {
+                let circle = masonry::kurbo::Circle::new(knob.center(), KNOB);
+                scene.fill(Fill::NonZero, Affine::IDENTITY, accent, None, &circle);
+                let stem =
+                    Rect::new(knob.center().x - 1.0, knob.y0 - 2.0, knob.center().x + 1.0, knob.y0 + 2.0);
+                fill(scene, accent, stem);
+            }
         }
         // The handle of the block under the pointer: six dots. While a
         // block is dragged, a line shows where it would go.
