@@ -32,8 +32,11 @@ impl AppDriver for Driver {
     ) {
         let (Ok(_), Some(keyboard)) = (action.downcast::<Typed>(), &self.keyboard) else { return };
         let inputs = keyboard.take();
+        let scale = ctx.window(window).handle().scale_factor();
+        let (top, bottom) = keyboard.insets();
         ctx.render_root(window).edit_widget(self.editor, |mut widget| {
             let mut view = widget.downcast::<FolioView>();
+            FolioView::set_insets(&mut view, top / scale, bottom / scale);
             for input in inputs {
                 FolioView::keyboard_input(&mut view, input);
             }
