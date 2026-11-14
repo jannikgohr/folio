@@ -144,7 +144,7 @@ Status: done. The tests of these mindstream-notes plugins run against Folio: aut
 - Images and other assets through the host trait (done: the `Assets` trait hands over the pixels of a picture and keeps a file the user brought. The widget draws a picture in the text where its image stands, no wider than the text, and shows the source as well while the caret is at it. `insert_image` and `insert_asset` put an image at the caret. Reading a picture from the clipboard or a dropped file is left to the host)
 - Math with `mitex` and Typst (done: `$x$` in a line is a `math` atom and `$$` lines hold a `math` block, typed and left like code. The widget asks the host's `MathRenderer` for pictures. A formula in a line stands on the line of the text around it. The demo implements the trait with MiTeX and Typst behind the `demo` feature)
 - External file changes diffed into the tree (done: `Editor::sync_blocks` compares new blocks with the tree and writes only what differs, so blocks that stayed keep their identity and the caret stays in its text. The widget looks at the file at every key and click. It takes a changed file in when nothing is unsaved, and tells the user otherwise. On the one megabyte note a file with three changed places takes 60 ms)
-- Android `InputConnection` bridge, soft keyboard, touch selection handles
+- Android `InputConnection` bridge, soft keyboard, touch selection handles (done in part: `folio-android` brings a Java view that the soft keyboard talks to. The keyboard edits the Markdown of the block under the caret, with composing, corrections and suggestions, and the editor takes over what changed. Tested in an emulator with Gboard and with HeliBoard, which composes words. Open: a drag with a finger selects instead of scrolling, there are no selection handles, and the keyboard covers the lower part of the text without the view knowing)
 - A sync example with two processes (done: `folio-demo note.md --listen 127.0.0.1:7878` and `folio-demo --connect 127.0.0.1:7878` edit one document over a socket. The document keeps the updates of its own changes for the host, and the widget hands them out and takes the other side's in)
 
 ## Later
@@ -159,4 +159,4 @@ Status: done. The tests of these mindstream-notes plugins run against Folio: aut
 - `<br>` as the empty paragraph marker, tested in Obsidian and on GitHub
 - The tags of the exact codec, `<strong>`, `<em>`, `<del>`, `<code>` and `<span data-mark>`, rendered in Obsidian and on GitHub
 - `mitex` coverage over the math in real notes
-- Masonry on Android, tested on a device before slice 5 commits to widget APIs
+- Masonry on Android, tested on a device (in the emulator it draws and takes touch and keys, with OpenGL. The emulator's Vulkan hands out no frame to draw on, so the demo picks OpenGL there. Not tried on a phone yet)
