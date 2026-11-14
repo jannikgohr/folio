@@ -30,3 +30,15 @@ jobs:
       - run: cargo test --workspace
       # A note of one megabyte: fails when opening it or a key in it got slow.
       - run: cargo run --release -p folio-editor --example bench -- --check
+
+  # The Android side only compiles for Android, so it is checked there.
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p folio-android --target aarch64-linux-android

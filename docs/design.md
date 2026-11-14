@@ -252,7 +252,15 @@ The widget scrolls its own content, which is how it knows what is on the screen.
 
 The document tells a view what changed since it last asked: the blocks whose text changed, and a counter for every other change. Only a new counter makes the view read the tree again.
 
-Desktop IME composition and dead keys come first. Android needs a bridge to `InputConnection` over JNI, plus touch selection handles, and gets its own milestone.
+Desktop IME composition and dead keys come first. A desktop input method hands over finished text, and the view shows what is still being composed next to the caret without putting it into the document.
+
+Android works the other way round. Its keyboards talk to a Java view through an `InputConnection`: they read the text around the caret and change it, to compose a word, to correct the one before it or to take a suggestion. The editor shows such a keyboard the Markdown of the block under the caret and nothing more. What the keyboard makes of that text comes back whole, and the editor works out the one stretch that changed. A change at the caret counts as typing, so brackets pair, a list marker turns the block into a list item and a line break splits the block. Any other change, such as a correction of an earlier word, replaces the text it touched. The word being composed is ordinary text in the document, and the view underlines it.
+
+The keyboard and the editor each hold a copy of that text, on two threads, and neither waits for the other. Whenever the editor ends up with another text than the keyboard holds, it sends the keyboard the new one: after Enter, after a command, when the caret goes to another block, when typing did more than put a letter in. Each text it sends has a number. What the keyboard did to an older text than the last one sent is dropped, because it no longer fits. That can lose a letter typed in the same instant as, say, an update from another replica to the same block. It cannot put text in the wrong place.
+
+Backspace at the start of a block changes no text the keyboard can see, so it comes as a key. So do Enter, Tab and the arrows when a keyboard sends them as keys.
+
+`folio-android` holds the Android side: a Java view of one pixel that owns the `InputConnection`, compiled to a dex file that is checked in and loaded from memory, so a host needs no Java build. It works with a plain `NativeActivity`. Touch selection handles are still to come.
 
 Slash menu, selection toolbar, block handles, link popovers and the find bar are state machines in the core. Each exposes a trigger, a query, items and an anchor rectangle. The Masonry crate ships default widgets and a host can replace them.
 
@@ -286,9 +294,12 @@ Wasm plugins are a host concern. A native mindstream client would connect its pl
 | `folio-editor` | Editing session, block buffer, selection, commands, input rules, undo, menu state |
 | `folio-view` | Layout, hit testing, painting, reveal decorations |
 | `folio-masonry` | Masonry widget, input and IME, AccessKit tree, default popovers |
+| `folio-android` | Bridge to Android's soft keyboard, and the Android demo |
 | `folio-extensions` | Wikilinks, mentions, diagnostics, find and replace, tasks, auto-pairing |
 
 `folio-editor` was not in the first outline. Headless editing state needs a home that depends on both the model and the Markdown crate and on no layout code.
+
+`folio-android` was not in the first outline either. Talking to Java takes unsafe code, which every other crate forbids, so it has a crate of its own.
 
 `folio-view` and `folio-extensions` are not crates so far. What the view needs sits in `folio-masonry`. Wikilinks and mentions are rules in `folio-markdown`, and find and replace, completion, diagnostics, tasks and auto-pairing are modules of `folio-editor`.
 
