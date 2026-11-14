@@ -1140,3 +1140,91 @@ fn the_toolbar_stays_put_while_it_is_used() {
     let after = harness.root_widget().toolbar_rects();
     assert!(after[0].1.x0 > before[0].1.x0 + 5.0, "{:?} and {:?}", after[0], before[0]);
 }
+
+/// A soft keyboard that only notes what it is told.
+#[derive(Clone, Default)]
+struct Board {
+    told: std::rc::Rc<std::cell::RefCell<Vec<folio_editor::InputState>>>,
+    shown: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl folio_editor::SoftKeyboard for Board {
+    fn update(&self, state: &folio_editor::InputState) {
+        self.told.borrow_mut().push(state.clone());
+    }
+
+    fn show(&self, visible: bool) {
+        self.shown.set(visible);
+    }
+}
+
+/// A keyboard that edits the text itself: what it sends goes into the
+/// document, and it hears of every text it did not make.
+#[test]
+fn a_soft_keyboard_edits_the_block_under_the_caret() {
+    use folio_editor::{BufferSelection, InputState};
+    use folio_masonry::{KeyboardInput, SoftKey};
+
+    let board = Board::default();
+    let view = FolioView::new(open("one\n\ntwo"), None).with_keyboard(board.clone());
+    let mut harness =
+        TestHarness::create_with_size(default_property_set(), NewWidget::new(view), Size::new(760.0, 900.0));
+    let root = harness.root_id();
+    harness.focus_on(Some(root));
+    let told = |board: &Board| board.told.borrow_mut().drain(..).map(|state| state.text).collect::<Vec<_>>();
+    let send = |harness: &mut TestHarness<FolioView>, input: KeyboardInput| {
+        harness.edit_root_widget(|mut view| FolioView::keyboard_input(&mut view, input));
+        let _ = harness.render();
+    };
+    let text = |text: &str, composing: Option<std::ops::Range<usize>>| {
+        KeyboardInput::Text(InputState {
+            text: text.to_owned(),
+            selection: BufferSelection::caret(text.len()),
+            composing,
+        })
+    };
+
+    // A press in the text brings the keyboard up and shows it the block.
+    harness.mouse_move(Point::new(700.0, 30.0));
+    harness.mouse_button_press(PointerButton::Primary);
+    harness.mouse_button_release(PointerButton::Primary);
+    assert!(board.shown.get());
+    assert_eq!(told(&board), ["one"]);
+
+    // What the keyboard types goes in, and it is not told its own text.
+    send(&mut harness, text("onex", Some(3..4)));
+    assert_eq!(state(&harness), "onex|\n\ntwo\n");
+    assert_eq!(harness.root_widget().composing(), Some(3..4));
+    assert_eq!(told(&board), [""; 0]);
+
+    // A line break makes a block, which the keyboard has to hear of.
+    send(&mut harness, text("onex\n", None));
+    assert_eq!(state(&harness), "onex\n\n|\n\ntwo\n");
+    assert_eq!(harness.root_widget().composing(), None);
+    assert_eq!(told(&board), [""]);
+
+    // Backspace at the start of a block comes as a key.
+    send(&mut harness, KeyboardInput::Key(SoftKey::Backspace));
+    assert_eq!(state(&harness), "onex|\n\ntwo\n");
+    assert_eq!(told(&board), ["onex"]);
+
+    // So does a key of a real keyboard. Android names Enter by its
+    // character.
+    harness.keyboard_type_chars("y");
+    assert_eq!(told(&board), ["onexy"]);
+    press(&mut harness, Key::Character("\n".into()), Modifiers::default());
+    assert_eq!(state(&harness), "onexy\n\n|\n\ntwo\n");
+    assert_eq!(told(&board), [""]);
+
+    // The link popover takes the keyboard while it is open.
+    named(&mut harness, NamedKey::ArrowDown);
+    press(&mut harness, Key::Named(NamedKey::End), Modifiers::SHIFT);
+    press(&mut harness, Key::Character("k".into()), Modifiers::CONTROL);
+    // The block, the block with its selection, then the empty address.
+    assert_eq!(told(&board), ["two", "two", ""]);
+    send(&mut harness, text("a.b", None));
+    send(&mut harness, text("a.c", None));
+    assert_eq!(harness.root_widget().link_popover().href, "a.c");
+    send(&mut harness, KeyboardInput::Key(SoftKey::Enter));
+    assert_eq!(state(&harness), "onexy\n\n<br>\n\n[«two|](a.c)\n");
+}

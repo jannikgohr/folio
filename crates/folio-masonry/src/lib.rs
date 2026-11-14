@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use folio_editor::{
     Assets, BufferSelection, Checker, CompletionMenu, CompletionSource, Editor, FindBar, Formula,
-    Highlighter, LinkPopover, MathRenderer, Picture, Selection, Severity, TableAxis, TableMenu, Token,
-    ToolbarItem,
+    Highlighter, InputState, LinkPopover, MathRenderer, Picture, Selection, Severity, SoftKeyboard,
+    TableAxis, TableMenu, Token, ToolbarItem,
 };
 use folio_markdown::{Syntax, attr};
 use folio_model::{
@@ -31,9 +31,10 @@ use folio_model::{
 use masonry::accesskit::{Node as AccessNode, NodeId, Role, TextSelection, Toggled};
 use masonry::core::keyboard::{Key, KeyState, NamedKey};
 use masonry::core::{
-    AccessCtx, AccessEvent, BoxConstraints, BrushIndex, ChildrenIds, EventCtx, Ime, LayoutCtx, PaintCtx,
-    PointerButton, PointerButtonEvent, PointerEvent, PointerScrollEvent, PointerUpdate, PropertiesMut,
-    PropertiesRef, RegisterCtx, ScrollDelta, TextEvent, Widget, WidgetId, WidgetMut, render_text,
+    AccessCtx, AccessEvent, BoxConstraints, BrushIndex, ChildrenIds, EventCtx, Ime, LayoutCtx, MutateCtx,
+    PaintCtx, PointerButton, PointerButtonEvent, PointerEvent, PointerScrollEvent, PointerUpdate,
+    PropertiesMut, PropertiesRef, RegisterCtx, ScrollDelta, TextEvent, Widget, WidgetId, WidgetMut,
+    render_text,
 };
 use masonry::dpi::PhysicalPosition;
 use masonry::kurbo::{Affine, BezPath, Line, Point, Rect, Size, Stroke, Vec2};
@@ -102,6 +103,79 @@ pub enum FolioAction {
     /// [`FolioView::with_sharing`].
     Update(Vec<u8>),
 }
+
+/// What a soft keyboard sends to the view, see
+/// [`FolioView::with_keyboard`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyboardInput {
+    /// The text around the caret as the keyboard now has it.
+    Text(InputState),
+    /// A key the keyboard sends as such, since no change of the text
+    /// says the same: Backspace at the start of a block, for one.
+    Key(SoftKey),
+}
+
+/// The keys of a soft keyboard that are not text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoftKey {
+    Backspace,
+    Delete,
+    Enter,
+    Tab,
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// What [`FolioView::changed`] needs from the pass it runs in: an event,
+/// or a call of the host.
+trait Pass {
+    fn text_contexts(&mut self) -> (&mut FontContext, &mut LayoutContext<BrushIndex>);
+    /// Lay out, draw and describe again.
+    fn request_all(&mut self);
+    /// The scale of the window, where the pass knows it.
+    fn scale(&self) -> Option<f64>;
+    fn set_ime_area(&mut self, area: Rect);
+    fn set_clipboard(&mut self, text: String);
+    fn submit(&mut self, action: FolioAction);
+}
+
+macro_rules! pass {
+    ($ctx:ty, $scale:expr) => {
+        impl Pass for $ctx {
+            fn text_contexts(&mut self) -> (&mut FontContext, &mut LayoutContext<BrushIndex>) {
+                <$ctx>::text_contexts(self)
+            }
+
+            fn request_all(&mut self) {
+                self.request_layout();
+                self.request_render();
+                self.request_accessibility_update();
+            }
+
+            fn scale(&self) -> Option<f64> {
+                #[allow(clippy::redundant_closure_call, reason = "one line per context")]
+                $scale(self)
+            }
+
+            fn set_ime_area(&mut self, area: Rect) {
+                <$ctx>::set_ime_area(self, area);
+            }
+
+            fn set_clipboard(&mut self, text: String) {
+                <$ctx>::set_clipboard(self, text);
+            }
+
+            fn submit(&mut self, action: FolioAction) {
+                self.submit_action::<FolioAction>(action);
+            }
+        }
+    };
+}
+
+pass!(EventCtx<'_>, |ctx: &EventCtx<'_>| Some(ctx.get_scale_factor()));
+pass!(MutateCtx<'_>, |_| None);
 
 /// What stands in front of a list item.
 #[derive(Clone, Copy, PartialEq)]
@@ -268,6 +342,10 @@ pub struct FolioView {
     column: Option<f32>,
     /// Text an input method is composing, and the caret inside it.
     preedit: Option<(String, usize)>,
+    /// A keyboard that edits the text itself, and the text it holds as
+    /// far as this view knows.
+    keyboard: Option<Box<dyn SoftKeyboard>>,
+    keyboard_state: Option<InputState>,
     /// The version of the document that was last saved or loaded.
     saved: u64,
     /// The view hands what the document gains to the host.
@@ -353,6 +431,8 @@ impl FolioView {
             thumb_grip: None,
             column: None,
             preedit: None,
+            keyboard: None,
+            keyboard_state: None,
             saved,
             unsaved: false,
             copied: None,
@@ -408,6 +488,98 @@ impl FolioView {
         self
     }
 
+    /// Take text from a keyboard that edits it itself, as the soft
+    /// keyboards of Android do. The view tells the keyboard what text
+    /// stands around the caret. What the keyboard makes of it goes into
+    /// [`FolioView::keyboard_input`].
+    pub fn with_keyboard(mut self, keyboard: impl SoftKeyboard + 'static) -> Self {
+        self.keyboard = Some(Box::new(keyboard));
+        self
+    }
+
+    /// Take in what the soft keyboard did.
+    pub fn keyboard_input(this: &mut WidgetMut<'_, Self>, input: KeyboardInput) {
+        let view = &mut *this.widget;
+        match input {
+            KeyboardInput::Text(state) => view.keyboard_text(state),
+            KeyboardInput::Key(key) => {
+                let key = Key::Named(match key {
+                    SoftKey::Backspace => NamedKey::Backspace,
+                    SoftKey::Delete => NamedKey::Delete,
+                    SoftKey::Enter => NamedKey::Enter,
+                    SoftKey::Tab => NamedKey::Tab,
+                    SoftKey::Left => NamedKey::ArrowLeft,
+                    SoftKey::Right => NamedKey::ArrowRight,
+                    SoftKey::Up => NamedKey::ArrowUp,
+                    SoftKey::Down => NamedKey::ArrowDown,
+                });
+                view.key(&key, false, false, false);
+            }
+        }
+        view.changed(&mut this.ctx);
+    }
+
+    /// The text the keyboard edits: the address in the link popover, what
+    /// the find bar looks for, or else the block under the caret.
+    fn input_field(&self) -> Option<InputState> {
+        let line = |text: &str| InputState {
+            text: text.to_owned(),
+            selection: BufferSelection::caret(text.len()),
+            composing: None,
+        };
+        match &self.find {
+            _ if self.link.is_open() => Some(line(&self.link.href)),
+            Some(bar) if bar.in_replacement => Some(line(&bar.replacement)),
+            Some(bar) => Some(line(&bar.query)),
+            None => self.editor.input_state(),
+        }
+    }
+
+    /// Take over the text of the keyboard.
+    fn keyboard_text(&mut self, state: InputState) {
+        // A field of one line is typed at its end. What the keyboard
+        // changed is taken from where the two texts part.
+        let retype = |old: &str| {
+            let same = old.chars().zip(state.text.chars()).take_while(|(a, b)| a == b).count();
+            (old.chars().count() - same, state.text.chars().skip(same).collect::<String>())
+        };
+        if self.link.is_open() {
+            let (back, text) = retype(&self.link.href);
+            (0..back).for_each(|_| self.link.backspace());
+            self.link.insert(&text);
+        } else if let Some(bar) = &mut self.find {
+            let (back, text) = retype(if bar.in_replacement { &bar.replacement } else { &bar.query });
+            (0..back).for_each(|_| bar.backspace(&self.editor));
+            bar.insert(&text, &self.editor);
+        } else {
+            let applied = self.editor.apply_input(&state).map(drop);
+            self.report(applied);
+        }
+        // The keyboard holds this now. Where the view made something
+        // else of it, `changed` says so.
+        self.keyboard_state = Some(state);
+    }
+
+    /// Tell the keyboard when the text around the caret is no longer
+    /// what it holds.
+    fn sync_keyboard(&mut self) {
+        let Some(keyboard) = &self.keyboard else { return };
+        let Some(now) = self.input_field() else { return };
+        let held = self.keyboard_state.as_ref();
+        if held.is_some_and(|held| held.text == now.text && held.selection == now.selection) {
+            return;
+        }
+        keyboard.update(&now);
+        self.keyboard_state = Some(now);
+    }
+
+    /// The part of the caret's block that the soft keyboard is still
+    /// composing, in bytes of the buffer. The view underlines it.
+    pub fn composing(&self) -> Option<Range<usize>> {
+        let open = self.link.is_open() || self.find.is_some();
+        self.keyboard_state.as_ref().filter(|_| !open)?.composing.clone().filter(|range| !range.is_empty())
+    }
+
     /// Send every change of the document to the host as a
     /// [`FolioAction::Update`], for it to pass on to other replicas. What
     /// comes back from them goes into [`FolioView::apply_update`].
@@ -431,6 +603,7 @@ impl FolioView {
                 let _ = view.editor.focus(&Position::new(first.id.clone(), 0, Affinity::After));
             }
         }
+        view.sync_keyboard();
         this.ctx.request_layout();
         this.ctx.request_render();
         this.ctx.request_accessibility_update();
@@ -795,6 +968,10 @@ impl FolioView {
         };
         if let (Some(buffer), Some((preedit, _))) = (buffer, &self.preedit) {
             shown.compose(buffer.selection().head, preedit);
+        }
+        if let (Some(_), Some(composing)) = (buffer, self.composing()) {
+            let (start, end) = (shown.to_shown(composing.start), shown.to_shown(composing.end));
+            shown.styles.push((start..end, Style::Composing));
         }
         if row.level.is_some() {
             shown.styles.push((0..shown.text.len(), Style::Bold));
@@ -1487,7 +1664,7 @@ impl FolioView {
 
     /// After a change: lay out again, keep the caret on the screen and
     /// tell the host what happened.
-    fn changed(&mut self, ctx: &mut EventCtx<'_>) {
+    fn changed(&mut self, ctx: &mut impl Pass) {
         self.follow_caret = true;
         if let Some(bar) = &mut self.find {
             // The document may have changed under the matches.
@@ -1520,7 +1697,7 @@ impl FolioView {
             self.actions.push(FolioAction::Status { unsaved, message: None });
         }
         for action in self.actions.drain(..) {
-            ctx.submit_action::<FolioAction>(action);
+            ctx.submit(action);
         }
     }
 
@@ -1840,14 +2017,17 @@ impl FolioView {
         true
     }
 
-    fn refresh(&mut self, ctx: &mut EventCtx<'_>) {
+    fn refresh(&mut self, ctx: &mut impl Pass) {
         self.laid_out = 0;
-        self.scale = ctx.get_scale_factor() as f32;
+        if let Some(scale) = ctx.scale() {
+            self.scale = scale as f32;
+        }
+        // Before the text is laid out, since it underlines what the
+        // keyboard composes.
+        self.sync_keyboard();
         let (fcx, lcx) = ctx.text_contexts();
         self.rebuild(fcx, lcx);
-        ctx.request_layout();
-        ctx.request_render();
-        ctx.request_accessibility_update();
+        ctx.request_all();
     }
 
     /// The thumb of the scrollbar in widget coordinates, when the document
@@ -1992,6 +2172,9 @@ impl Widget for FolioView {
                 let point = ctx.local_position(state.position);
                 ctx.request_focus();
                 ctx.capture_pointer();
+                if let Some(keyboard) = &self.keyboard {
+                    keyboard.show(true);
+                }
                 self.column = None;
                 self.preedit = None;
                 // The scrollbar: a grip on the thumb, or a jump to the
@@ -2175,7 +2358,20 @@ impl Widget for FolioView {
                     event.modifiers.ctrl() && !event.modifiers.alt()
                 };
                 let alt = event.modifiers.alt() && !event.modifiers.ctrl();
-                self.key(&event.key, event.modifiers.shift(), command, alt)
+                // Android names Enter, Tab and Backspace by the character
+                // they stand for.
+                let named = match &event.key {
+                    Key::Character(text) => match text.as_str() {
+                        "\n" | "\r" => Some(NamedKey::Enter),
+                        "\t" => Some(NamedKey::Tab),
+                        "\u{8}" => Some(NamedKey::Backspace),
+                        "\u{7f}" => Some(NamedKey::Delete),
+                        _ => None,
+                    },
+                    Key::Named(_) => None,
+                };
+                let key = named.map_or_else(|| event.key.clone(), Key::Named);
+                self.key(&key, event.modifiers.shift(), command, alt)
             }
             TextEvent::Ime(Ime::Preedit(text, caret)) => {
                 let caret = caret.map_or(text.len(), |(_, end)| end.min(text.len()));
