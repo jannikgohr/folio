@@ -147,12 +147,50 @@ Status: done. The tests of these mindstream-notes plugins run against Folio: aut
 - Android `InputConnection` bridge, soft keyboard, touch selection handles (done: `folio-android` brings a Java view that the soft keyboard talks to. The keyboard edits the Markdown of the block under the caret, with composing, corrections and suggestions, and the editor takes over what changed. A finger scrolls, taps, and selects a word by resting on it. A selection made by touch has a handle at each end. The text keeps clear of the bars of the system and of the keyboard. Tested in an emulator with Gboard and with HeliBoard, which composes words. Open: a phone, a handle for the caret alone, scrolling while a handle is dragged to the edge, copy and paste without a keyboard, and saving in the demo)
 - A sync example with two processes (done: `folio-demo note.md --listen 127.0.0.1:7878` and `folio-demo --connect 127.0.0.1:7878` edit one document over a socket. The document keeps the updates of its own changes for the host, and the widget hands them out and takes the other side's in)
 
+## Milestone three: the web view in mindstream-notes
+
+mindstream-notes replaces Milkdown with Folio on every platform it ships: Tauri on Windows, Linux, macOS and Android, and the browser build. The design is in [design.md](design.md#the-web-view).
+
+### Before Folio notes exist: a mindstream release
+
+- A note whose payload schema is newer than the client knows is read-only there. The client shows its body and asks for an update, never writes its state or body, and still allows renames and moves
+- A pull that brings another schema while the device has unpushed edits keeps them as a conflict copy instead of dropping them
+
+### Slice 1: spike
+
+Built locally, with mindstream pointing at this repo by path.
+
+- `folio-web`, the core in Wasm
+- The view model in the core: shown text, revealed markers, styles, structure
+- `packages/folio-codemirror` with paragraphs, headings with their prefix, inline marks, links, nested lists and task boxes
+- Undo, two copies of a note syncing live, and the check that CodeMirror's text equals the projection
+
+Exit test, on every platform: typing, selection by mouse and touch, German dead keys, one CJK input method, Gboard and one other Android keyboard, autocorrect and paste work. Opening the 1 MB note and typing in it is no slower than Milkdown on the same device. The size of the Wasm and the time to start are measured and explained. One screen reader reads the note and follows the caret.
+
+### Slice 2: the rest of the editor
+
+- Tables as a block widget with an editor per cell
+- Images with paste, dropped files and dragging to move them, math, code highlighting, Mermaid
+- Slash menu, completion, selection toolbar, link popover, find bar, block handles, drawn by mindstream
+- Remote cursors and presence
+
+### Slice 3: mindstream integration
+
+- Folio notes are payload schema 3 of the note kind `markdown`, created only in a vault that opted in. New notes there are Folio notes, existing ones convert on request, one at a time or all at once
+- Note links keep the form `[Title](mindstream://note/<id>)` through a syntax rule mindstream supplies. Runs of blank lines become `<br>` paragraphs on conversion, so spacing survives. Folio's canonical spelling is accepted once
+- The backend links the Folio crates and writes the body from the state
+- Before a conversion either way the device keeps a history snapshot and the exact previous state for 30 days. A Folio note can be turned back into a classic note until Milkdown is gone
+- No source or split mode for Folio notes. Plugin note kinds keep theirs
+- Text checkers, the plugin effect `insertMarkdown`, completion and assets through the host traits
+
+### Default and cutover
+
+Folio becomes the default for new notes once it has live collaboration with remote cursors, screen reader support as good as Milkdown's on every platform, and every feature of slice 2. Then the remaining notes convert and Milkdown goes.
+
 ## Later
 
-- Remote cursors and presence
-- Mermaid through a host renderer
 - A native mindstream client and its Wasm plugin host
-- License and public release
+- Public release under MIT and Apache-2.0, when mindstream's integration needs public builds
 
 ## Open checks
 

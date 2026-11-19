@@ -11,8 +11,9 @@ Folio is a rich text editor library written in Rust. It edits like Obsidian's li
 - Markdown files on disk that other tools can read.
 - Windows, Linux, macOS and Android from one code base.
 - The editor features of mindstream-notes, ported as extensions.
+- A web view on the same core, so mindstream-notes can replace Milkdown with Folio.
 
-Live presence, a web build and a general plugin ABI are out of scope for version one.
+A general plugin ABI is out of scope for version one.
 
 ## Editing model
 
@@ -278,6 +279,20 @@ The selection toolbar has no state. `Editor::toolbar` gives its buttons whenever
 
 The controls of a table are a menu as well. The editor says which actions apply to the row and the column of the cell with the caret, such as insert, move, align and delete, and runs one. The first row is the head, so nothing goes above it and it neither moves nor goes on its own. `TableMenu` holds the open menu. The widget draws a handle at each row and column of the table with the caret or under the pointer. A click on a handle puts the caret into that row or column and opens the menu.
 
+### The web view
+
+The web view is the second adapter. It makes Folio the Markdown editor of mindstream-notes in its Tauri webviews on Windows, Linux, macOS and Android, and in its browser build. The Masonry widget stays the native adapter and may lag behind. The core decides every editing behaviour. No TypeScript edits the document.
+
+The core is compiled to Wasm as `folio-web`. A TypeScript package next to it puts the whole note into one CodeMirror 6 editor. Its text is a projection the core produces: the Markdown of every block, with the buffer of the block under the caret. CodeMirror reports each change, the package hands it to the core as a buffer edit and applies what the core answers. For plain typing the answer equals the change. Keys with a meaning, such as Enter, Backspace at the start of a block, Tab, the mark shortcuts and undo, call core commands, and CodeMirror's own history is off. An update from another replica rewrites only the blocks it touched. After every step CodeMirror's text equals the projection, and tests and debug builds check that.
+
+What a block shows comes from the core as a view model: which markers are hidden and which are revealed, the styles and the structure. The package turns it into CodeMirror decorations. Hidden markers are replaced by nothing. List bullets, task boxes and quote bars are widgets or line styles the caret cannot enter. Math and pictures are widgets, and a table is a block widget with a small editor per cell. The Masonry widget reads the same view model once it is ported to it.
+
+CodeMirror moves the caret and the selection and tells the core, so word and line movement can differ a little from the Masonry widget. Edits cannot.
+
+CodeMirror 6 is the base because it brings input methods, dead keys, Android keyboards, the native selection and context menu, screen reader support and viewport rendering. Obsidian's live preview runs on it in the same webviews. If the projection fails on a platform, the fallback is a hidden textarea that holds the buffer and takes input through the `InputState` path of Android, with the caret and the selection drawn by the view.
+
+Menus and popovers stay state machines in the core. mindstream-notes draws them with its own components, and the package has plain defaults for its tests.
+
 ## Host traits
 
 The editor asks the host for everything outside the document.
@@ -301,11 +316,14 @@ Wasm plugins are a host concern. A native mindstream client would connect its pl
 | `folio-view` | Layout, hit testing, painting, reveal decorations |
 | `folio-masonry` | Masonry widget, input and IME, AccessKit tree, default popovers |
 | `folio-android` | Bridge to Android's soft keyboard, and the Android demo |
+| `folio-web` | Wasm bindings for the web view |
 | `folio-extensions` | Wikilinks, mentions, diagnostics, find and replace, tasks, auto-pairing |
 
 `folio-editor` was not in the first outline. Headless editing state needs a home that depends on both the model and the Markdown crate and on no layout code.
 
 `folio-android` was not in the first outline either. Talking to Java takes unsafe code, which every other crate forbids, so it has a crate of its own.
+
+The TypeScript package of the web view lives in `packages/folio-codemirror`, so its tests run against the same core and scenarios as the Rust ones.
 
 `folio-view` and `folio-extensions` are not crates so far. What the view needs sits in `folio-masonry`. Wikilinks and mentions are rules in `folio-markdown`, and find and replace, completion, diagnostics, tasks and auto-pairing are modules of `folio-editor`.
 
