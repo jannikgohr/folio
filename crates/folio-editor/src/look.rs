@@ -1,0 +1,158 @@
+//! What the Markdown of a block looks like on the screen: which markers
+//! hide, which show pale, what stands in for an atom and which marks style
+//! the text. A view applies this to the text it shows. Both views read it
+//! from here, so they cannot disagree on what is hidden.
+
+use std::ops::Range;
+
+use folio_markdown::{ConstructKind, ParsedInline, atom};
+use folio_model::{Atom, UnitKind};
+
+/// How a stretch of a block's Markdown looks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// Not shown: a marker away from the selection.
+    Hidden,
+    /// Shown as other text: an atom away from the selection by its label,
+    /// a character reference by its character.
+    Replaced(String),
+    /// A marker the selection touches, shown pale.
+    Marker,
+    /// Text that carries a mark, by the mark's name.
+    Mark(String),
+    /// The source of an atom, or its label, by the atom's kind.
+    Atom(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decoration {
+    pub range: Range<usize>,
+    pub look: Look,
+}
+
+/// How the Markdown of a block looks. `selection` is the selection in the
+/// text when the block has it: the markers of every construct it touches
+/// show. Without one every marker hides.
+pub fn decorate(parsed: &ParsedInline, selection: Option<Range<usize>>) -> Vec<Decoration> {
+    let units = parsed.content.units();
+    let atom_at = |range: &Range<usize>| {
+        let index = parsed.map.sources().position(|source| source == range)?;
+        match &units.get(index)?.kind {
+            UnitKind::Atom(atom) => Some(*atom),
+            UnitKind::Char(_) => None,
+        }
+    };
+    let char_at = |range: &Range<usize>| {
+        let index = parsed.map.sources().position(|source| source == range)?;
+        match units.get(index)?.kind {
+            UnitKind::Char(c) => Some(c),
+            UnitKind::Atom(_) => None,
+        }
+    };
+
+    let mut out = Vec::new();
+    // Ranges hidden as a whole, whose inner constructs need no looks.
+    let mut whole: Vec<Range<usize>> = Vec::new();
+    for construct in &parsed.constructs {
+        let range = &construct.range;
+        if whole.iter().any(|outer| outer.start <= range.start && range.end <= outer.end) {
+            continue;
+        }
+        let touched = selection
+            .as_ref()
+            .is_some_and(|selection| selection.start <= range.end && range.start <= selection.end);
+        match &construct.kind {
+            ConstructKind::Atom(kind) => {
+                if !touched {
+                    let label = atom_at(range).map_or_else(|| kind.clone(), label);
+                    out.push(Decoration { range: range.clone(), look: Look::Replaced(label) });
+                    whole.push(range.clone());
+                }
+                out.push(Decoration { range: range.clone(), look: Look::Atom(kind.clone()) });
+            }
+            ConstructKind::Entity if !touched => {
+                let shown = char_at(range).map(String::from).unwrap_or_default();
+                out.push(Decoration { range: range.clone(), look: Look::Replaced(shown) });
+                whole.push(range.clone());
+            }
+            _ => {
+                let look = if touched { Look::Marker } else { Look::Hidden };
+                out.extend(
+                    construct
+                        .markers
+                        .iter()
+                        .map(|marker| Decoration { range: marker.clone(), look: look.clone() }),
+                );
+            }
+        }
+    }
+    for (unit, source) in units.iter().zip(parsed.map.sources()) {
+        if source.is_empty()
+            || whole.iter().any(|outer| outer.start <= source.start && source.end <= outer.end)
+        {
+            continue;
+        }
+        for name in unit.marks.keys() {
+            out.push(Decoration { range: source.clone(), look: Look::Mark(name.clone()) });
+        }
+    }
+    out.sort_by_key(|decoration| (decoration.range.start, decoration.range.end));
+    out
+}
+
+/// What an atom shows while its source is hidden.
+fn label(atom: &Atom) -> String {
+    if let (atom::MENTION, Some(user)) = (atom.kind.as_str(), atom.attrs.get("user")) {
+        return format!("@{user}");
+    }
+    ["label", "target", "alt", "src", "source"]
+        .iter()
+        .find_map(|key| atom.attrs.get(*key))
+        .map_or(atom.kind.as_str(), String::as_str)
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use folio_markdown::parse_inline;
+    use folio_model::mark;
+
+    use super::*;
+
+    fn looks(text: &str, selection: Option<Range<usize>>) -> Vec<(&str, Look)> {
+        decorate(&parse_inline(text), selection)
+            .into_iter()
+            .map(|decoration| (&text[decoration.range], decoration.look))
+            .collect()
+    }
+
+    #[test]
+    fn markers_hide_away_from_the_selection_and_show_pale_at_it() {
+        let away = looks("a **b** c", None);
+        assert_eq!(
+            away,
+            [("**", Look::Hidden), ("b", Look::Mark(mark::STRONG.to_owned())), ("**", Look::Hidden)]
+        );
+        let at = looks("a **b** c", Some(4..4));
+        assert_eq!(
+            at,
+            [("**", Look::Marker), ("b", Look::Mark(mark::STRONG.to_owned())), ("**", Look::Marker)]
+        );
+    }
+
+    #[test]
+    fn an_atom_shows_its_label_until_the_selection_reaches_it() {
+        let text = "see [[Note|a note]]";
+        assert_eq!(
+            looks(text, None),
+            [
+                ("[[Note|a note]]", Look::Replaced("a note".to_owned())),
+                ("[[Note|a note]]", Look::Atom(atom::WIKILINK.to_owned()))
+            ]
+        );
+        assert_eq!(
+            looks(text, Some(text.len()..text.len())),
+            [("[[Note|a note]]", Look::Atom(atom::WIKILINK.to_owned()))]
+        );
+    }
+}

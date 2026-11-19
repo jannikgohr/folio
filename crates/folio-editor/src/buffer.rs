@@ -276,7 +276,7 @@ fn heading_level(doc: &Doc, block: &BlockId) -> Option<u8> {
     Some(level.clamp(1, 6) as u8)
 }
 
-fn write(content: &Inline, plain: bool, level: Option<u8>, syntax: &Syntax) -> String {
+pub(crate) fn write(content: &Inline, plain: bool, level: Option<u8>, syntax: &Syntax) -> String {
     match level {
         _ if plain => content.plain_text(),
         Some(level) => syntax.serialize_heading(level, content),
@@ -286,7 +286,7 @@ fn write(content: &Inline, plain: bool, level: Option<u8>, syntax: &Syntax) -> S
 
 /// Parse the text of a block. A heading's text also says its level, and
 /// `None` when the prefix is gone and the heading is a paragraph now.
-fn read(text: &str, plain: bool, heading: bool, syntax: &Syntax) -> (Option<u8>, ParsedInline) {
+pub(crate) fn read(text: &str, plain: bool, heading: bool, syntax: &Syntax) -> (Option<u8>, ParsedInline) {
     if plain {
         return (None, parse_plain(text));
     }
