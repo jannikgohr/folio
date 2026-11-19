@@ -30,3 +30,10 @@ all = { level = "warn", priority = -1 }
 # A copy with one fix for dead keys, see vendor/ui-events-winit/PATCHES.md.
 [patch.crates-io]
 ui-events-winit = { path = "vendor/ui-events-winit" }
+
+# The web view's Wasm: whole-program optimization makes it a sixth smaller
+# without making it slower.
+[profile.wasm]
+inherits = "release"
+lto = true
+codegen-units = 1
