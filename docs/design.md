@@ -26,6 +26,8 @@ One rule holds at every moment. The Yrs text equals `parse(buffer)`.
 
 After a local edit it holds because the editor writes `parse(buffer)` into Yrs. Half-typed syntax such as an unclosed `**` is literal text in Yrs until it parses as a mark. Peers see literal characters, never half-open marks.
 
+A heading's buffer also starts with its prefix, such as `## `, and the rule covers the level as well. Typing or deleting a `#` changes the level. A buffer that no longer starts with one to six `#` and a space makes the heading a paragraph, with the rest as literal text. Backspace right behind the prefix also makes it a paragraph, so leaving a heading still takes one key.
+
 When anything else changes the block, a remote update or a command such as a mark toggle, the editor rebuilds the buffer as `serialize(text)` and maps the selection through Yrs sticky indexes. The rule then holds because the serializer is exact, see below. The user's unparsed markers survive a rebuild because they are literal text in Yrs. The one visible cost is spelling. If the user wrote `__bold__`, the rebuilt buffer says `**bold**`. A block nothing else touched keeps its buffer.
 
 ### The exact codec

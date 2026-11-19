@@ -5,8 +5,11 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use folio_markdown::{ParsedInline, Syntax, parse_plain};
-use folio_model::{Affinity, BlockId, Doc, Inline, ModelError, Origin, Position, StickyPosition, TextKind};
+use folio_markdown::{ConstructKind, ParsedInline, Syntax, attr, parse_plain};
+use folio_model::{
+    Affinity, AttrValue, BlockId, Doc, Edit, Inline, ModelError, Origin, Position, StickyPosition, TextKind,
+    kind,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorError {
@@ -84,6 +87,9 @@ pub struct BlockBuffer {
     block: BlockId,
     /// The block takes no marks, as code does. Its text is not Markdown.
     plain: bool,
+    /// The level when the block is a heading. The text then starts with
+    /// the heading prefix, and editing the prefix changes the level.
+    level: Option<u8>,
     /// The inline syntax the text is written in.
     syntax: Syntax,
     text: String,
@@ -102,12 +108,13 @@ impl BlockBuffer {
         let block = caret.block.clone();
         let seen = doc.inline(&block).ok_or_else(|| ModelError::UnknownBlock(block.clone()))?;
         let plain = is_plain(doc, &block);
-        let text = write(&seen, plain, syntax);
-        let parsed = read(&text, plain, syntax);
+        let level = heading_level(doc, &block).filter(|_| !plain);
+        let text = write(&seen, plain, level, syntax);
+        let (_, parsed) = read(&text, plain, level.is_some(), syntax);
         let offset = parsed.map.to_buffer(caret.offset, caret.affinity);
         let selection = BufferSelection::caret(offset);
         let sticky = stick(doc, &block, &parsed, selection)?;
-        Ok(BlockBuffer { block, plain, syntax: syntax.clone(), text, parsed, seen, selection, sticky })
+        Ok(BlockBuffer { block, plain, level, syntax: syntax.clone(), text, parsed, seen, selection, sticky })
     }
 
     pub fn block(&self) -> &BlockId {
@@ -125,6 +132,15 @@ impl BlockBuffer {
 
     pub fn selection(&self) -> BufferSelection {
         self.selection
+    }
+
+    /// Where the content starts: behind the prefix of a heading, at the
+    /// start of the text in any other block.
+    pub fn content_start(&self) -> usize {
+        match self.parsed.constructs.first() {
+            Some(construct) if construct.kind == ConstructKind::HeadingPrefix => construct.markers[0].end,
+            _ => 0,
+        }
     }
 
     /// The document position of a buffer offset.
@@ -154,9 +170,16 @@ impl BlockBuffer {
         text.push_str(&self.text[..range.start]);
         text.push_str(insert);
         text.push_str(&self.text[range.end..]);
-        let parsed = read(&text, self.plain, &self.syntax);
-        doc.edit(Origin::Local, |edit| edit.set_inline(&self.block, &parsed.content))?;
+        let (level, parsed) = read(&text, self.plain, self.level.is_some(), &self.syntax);
+        doc.edit(Origin::Local, |edit| {
+            edit.set_inline(&self.block, &parsed.content)?;
+            if level != self.level {
+                set_level(edit, &self.block, level)?;
+            }
+            Ok::<_, ModelError>(())
+        })?;
 
+        self.level = level;
         self.seen = parsed.content.clone();
         self.text = text;
         self.parsed = parsed;
@@ -192,16 +215,18 @@ impl BlockBuffer {
         // Another replica may also have changed what kind of block this
         // is, and with it whether its text is Markdown.
         let plain = is_plain(doc, &self.block);
-        if now == self.seen && plain == self.plain {
+        let level = heading_level(doc, &self.block).filter(|_| !plain);
+        if now == self.seen && plain == self.plain && level == self.level {
             return Refresh::Unchanged;
         }
         self.plain = plain;
+        self.level = level;
         // The sticky positions already moved with the remote edits.
         let anchor = doc.resolve(&self.sticky.0);
         let head = doc.resolve(&self.sticky.1);
 
-        self.text = write(&now, self.plain, &self.syntax);
-        self.parsed = read(&self.text, self.plain, &self.syntax);
+        self.text = write(&now, self.plain, self.level, &self.syntax);
+        self.parsed = read(&self.text, self.plain, self.level.is_some(), &self.syntax).1;
         self.seen = now;
         let to_buffer = |position: Option<Position>| match position {
             Some(position) => self.parsed.map.to_buffer(position.offset, position.affinity),
@@ -239,12 +264,46 @@ fn is_plain(doc: &Doc, block: &BlockId) -> bool {
     doc.schema().spec(&kind).text != TextKind::Rich
 }
 
-fn write(content: &Inline, plain: bool, syntax: &Syntax) -> String {
-    if plain { content.plain_text() } else { syntax.serialize_inline(content) }
+/// The level of a heading, or `None` for any other block.
+fn heading_level(doc: &Doc, block: &BlockId) -> Option<u8> {
+    if doc.kind(block)? != kind::HEADING {
+        return None;
+    }
+    let level = match doc.attr(block, attr::LEVEL) {
+        Some(AttrValue::Int(level)) => level,
+        _ => 1,
+    };
+    Some(level.clamp(1, 6) as u8)
 }
 
-fn read(text: &str, plain: bool, syntax: &Syntax) -> ParsedInline {
-    if plain { parse_plain(text) } else { syntax.parse_inline(text) }
+fn write(content: &Inline, plain: bool, level: Option<u8>, syntax: &Syntax) -> String {
+    match level {
+        _ if plain => content.plain_text(),
+        Some(level) => syntax.serialize_heading(level, content),
+        None => syntax.serialize_inline(content),
+    }
+}
+
+/// Parse the text of a block. A heading's text also says its level, and
+/// `None` when the prefix is gone and the heading is a paragraph now.
+fn read(text: &str, plain: bool, heading: bool, syntax: &Syntax) -> (Option<u8>, ParsedInline) {
+    if plain {
+        return (None, parse_plain(text));
+    }
+    if heading && let Some((level, parsed)) = syntax.parse_heading(text) {
+        return (Some(level), parsed);
+    }
+    (None, syntax.parse_inline(text))
+}
+
+fn set_level(edit: &mut Edit<'_>, block: &BlockId, level: Option<u8>) -> Result<(), ModelError> {
+    match level {
+        Some(level) => edit.set_attr(block, attr::LEVEL, Some(AttrValue::Int(level.into()))),
+        None => {
+            edit.set_kind(block, kind::PARAGRAPH)?;
+            edit.set_attr(block, attr::LEVEL, None)
+        }
+    }
 }
 
 fn stick(

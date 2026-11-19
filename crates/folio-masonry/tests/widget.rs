@@ -126,6 +126,14 @@ fn markers_show_around_the_caret_only() {
 }
 
 #[test]
+fn a_heading_shows_its_prefix_while_the_caret_is_in_it() {
+    let mut harness = harness("## Title\n\ntext");
+    assert_eq!(shown(&harness), ["## Title", "text"]);
+    named(&mut harness, NamedKey::ArrowDown);
+    assert_eq!(shown(&harness), ["Title", "text"]);
+}
+
+#[test]
 fn only_changed_blocks_are_laid_out_again() {
     let mut harness = harness("one\n\ntwo\n\nthree\n\n- four\n- five");
     harness.keyboard_type_chars("x");
@@ -203,6 +211,7 @@ fn a_screen_reader_gets_blocks_text_and_the_caret() {
 
     let mut harness = harness("# Title\n\nsome **bold** text\n\n- [x] done");
     named(&mut harness, NamedKey::ArrowDown);
+    named(&mut harness, NamedKey::Home);
     for _ in 0..3 {
         named(&mut harness, NamedKey::ArrowRight);
     }

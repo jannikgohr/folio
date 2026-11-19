@@ -289,7 +289,10 @@ impl Editor {
             return Ok(());
         }
         let buffer = self.buffer.as_ref().ok_or(EditorError::NoFocus)?;
-        if buffer.selection().head > 0 {
+        // Right behind a heading's prefix counts as the start, so one key
+        // still turns the heading into a paragraph.
+        let head = buffer.selection().head;
+        if head > 0 && head != buffer.content_start() {
             return self.change(true, |editor| {
                 let buffer = editor.buffer.as_mut().ok_or(EditorError::NoFocus)?;
                 buffer.backspace(&mut editor.doc)

@@ -123,8 +123,8 @@ fn a_line_break_splits_the_block() {
     // A correction and a line break behind it, told in one go.
     let mut editor = load("# say ok|");
     let mut keyboard = Keyboard::open(&editor);
-    keyboard.state.text = "say OK\nNew".to_owned();
-    keyboard.state.selection = BufferSelection::caret(10);
+    keyboard.state.text = "# say OK\nNew".to_owned();
+    keyboard.state.selection = BufferSelection::caret(12);
     keyboard.send(&mut editor);
     assert_eq!(show(&editor), "# say OK\n\nNew|");
 
