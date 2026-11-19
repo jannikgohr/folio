@@ -167,6 +167,18 @@ Built locally, with mindstream pointing at this repo by path.
 
 Exit test, on every platform: typing, selection by mouse and touch, German dead keys, one CJK input method, Gboard and one other Android keyboard, autocorrect and paste work. Opening the 1 MB note and typing in it is no slower than Milkdown on the same device. The size of the Wasm and the time to start are measured and explained. One screen reader reads the note and follows the caret.
 
+Status: built, and tried only in headless browsers so far. In Chromium, Firefox and WebKit, driven through Playwright, typing, headings, marks, bracket pairs, undo and two copies syncing work, and a simulated input method composes in Chromium. In mindstream's dev build on one desktop machine, the 1 MB note against a plain Crepe:
+
+| | Folio, two live copies | Milkdown |
+| --- | --- | --- |
+| Open, Chromium and WebKit | 1.7 s and 1.5 s | 17 s and 24 s |
+| A key | 2.3 ms and 2.0 ms | 62 ms and 82 ms |
+| Enter | 23 ms and 18 ms | 1.6 s and 80 ms |
+
+A key costs the lines it touches: the projection keeps the view's text as lines and answers with what changed in them. The Wasm is 1.46 MB, 521 KB with gzip, built with LTO and without its name section. About 29 % of its code is Yrs, 15 % the Markdown crate, 11 % pulldown-cmark and 18 % the editor and model, and 240 KB are data, mostly the HTML entity names and Unicode tables.
+
+Still open: the app's real webviews on Windows, macOS, Linux and Android, real dead keys, a CJK input method and Android keyboards, touch, and the screen reader. mindstream's branch `feat/folio-spike` has a page for that at `/folio-spike`, also in its command palette.
+
 ### Slice 2: the rest of the editor
 
 - Tables as a block widget with an editor per cell
