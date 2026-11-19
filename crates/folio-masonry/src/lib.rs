@@ -25,8 +25,7 @@ use folio_editor::{
 };
 use folio_markdown::{Syntax, attr};
 use folio_model::{
-    Affinity, AttrValue, BlockId, Doc, IdMap, Inline, MarkValue, Node, Origin, Parent, Position, Schema,
-    TextKind, kind, mark,
+    Affinity, AttrValue, BlockId, Doc, IdMap, Inline, MarkValue, Node, Position, Schema, TextKind, kind, mark,
 };
 use masonry::accesskit::{Node as AccessNode, NodeId, Role, TextSelection, Toggled};
 use masonry::core::keyboard::{Key, KeyState, NamedKey};
@@ -2430,21 +2429,7 @@ pub fn open_replica(syntax: Syntax) -> Editor {
 }
 
 pub fn open_with(markdown: &str, syntax: Syntax) -> Editor {
-    let mut doc = Doc::new(Arc::new(Schema::core()));
-    let mut blocks = syntax.import(markdown);
-    if blocks.is_empty() {
-        blocks = syntax.import("<br>");
-    }
-    doc.edit(Origin::System, |edit| edit.insert_trees(Parent::Root, 0, &blocks))
-        .expect("an imported file is a valid document");
-    let tree = doc.tree();
-    let first = tree.iter().find(|node| doc.schema().spec(&node.kind).text != TextKind::None);
-    let caret = first.map(|node| Position::new(node.id.clone(), 0, Affinity::After));
-    let mut editor = Editor::with_syntax(doc, syntax);
-    if let Some(caret) = caret {
-        editor.focus(&caret).expect("the block was just read from the tree");
-    }
-    editor
+    Editor::open(markdown, syntax)
 }
 
 impl Widget for FolioView {

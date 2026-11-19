@@ -1,0 +1,22 @@
+[package]
+name = "folio-web"
+description = "The Folio core in Wasm, for the web view"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+folio-model.workspace = true
+folio-markdown.workspace = true
+folio-editor.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde-wasm-bindgen = "0.6"
+# The same version as the wasm-bindgen CLI that builds the package.
+wasm-bindgen = "=0.2.126"
+
+[lints]
+workspace = true
