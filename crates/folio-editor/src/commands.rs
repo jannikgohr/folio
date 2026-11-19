@@ -465,18 +465,27 @@ impl Editor {
                 })?;
                 return editor.place_caret(&start.block, start.offset);
             }
+            // A selection that starts in a block without text, such as a
+            // divider, takes that block along, and the last block keeps
+            // what follows the selection.
+            let (keep, start) = match text_kind(&editor.doc, &outline.rows[first].kind) {
+                TextKind::None => (last, Position::new(end.block.clone(), 0, start.affinity)),
+                _ => (first, start),
+            };
             let mut joined = editor.doc.inline(&start.block).unwrap_or_default().slice(0..start.offset);
             joined.append(&editor.doc.inline(&end.block).unwrap_or_default().slice(end.offset..u32::MAX));
-            if text_kind(&editor.doc, &outline.rows[first].kind) != TextKind::Rich {
+            if text_kind(&editor.doc, &outline.rows[keep].kind) != TextKind::Rich {
                 joined = joined.without_marks();
             }
-            let gone = &outline.rows[first + 1..=last];
+            let gone: Vec<&Row> =
+                outline.rows[first..=last].iter().filter(|row| row.id != start.block).collect();
+            let gone = gone.as_slice();
             // Blocks behind the selection whose parent goes away. They
             // follow the first block, in their old order.
             let orphans = outline.rows[last + 1..].iter().filter(|row| {
                 row.parent.as_ref().is_some_and(|parent| gone.iter().any(|gone| &gone.id == parent))
             });
-            let home = &outline.rows[first];
+            let home = &outline.rows[keep];
             editor.doc.edit(Origin::Local, |edit| {
                 for (offset, orphan) in orphans.enumerate() {
                     edit.move_block(&orphan.id, home.parent(), home.index + 1 + offset as u32)?;

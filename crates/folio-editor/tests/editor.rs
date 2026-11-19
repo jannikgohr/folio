@@ -481,3 +481,17 @@ fn the_host_chooses_the_inline_syntax() {
     assert!(atoms(&editor, &id).is_empty());
     assert_eq!(editor.buffer().unwrap().text(), "see #rust and [[Note]] @bob");
 }
+
+#[test]
+fn a_selection_from_a_divider_takes_the_divider_with_it() {
+    for (scenario, after) in [("---\n\n|b", "|b"), ("---\n\nab|c", "|c")] {
+        let mut editor = load(scenario);
+        let divider = editor.doc().tree().blocks[0].id.clone();
+        let head = editor.selection().unwrap().head;
+        let anchor = Position::new(divider, 0, Affinity::After);
+        editor.select(&folio_editor::Selection { anchor, head }).unwrap();
+        editor.backspace().unwrap();
+        assert_eq!(show(&editor).trim_end(), after, "{scenario:?}");
+        assert!(editor.doc().tree().is_valid(editor.doc().schema()));
+    }
+}
