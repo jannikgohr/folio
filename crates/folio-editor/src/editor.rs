@@ -1,9 +1,10 @@
 //! The editing session: the one place that changes a document.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use folio_markdown::Syntax;
-use folio_model::{Affinity, Doc, Edit, Origin, Position, StickyPosition};
+use folio_model::{Affinity, Doc, Edit, Origin, Parent, Position, Schema, StickyPosition, TextKind};
 
 use crate::buffer::{BlockBuffer, BufferSelection, EditorError, Refresh};
 
@@ -83,6 +84,27 @@ impl Editor {
             dismissed: std::cell::RefCell::new(None),
             diagnostics: Vec::new(),
         }
+    }
+
+    /// An editor on a Markdown file, read with `syntax`, with the caret at
+    /// the start of the first block that has text. An empty file is one
+    /// empty paragraph.
+    pub fn open(markdown: &str, syntax: Syntax) -> Self {
+        let mut doc = Doc::new(Arc::new(Schema::core()));
+        let mut blocks = syntax.import(markdown);
+        if blocks.is_empty() {
+            blocks = syntax.import("<br>");
+        }
+        doc.edit(Origin::System, |edit| edit.insert_trees(Parent::Root, 0, &blocks))
+            .expect("an imported file is a valid document");
+        let tree = doc.tree();
+        let first = tree.iter().find(|node| doc.schema().spec(&node.kind).text != TextKind::None);
+        let caret = first.map(|node| Position::new(node.id.clone(), 0, Affinity::After));
+        let mut editor = Editor::with_syntax(doc, syntax);
+        if let Some(caret) = caret {
+            editor.focus(&caret).expect("the block was just read from the tree");
+        }
+        editor
     }
 
     pub fn syntax(&self) -> &Syntax {
