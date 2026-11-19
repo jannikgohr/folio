@@ -2,11 +2,10 @@
 //! wasm-bindgen.
 //!
 //! Offsets cross into JavaScript in UTF-16 code units, which is how
-//! JavaScript strings and CodeMirror count. Inside they are UTF-8 bytes, as
-//! everywhere in Folio. [`Session`] holds the text the view shows, so every
-//! offset is converted against the text it belongs to.
+//! JavaScript strings and CodeMirror count. The projection counts in them
+//! for the view, line by line.
 
-use folio_editor::{Change, Editor, Look, Projection, Syntax, Update, decorate};
+use folio_editor::{Change, Editor, EditorError, Look, Projection, Syntax, Unit, Update, decorate};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
@@ -60,34 +59,31 @@ pub struct View {
     pub decorations: Vec<DecorationView>,
 }
 
-/// The editor, its projection and the text the view shows.
+/// The editor and its projection, in the units of JavaScript.
 pub struct Session {
     editor: Editor,
     projection: Projection,
-    text: String,
 }
 
 impl Session {
     pub fn open(markdown: &str) -> Self {
-        let editor = Editor::open(markdown, Syntax::standard());
-        let projection = Projection::new(&editor);
-        let text = projection.text();
-        Session { editor, projection, text }
+        Session::with_editor(Editor::open(markdown, Syntax::standard()))
     }
 
     /// An empty replica that is about to get its content from another one.
     pub fn replica() -> Self {
-        let editor = Editor::with_syntax(
-            folio_model::Doc::new(std::sync::Arc::new(folio_model::Schema::core())),
-            Syntax::standard(),
-        );
-        let projection = Projection::new(&editor);
-        let text = projection.text();
-        Session { editor, projection, text }
+        let doc = folio_model::Doc::new(std::sync::Arc::new(folio_model::Schema::core()));
+        Session::with_editor(Editor::with_syntax(doc, Syntax::standard()))
     }
 
-    pub fn text(&self) -> &str {
-        &self.text
+    fn with_editor(editor: Editor) -> Self {
+        let projection = Projection::new(&editor, Unit::Utf16);
+        Session { editor, projection }
+    }
+
+    /// The text the view shows. It costs the whole document.
+    pub fn text(&self) -> String {
+        self.projection.text()
     }
 
     pub fn editor(&self) -> &Editor {
@@ -108,19 +104,13 @@ impl Session {
         anchor: usize,
         head: usize,
     ) -> Result<ViewUpdate, String> {
-        let (from, to) = (to_byte(&self.text, from), to_byte(&self.text, to));
-        let mut shown = self.text.clone();
-        shown.replace_range(from..to, insert);
-        let (anchor, head) = (to_byte(&shown, anchor), to_byte(&shown, head));
-        self.text = shown;
         let update = self.projection.input(&mut self.editor, from, to, insert, anchor, head);
-        self.answer(update.map_err(|error| error.to_string())?)
+        self.answer(update)
     }
 
     pub fn select(&mut self, anchor: usize, head: usize) -> Result<ViewUpdate, String> {
-        let (anchor, head) = (to_byte(&self.text, anchor), to_byte(&self.text, head));
         let update = self.projection.select(&mut self.editor, anchor, head);
-        self.answer(update.map_err(|error| error.to_string())?)
+        self.answer(update)
     }
 
     /// Run a command of the editor and answer with what the view changes.
@@ -143,27 +133,22 @@ impl Session {
             "strong" | "em" | "strike" | "code" => editor.toggle_mark(name).map(|_| ()),
             _ => return Err(format!("no command {name}")),
         };
-        done.map_err(|error| error.to_string())?;
-        let update = self.projection.refresh(&self.editor);
-        self.answer(update)
+        self.finish(done)
     }
 
-    /// Tick or untick the task whose text holds `at`.
+    /// Tick or untick the task whose line holds `at`.
     pub fn toggle_task(&mut self, at: usize) -> Result<ViewUpdate, String> {
-        let at = to_byte(&self.text, at);
         let starts = self.projection.starts();
-        let index = starts.partition_point(|start| *start <= at).saturating_sub(1);
+        let index = starts[..starts.len() - 1].partition_point(|start| *start <= at).saturating_sub(1);
         let block = self.projection.lines().get(index).map(|line| line.block.clone());
         let block = block.ok_or_else(|| format!("no block at {at}"))?;
-        self.editor.toggle_task(&block).map_err(|error| error.to_string())?;
-        let update = self.projection.refresh(&self.editor);
-        self.answer(update)
+        let done = self.editor.toggle_task(&block);
+        self.finish(done)
     }
 
     pub fn paste(&mut self, markdown: &str) -> Result<ViewUpdate, String> {
-        self.editor.paste(markdown).map_err(|error| error.to_string())?;
-        let update = self.projection.refresh(&self.editor);
-        self.answer(update)
+        let done = self.editor.paste(markdown);
+        self.finish(done)
     }
 
     /// The selection as Markdown, for the clipboard.
@@ -181,21 +166,18 @@ impl Session {
     }
 
     pub fn apply_update(&mut self, update: &[u8]) -> Result<ViewUpdate, String> {
-        self.editor.apply_update(update).map_err(|error| error.to_string())?;
-        let update = self.projection.refresh(&self.editor);
-        self.answer(update)
+        let done = self.editor.apply_update(update).map(|_| ());
+        self.finish(done)
     }
 
     /// The blocks that meet `from..to` and how their text looks.
     pub fn view(&self, from: usize, to: usize) -> View {
-        let (from, to) = (to_byte(&self.text, from), to_byte(&self.text, to));
         let starts = self.projection.starts();
         let active = self.editor.buffer().map(|buffer| buffer.block().clone());
-        let mut units = Units::new(&self.text);
         let mut view = View::default();
         for (index, line) in self.projection.lines().iter().enumerate() {
             let start = starts[index];
-            let end = start + line.text.len();
+            let end = start + line.len;
             if end < from {
                 continue;
             }
@@ -207,8 +189,8 @@ impl Session {
                 is_active.then(|| self.editor.buffer().map(|buffer| buffer.selection().range())).flatten();
             let info = &line.info;
             view.blocks.push(BlockView {
-                from: units.at(start),
-                to: units.at(end),
+                from: start,
+                to: end,
                 kind: info.kind.clone(),
                 depth: info.depth,
                 quotes: info.quotes,
@@ -227,8 +209,8 @@ impl Session {
                     Look::Atom(kind) => ("atom", Some(kind)),
                 };
                 view.decorations.push(DecorationView {
-                    from: units.at(start + decoration.range.start),
-                    to: units.at(start + decoration.range.end),
+                    from: start + self.projection.place(index, decoration.range.start),
+                    to: start + self.projection.place(index, decoration.range.end),
                     look,
                     value,
                 });
@@ -238,65 +220,34 @@ impl Session {
         view
     }
 
-    /// Take an answer of the projection: convert it for the view and keep
-    /// the text the view has after it.
-    fn answer(&mut self, update: Update) -> Result<ViewUpdate, String> {
-        let mut changes = Vec::with_capacity(update.changes.len());
-        for Change { from, to, insert } in update.changes {
-            changes.push(TextChange {
-                from: to_unit(&self.text, from),
-                to: to_unit(&self.text, to),
-                insert: insert.clone(),
-            });
-            self.text.replace_range(from..to, &insert);
+    /// Answer after the editor changed outside the view.
+    fn finish(&mut self, done: Result<(), EditorError>) -> Result<ViewUpdate, String> {
+        let update = self.projection.refresh(&self.editor);
+        done.map_err(|error| error.to_string())?;
+        Ok(convert(update))
+    }
+
+    /// An answer of the projection for the view. After an error the
+    /// projection has caught up with the editor again, so the view can
+    /// start over from [`Session::text`].
+    fn answer(&mut self, update: Result<Update, EditorError>) -> Result<ViewUpdate, String> {
+        match update {
+            Ok(update) => Ok(convert(update)),
+            Err(error) => {
+                self.projection.refresh(&self.editor);
+                Err(error.to_string())
+            }
         }
-        debug_assert_eq!(self.text, self.projection.text(), "the view holds the projection");
-        Ok(ViewUpdate {
-            changes,
-            anchor: to_unit(&self.text, update.anchor),
-            head: to_unit(&self.text, update.head),
-        })
     }
 }
 
-/// The byte offset of a UTF-16 offset. One inside a surrogate pair goes to
-/// the start of its character.
-fn to_byte(text: &str, unit: usize) -> usize {
-    let mut units = 0;
-    for (byte, c) in text.char_indices() {
-        if units + c.len_utf16() > unit {
-            return byte;
-        }
-        units += c.len_utf16();
-    }
-    text.len()
-}
-
-fn to_unit(text: &str, byte: usize) -> usize {
-    text[..byte].encode_utf16().count()
-}
-
-/// Converts increasing byte offsets of one text to UTF-16 offsets without
-/// counting from the start each time.
-struct Units<'a> {
-    text: &'a str,
-    byte: usize,
-    unit: usize,
-}
-
-impl<'a> Units<'a> {
-    fn new(text: &'a str) -> Self {
-        Units { text, byte: 0, unit: 0 }
-    }
-
-    fn at(&mut self, byte: usize) -> usize {
-        if byte < self.byte {
-            return to_unit(self.text, byte);
-        }
-        self.unit += self.text[self.byte..byte].encode_utf16().count();
-        self.byte = byte;
-        self.unit
-    }
+fn convert(update: Update) -> ViewUpdate {
+    let changes = update
+        .changes
+        .into_iter()
+        .map(|Change { from, to, insert }| TextChange { from, to, insert })
+        .collect();
+    ViewUpdate { changes, anchor: update.anchor, head: update.head }
 }
 
 /// The editor for JavaScript.
@@ -389,15 +340,6 @@ impl FolioEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn offsets_cross_in_utf16() {
-        let text = "a😀é";
-        assert_eq!((to_unit(text, 1), to_unit(text, 5), to_unit(text, 7)), (1, 3, 4));
-        assert_eq!((to_byte(text, 1), to_byte(text, 2), to_byte(text, 3), to_byte(text, 4)), (1, 1, 5, 7));
-        let mut units = Units::new(text);
-        assert_eq!((units.at(1), units.at(5), units.at(7)), (1, 3, 4));
-    }
 
     #[test]
     fn a_view_after_an_emoji_types_in_units() {

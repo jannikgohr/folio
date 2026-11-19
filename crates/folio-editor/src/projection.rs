@@ -11,6 +11,11 @@
 //! projection hands it to the editor and answers with what the view has to
 //! change so that its text equals the projection again. For plain typing
 //! that is nothing.
+//!
+//! The lines are also what the view holds: a change of the view is applied
+//! to them first, and the answer is what differs from them afterwards. So a
+//! key costs the lines it touches, not the length of the document. Places
+//! are counted in the view's [`Unit`].
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -23,6 +28,48 @@ use crate::editor::{Editor, Selection};
 use crate::input::InputState;
 
 type Result<T> = std::result::Result<T, EditorError>;
+
+/// How a view counts places in its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    /// UTF-8 bytes, as Folio does.
+    Byte,
+    /// UTF-16 code units, as JavaScript does.
+    Utf16,
+}
+
+impl Unit {
+    pub fn len(self, text: &str) -> usize {
+        match self {
+            Unit::Byte => text.len(),
+            Unit::Utf16 => text.encode_utf16().count(),
+        }
+    }
+
+    /// The byte offset of a place in `text`. A place inside a character
+    /// goes to the start of the character.
+    pub fn to_byte(self, text: &str, at: usize) -> usize {
+        match self {
+            Unit::Byte => {
+                let mut at = at.min(text.len());
+                while !text.is_char_boundary(at) {
+                    at -= 1;
+                }
+                at
+            }
+            Unit::Utf16 => {
+                let mut units = 0;
+                for (byte, c) in text.char_indices() {
+                    if units + c.len_utf16() > at {
+                        return byte;
+                    }
+                    units += c.len_utf16();
+                }
+                text.len()
+            }
+        }
+    }
+}
 
 /// What a view draws around the text of a block.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -44,9 +91,12 @@ pub struct LineInfo {
 pub struct Line {
     pub block: BlockId,
     pub text: String,
+    /// The length of the text in the view's unit.
+    pub len: usize,
     pub info: LineInfo,
     /// What a line without the caret was written from, so it is written
-    /// again only when that changes.
+    /// again only when that changes. `None` for the line with the caret
+    /// and for a line the view changed.
     source: Option<Inline>,
 }
 
@@ -68,27 +118,42 @@ pub struct Update {
 }
 
 pub struct Projection {
+    unit: Unit,
     lines: Vec<Line>,
     index: HashMap<BlockId, usize>,
     /// The block whose line shows its buffer.
     active: Option<BlockId>,
     /// The shape counter of the document when the lines were laid out.
     shape: u64,
+    /// The lines no longer stand one for each block, after the view
+    /// changed text across lines or a change failed, so the next answer
+    /// lays them out again.
+    stale: bool,
 }
 
 impl Projection {
-    pub fn new(editor: &Editor) -> Self {
-        let mut projection = Projection { lines: Vec::new(), index: HashMap::new(), active: None, shape: 0 };
-        projection.shape = editor.doc().take_changes().shape;
-        projection.rebuild(editor);
+    pub fn new(editor: &Editor, unit: Unit) -> Self {
+        let mut projection = Projection {
+            unit,
+            lines: Vec::new(),
+            index: HashMap::new(),
+            active: editor.buffer().map(|buffer| buffer.block().clone()),
+            shape: editor.doc().take_changes().shape,
+            stale: false,
+        };
+        projection.lay_out(editor);
         projection
+    }
+
+    pub fn unit(&self) -> Unit {
+        self.unit
     }
 
     pub fn lines(&self) -> &[Line] {
         &self.lines
     }
 
-    /// The text the view shows.
+    /// The text the view shows. It costs the whole document.
     pub fn text(&self) -> String {
         let mut text = String::with_capacity(self.lines.iter().map(|line| line.text.len() + 1).sum());
         for (index, line) in self.lines.iter().enumerate() {
@@ -100,17 +165,19 @@ impl Projection {
         text
     }
 
-    /// Where each line starts in the text.
+    /// Where each line starts in the text, and one more entry one past the
+    /// end of the text.
     pub fn starts(&self) -> Vec<usize> {
-        let mut at = 0;
-        self.lines
-            .iter()
-            .map(|line| {
-                let start = at;
-                at += line.text.len() + 1;
-                start
-            })
-            .collect()
+        starts_of(&self.lines)
+    }
+
+    /// A place in a line, in the view's unit, for a byte offset in it.
+    pub fn place(&self, index: usize, byte: usize) -> usize {
+        let text = &self.lines[index].text;
+        match self.unit {
+            Unit::Byte => byte,
+            Unit::Utf16 => text[..byte.min(text.len())].encode_utf16().count(),
+        }
     }
 
     /// The parse of a line, for a view that styles it.
@@ -140,32 +207,51 @@ impl Projection {
         anchor: usize,
         head: usize,
     ) -> Result<Update> {
-        let mut shown = self.text();
+        let result = self.take_input(editor, from, to, insert, anchor, head);
+        if result.is_err() {
+            self.stale = true;
+        }
+        result?;
+        Ok(self.catch_up(editor))
+    }
+
+    fn take_input(
+        &mut self,
+        editor: &mut Editor,
+        from: usize,
+        to: usize,
+        insert: &str,
+        anchor: usize,
+        head: usize,
+    ) -> Result<()> {
         let starts = self.starts();
-        if from > to || to > shown.len() || !shown.is_char_boundary(from) || !shown.is_char_boundary(to) {
+        let end = starts.last().map_or(0, |end| end.saturating_sub(1));
+        if self.lines.is_empty() || from > to || to > end {
             return Err(EditorError::InvalidRange(from..to));
         }
         let (first, start) = locate(&starts, from);
         let (last, end) = locate(&starts, to);
-        shown.replace_range(from..to, insert);
+        let start = self.unit.to_byte(&self.lines[first].text, start);
+        let end = self.unit.to_byte(&self.lines[last].text, end);
         if first == last {
             let block = self.lines[first].block.clone();
             if editor.buffer().map(|buffer| buffer.block()) != Some(&block) {
                 let caret = self.position(editor, first, start);
                 editor.select(&Selection::caret(caret))?;
             }
-            let buffer = editor.buffer().ok_or(EditorError::NoFocus)?;
-            let mut text = buffer.text().to_owned();
-            if end > text.len() || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
-                return Err(EditorError::InvalidRange(from..to));
-            }
-            text.replace_range(start..end, insert);
-            let block_start = starts[first];
-            let inside = |offset: usize| {
-                let local = offset.checked_sub(block_start).filter(|local| *local <= text.len());
-                local.filter(|local| text.is_char_boundary(*local)).unwrap_or(start + insert.len())
+            let unit = self.unit;
+            let line = &mut self.lines[first];
+            line.text.replace_range(start..end, insert);
+            line.len = unit.len(&line.text);
+            line.source = None;
+            // The selection, where the view put it in this line.
+            let line_start = starts[first];
+            let inside = |at: usize| match at.checked_sub(line_start) {
+                Some(local) if local <= line.len => unit.to_byte(&line.text, local),
+                _ => start + insert.len(),
             };
             let selection = BufferSelection { anchor: inside(anchor), head: inside(head) };
+            let text = line.text.clone();
             editor.apply_input(&InputState { text, selection, composing: None })?;
         } else {
             let selection = Selection {
@@ -173,6 +259,14 @@ impl Projection {
                 head: self.position(editor, last, end),
             };
             editor.select(&selection)?;
+            let mut text = self.lines[first].text[..start].to_owned();
+            text.push_str(insert);
+            text.push_str(&self.lines[last].text[end..]);
+            self.lines[first].len = self.unit.len(&text);
+            self.lines[first].text = text;
+            self.lines[first].source = None;
+            self.lines.drain(first + 1..=last);
+            self.stale = true;
             if insert.is_empty() {
                 editor.delete_selection()?;
             } else if insert.contains('\n') {
@@ -181,105 +275,168 @@ impl Projection {
                 editor.insert(insert)?;
             }
         }
-        Ok(self.catch_up(editor, &shown))
+        Ok(())
     }
 
     /// The view moved its selection to `anchor..head`.
     pub fn select(&mut self, editor: &mut Editor, anchor: usize, head: usize) -> Result<Update> {
-        let shown = self.text();
         let starts = self.starts();
-        if anchor > shown.len() || head > shown.len() {
+        let end = starts.last().map_or(0, |end| end.saturating_sub(1));
+        if self.lines.is_empty() || anchor > end || head > end {
             return Err(EditorError::InvalidRange(anchor..head));
         }
-        let (anchor_line, anchor_local) = locate(&starts, anchor);
-        let (head_line, head_local) = locate(&starts, head);
-        let selection = Selection {
-            anchor: self.position(editor, anchor_line, anchor_local),
-            head: self.position(editor, head_line, head_local),
+        let place = |at: usize| {
+            let (index, local) = locate(&starts, at);
+            self.position(editor, index, self.unit.to_byte(&self.lines[index].text, local))
         };
+        let selection = Selection { anchor: place(anchor), head: place(head) };
         editor.select(&selection)?;
-        Ok(self.catch_up(editor, &shown))
+        Ok(self.catch_up(editor))
     }
 
     /// Something other than the view changed the editor: a command, undo
     /// or an update from another replica.
     pub fn refresh(&mut self, editor: &Editor) -> Update {
-        let shown = self.text();
-        self.catch_up(editor, &shown)
+        self.catch_up(editor)
     }
 
-    /// Bring the lines up to date and say how the view gets from `shown`
-    /// to them.
-    fn catch_up(&mut self, editor: &Editor, shown: &str) -> Update {
-        let changes = editor.doc().take_changes();
+    /// Bring the lines up to date and say how the view gets there from
+    /// what it holds.
+    fn catch_up(&mut self, editor: &Editor) -> Update {
+        let doc_changes = editor.doc().take_changes();
         let active = editor.buffer().map(|buffer| buffer.block().clone());
-        if changes.shape != self.shape {
-            self.shape = changes.shape;
-            self.active = active;
-            self.rebuild(editor);
+        let was_active = std::mem::replace(&mut self.active, active.clone());
+        let mut changes = Vec::new();
+        if doc_changes.shape != self.shape || self.stale {
+            self.shape = doc_changes.shape;
+            self.stale = false;
+            changes.extend(self.lay_out(editor));
         } else {
-            let mut touched = changes.texts;
-            touched.extend(self.active.take());
-            touched.extend(active.clone());
-            self.active = active;
-            for block in touched {
-                if let Some(&index) = self.index.get(&block) {
-                    self.rewrite(editor, index);
+            let mut touched: Vec<usize> = doc_changes
+                .texts
+                .iter()
+                .chain(&was_active)
+                .chain(&active)
+                .filter_map(|block| self.index.get(block).copied())
+                .collect();
+            touched.sort_unstable();
+            touched.dedup();
+            let starts = self.starts();
+            // Later lines move by what earlier changes added or removed.
+            let mut shift = 0isize;
+            for index in touched {
+                let old = std::mem::take(&mut self.lines[index].text);
+                self.rewrite(editor, index);
+                let new = &self.lines[index].text;
+                if let Some((prefix, old_end, inserted)) = differ(&old, new) {
+                    let start = (starts[index] as isize + shift) as usize;
+                    let from = start + self.unit.len(&old[..prefix]);
+                    let to = start + self.unit.len(&old[..old_end]);
+                    let insert = new[inserted].to_owned();
+                    shift += self.unit.len(&insert) as isize - (to - from) as isize;
+                    changes.push(Change { from, to, insert });
                 }
             }
         }
-        let text = self.text();
+        // Debug builds and tests check the lines against the tree.
+        #[cfg(debug_assertions)]
+        {
+            let tree = editor.doc().tree();
+            let mut found = Vec::new();
+            walk(&tree.blocks, 0, 0, editor.doc().schema(), &mut found);
+            assert_eq!(found.len(), self.lines.len(), "a line for every block");
+            for ((node, info), line) in found.into_iter().zip(&self.lines) {
+                let shown = self.text_of(editor, &node.id, &info, node.text.clone()).0;
+                assert_eq!(shown, line.text, "the line of {:?} is what the block shows", info.kind);
+            }
+        }
         let (anchor, head) = self.selection(editor);
-        Update { changes: diff(shown, &text).into_iter().collect(), anchor, head }
+        Update { changes, anchor, head }
     }
 
-    /// Lay the lines out again from the tree, keeping the text of every
-    /// line whose block did not change.
-    fn rebuild(&mut self, editor: &Editor) {
+    /// Lay the lines out again from the tree. A line whose block did not
+    /// change keeps its text. Returns how the view's text changes.
+    fn lay_out(&mut self, editor: &Editor) -> Option<Change> {
         let tree = editor.doc().tree();
         let mut found = Vec::new();
         walk(&tree.blocks, 0, 0, editor.doc().schema(), &mut found);
-        let mut old: HashMap<BlockId, Line> =
-            self.lines.drain(..).map(|line| (line.block.clone(), line)).collect();
-        let mut stale = Vec::new();
+        let active = editor.buffer().map(|buffer| buffer.block());
+        // The old line each new one keeps, if any.
+        let kept: Vec<Option<usize>> = found
+            .iter()
+            .map(|(node, info)| {
+                let &index = self.index.get(&node.id)?;
+                let line = self.lines.get(index).filter(|line| line.block == node.id)?;
+                let same = line.source.as_ref() == Some(&node.text) && &line.info == info;
+                (same && active != Some(&node.id)).then_some(index)
+            })
+            .collect();
+        // Kept lines at the same place at both ends hold the same text, so
+        // only the lines between them are compared.
+        let old_len = self.lines.len();
+        let prefix = kept.iter().enumerate().take_while(|(at, kept)| **kept == Some(*at)).count();
+        let room = old_len.min(found.len()) - prefix;
+        let suffix = kept
+            .iter()
+            .rev()
+            .enumerate()
+            .take(room)
+            .take_while(|(back, kept)| **kept == Some(old_len - 1 - back))
+            .count();
+        let old_middle: Vec<Line> = self.lines[prefix..old_len - suffix].to_vec();
+        let starts = self.starts();
+
+        let mut old: Vec<Option<Line>> = std::mem::take(&mut self.lines).into_iter().map(Some).collect();
         self.lines = found
             .into_iter()
-            .enumerate()
-            .map(|(index, (node, info))| match old.remove(&node.id) {
-                // The line of the block with the caret has no source and is
-                // always written again.
-                Some(line) if line.source.as_ref() == Some(&node.text) && line.info == info => line,
-                _ => {
-                    stale.push(index);
-                    Line { block: node.id.clone(), text: String::new(), info, source: None }
+            .zip(kept)
+            .map(|((node, info), kept)| match kept.and_then(|index| old[index].take()) {
+                Some(line) => line,
+                None => {
+                    // The tree's text shares its storage with the next
+                    // tree's, so the next comparison is a pointer check.
+                    let (text, source) = self.text_of(editor, &node.id, &info, node.text.clone());
+                    let len = self.unit.len(&text);
+                    Line { block: node.id.clone(), text, len, info, source }
                 }
             })
             .collect();
-        self.index = self.lines.iter().enumerate().map(|(index, line)| (line.block.clone(), index)).collect();
-        for index in stale {
-            self.rewrite(editor, index);
-        }
+        self.index = index_of(&self.lines);
+        let new_middle = &self.lines[prefix..self.lines.len() - suffix];
+        middle_diff(&old_middle, new_middle, prefix, suffix, &starts, self.unit)
     }
 
     /// Write one line again from the editor.
     fn rewrite(&mut self, editor: &Editor, index: usize) {
-        let line = &mut self.lines[index];
-        if let Some(buffer) = editor.buffer().filter(|buffer| buffer.block() == &line.block) {
-            line.text = buffer.text().to_owned();
-            line.source = None;
-            return;
-        }
+        let line = &self.lines[index];
         let content = editor.doc().inline(&line.block).unwrap_or_default();
-        let text = text_kind(editor.doc().schema(), &line.info.kind);
-        line.text = match text {
-            TextKind::None => String::new(),
-            TextKind::Plain => content.plain_text(),
-            TextKind::Rich => write(&content, false, line.info.level, editor.syntax()),
-        };
-        line.source = Some(content);
+        let (text, source) = self.text_of(editor, &line.block, &line.info, content);
+        let len = self.unit.len(&text);
+        let line = &mut self.lines[index];
+        (line.text, line.source, line.len) = (text, source, len);
     }
 
-    /// The document position of a place in a line.
+    /// The text of a block's line: its buffer while it has the caret, else
+    /// what its buffer would start with, and what that was written from.
+    fn text_of(
+        &self,
+        editor: &Editor,
+        block: &BlockId,
+        info: &LineInfo,
+        content: Inline,
+    ) -> (String, Option<Inline>) {
+        if let Some(buffer) = editor.buffer().filter(|buffer| buffer.block() == block) {
+            return (buffer.text().to_owned(), None);
+        }
+        let text = match text_kind(editor.doc().schema(), &info.kind) {
+            TextKind::None => String::new(),
+            TextKind::Plain => content.plain_text(),
+            TextKind::Rich => write(&content, false, info.level, editor.syntax()),
+        };
+        (text, Some(content))
+    }
+
+    /// The document position of a byte offset in a line.
     fn position(&self, editor: &Editor, index: usize, local: usize) -> Position {
         let line = &self.lines[index];
         if let Some(buffer) = editor.buffer().filter(|buffer| buffer.block() == &line.block) {
@@ -295,16 +452,14 @@ impl Projection {
         let starts = self.starts();
         let Some(&head_line) = self.index.get(buffer.block()) else { return (0, 0) };
         let own = buffer.selection();
-        let head = starts[head_line] + own.head;
+        let head = starts[head_line] + self.place(head_line, own.head);
         let anchor = if selection.anchor.block == selection.head.block {
-            starts[head_line] + own.anchor
+            starts[head_line] + self.place(head_line, own.anchor)
         } else {
             self.index.get(&selection.anchor.block).map_or(head, |&index| {
-                let local = self
-                    .parsed(editor, index)
-                    .map
-                    .to_buffer(selection.anchor.offset, selection.anchor.affinity);
-                starts[index] + local
+                let anchor = &selection.anchor;
+                let local = self.parsed(editor, index).map.to_buffer(anchor.offset, anchor.affinity);
+                starts[index] + self.place(index, local)
             })
         };
         (anchor, head)
@@ -315,9 +470,25 @@ fn text_kind(schema: &Schema, kind: &str) -> TextKind {
     schema.spec(kind).text
 }
 
+fn index_of(lines: &[Line]) -> HashMap<BlockId, usize> {
+    lines.iter().enumerate().map(|(index, line)| (line.block.clone(), index)).collect()
+}
+
+fn starts_of(lines: &[Line]) -> Vec<usize> {
+    let mut starts = Vec::with_capacity(lines.len() + 1);
+    let mut at = 0;
+    starts.push(0);
+    for line in lines {
+        at += line.len + 1;
+        starts.push(at);
+    }
+    starts
+}
+
 /// The line a place in the text is on, and the place within it.
 fn locate(starts: &[usize], offset: usize) -> (usize, usize) {
-    let index = starts.partition_point(|start| *start <= offset).saturating_sub(1);
+    let lines = starts.len().saturating_sub(1);
+    let index = starts[..lines].partition_point(|start| *start <= offset).saturating_sub(1);
     (index, offset - starts.get(index).copied().unwrap_or(0))
 }
 
@@ -360,9 +531,38 @@ fn walk<'a>(
     }
 }
 
-/// The one stretch in which two texts differ, as a change from `old` to
-/// `new`.
-fn diff(old: &str, new: &str) -> Option<Change> {
+/// The change in the text between the `prefix` lines that stayed at the
+/// start and the `suffix` lines that stayed at the end, character by
+/// character. `starts` are those of the old lines.
+fn middle_diff(
+    old: &[Line],
+    new: &[Line],
+    prefix: usize,
+    suffix: usize,
+    starts: &[usize],
+    unit: Unit,
+) -> Option<Change> {
+    // Each line in between brings the line break that joins it to its
+    // neighbors: the one after it when lines follow, else the one before.
+    let (start, region): (usize, fn(&[Line]) -> String) = if suffix > 0 {
+        (starts[prefix], |lines| lines.iter().map(|line| format!("{}\n", line.text)).collect())
+    } else if prefix > 0 {
+        (starts[prefix] - 1, |lines| lines.iter().map(|line| format!("\n{}", line.text)).collect())
+    } else {
+        (0, |lines| lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n"))
+    };
+    let (old_region, new_region) = (region(old), region(new));
+    let (common, old_end, inserted) = differ(&old_region, &new_region)?;
+    Some(Change {
+        from: start + unit.len(&old_region[..common]),
+        to: start + unit.len(&old_region[..old_end]),
+        insert: new_region[inserted].to_owned(),
+    })
+}
+
+/// The one stretch in which two texts differ: where it starts, where it
+/// ends in `old` and where it is in `new`, in bytes.
+fn differ(old: &str, new: &str) -> Option<(usize, usize, Range<usize>)> {
     if old == new {
         return None;
     }
@@ -375,8 +575,7 @@ fn diff(old: &str, new: &str) -> Option<Change> {
     while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) {
         suffix -= 1;
     }
-    let Range { start, end } = prefix..new.len() - suffix;
-    Some(Change { from: prefix, to: old.len() - suffix, insert: new[start..end].to_owned() })
+    Some((prefix, old.len() - suffix, prefix..new.len() - suffix))
 }
 
 #[cfg(test)]
@@ -388,17 +587,27 @@ mod tests {
     /// checking after every step that it holds the projection's text.
     struct View {
         text: String,
+        unit: Unit,
         selection: (usize, usize),
     }
 
     impl View {
         fn open(projection: &Projection) -> Self {
-            View { text: projection.text(), selection: (0, 0) }
+            View { text: projection.text(), unit: projection.unit(), selection: (0, 0) }
+        }
+
+        fn byte(&self, at: usize) -> usize {
+            self.unit.to_byte(&self.text, at)
+        }
+
+        fn len(&self) -> usize {
+            self.unit.len(&self.text)
         }
 
         fn apply(&mut self, update: Update, projection: &Projection) {
             for change in update.changes {
-                self.text.replace_range(change.from..change.to, &change.insert);
+                let range = self.byte(change.from)..self.byte(change.to);
+                self.text.replace_range(range, &change.insert);
             }
             self.selection = (update.anchor, update.head);
             assert_eq!(self.text, projection.text(), "the view holds the projection");
@@ -407,8 +616,9 @@ mod tests {
         /// Type over the selection, the way a text field does.
         fn typed(&mut self, editor: &mut Editor, projection: &mut Projection, insert: &str) {
             let (from, to) = (self.selection.0.min(self.selection.1), self.selection.0.max(self.selection.1));
-            self.text.replace_range(from..to, insert);
-            let caret = from + insert.len();
+            let range = self.byte(from)..self.byte(to);
+            self.text.replace_range(range, insert);
+            let caret = from + self.unit.len(insert);
             let update = projection.input(editor, from, to, insert, caret, caret).unwrap();
             self.apply(update, projection);
         }
@@ -420,8 +630,12 @@ mod tests {
     }
 
     fn open(scenario: &str) -> (Editor, Projection, View) {
+        open_in(scenario, Unit::Byte)
+    }
+
+    fn open_in(scenario: &str, unit: Unit) -> (Editor, Projection, View) {
         let editor = load(scenario);
-        let mut projection = Projection::new(&editor);
+        let mut projection = Projection::new(&editor, unit);
         let mut view = View::open(&projection);
         let update = projection.refresh(&editor);
         view.apply(update, &projection);
@@ -510,7 +724,7 @@ mod tests {
     fn arb_step() -> impl proptest::strategy::Strategy<Value = Step> {
         use proptest::prelude::*;
         prop_oneof![
-            4 => proptest::sample::select(vec!["a", "é", " ", "*", "**", "_", "[", "]", "(", "#", "- ", "\n", "`", ""])
+            4 => proptest::sample::select(vec!["a", "é", "😀", " ", "*", "**", "_", "[", "]", "(", "#", "- ", "\n", "`", ""])
                 .prop_map(|text| Step::Type(text.to_owned())),
             2 => (0usize..200, 0usize..200).prop_map(|(anchor, head)| Step::Select(anchor, head)),
             1 => Just(Step::Enter),
@@ -518,13 +732,11 @@ mod tests {
         ]
     }
 
-    /// The nearest place on a character at or before `at`.
-    fn place(text: &str, at: usize) -> usize {
-        let mut at = at % (text.len() + 1);
-        while !text.is_char_boundary(at) {
-            at -= 1;
-        }
-        at
+    /// The nearest place on a character at or before `at`, in the view's
+    /// unit.
+    fn place(view: &View, at: usize) -> usize {
+        let byte = view.byte(at % (view.len() + 1));
+        view.unit.len(&view.text[..byte])
     }
 
     proptest::proptest! {
@@ -533,13 +745,17 @@ mod tests {
         /// Whatever the view does, it holds the projection's text after
         /// every answer, and every line reads back as its block.
         #[test]
-        fn the_view_always_holds_the_projection(steps in proptest::collection::vec(arb_step(), 1..40)) {
-            let (mut editor, mut projection, mut view) = open("a **b**|\n\n- c\n  - d\n\n# e");
+        fn the_view_always_holds_the_projection(
+            steps in proptest::collection::vec(arb_step(), 1..40),
+            utf16 in proptest::prelude::any::<bool>(),
+        ) {
+            let unit = if utf16 { Unit::Utf16 } else { Unit::Byte };
+            let (mut editor, mut projection, mut view) = open_in("a **b**|\n\n- c\n  - d\n\n# e", unit);
             for step in steps {
                 match step {
                     Step::Type(text) => view.typed(&mut editor, &mut projection, &text),
                     Step::Select(anchor, head) => {
-                        let (anchor, head) = (place(&view.text, anchor), place(&view.text, head));
+                        let (anchor, head) = (place(&view, anchor), place(&view, head));
                         view.select(&mut editor, &mut projection, anchor, head);
                     }
                     Step::Enter => {
@@ -566,8 +782,19 @@ mod tests {
 
     #[test]
     fn the_diff_keeps_characters_whole() {
-        assert_eq!(diff("aé", "aè"), Some(Change { from: 1, to: 3, insert: "è".to_owned() }));
-        assert_eq!(diff("abc", "abc"), None);
-        assert_eq!(diff("aaa", "aa"), Some(Change { from: 2, to: 3, insert: String::new() }));
+        assert_eq!(differ("aé", "aè"), Some((1, 3, 1..3)));
+        assert_eq!(differ("abc", "abc"), None);
+        assert_eq!(differ("aaa", "aa"), Some((2, 3, 2..2)));
+    }
+
+    #[test]
+    fn a_view_in_utf16_counts_an_emoji_as_two() {
+        let (mut editor, mut projection, mut view) = open_in("😀 a|\n\nb", Unit::Utf16);
+        view.select(&mut editor, &mut projection, 4, 4);
+        view.typed(&mut editor, &mut projection, "(");
+        assert_eq!((view.text.as_str(), view.selection), ("😀 a()\nb", (5, 5)));
+        view.select(&mut editor, &mut projection, 8, 8);
+        view.typed(&mut editor, &mut projection, "c");
+        assert_eq!((view.text.as_str(), view.selection), ("😀 a()\nbc", (9, 9)));
     }
 }
