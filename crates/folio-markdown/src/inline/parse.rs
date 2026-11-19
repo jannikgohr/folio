@@ -38,6 +38,9 @@ pub enum ConstructKind {
     /// A character reference such as `&amp;`. Its whole source is the
     /// marker and it stands for one character.
     Entity,
+    /// The `#`s and the space in front of a heading's text. The prefix is
+    /// the marker and the whole heading is the range.
+    HeadingPrefix,
 }
 
 /// A piece of syntax in the buffer. The view shows a construct's markers
@@ -132,6 +135,32 @@ impl Syntax {
     /// Parse inline content from a file, see [`parse_inline_with`].
     pub fn parse_inline_with(&self, src: &str, refs: &LinkRefs) -> ParsedInline {
         parse(src, refs, self)
+    }
+
+    /// Parse the source of a heading: one to six `#`, a space and the
+    /// inline text. Returns the level and the parse, with offsets counted
+    /// from the first `#`, or `None` when the source has no such prefix.
+    pub fn parse_heading(&self, src: &str) -> Option<(u8, ParsedInline)> {
+        let level = src.bytes().take_while(|b| *b == b'#').count();
+        if !(1..=6).contains(&level) || src.as_bytes().get(level) != Some(&b' ') {
+            return None;
+        }
+        let prefix = level + 1;
+        let mut parsed = self.parse_inline(&src[prefix..]);
+        for unit in &mut parsed.map.units {
+            unit.src = unit.src.start + prefix..unit.src.end + prefix;
+        }
+        parsed.map.buffer_len += prefix;
+        for construct in &mut parsed.constructs {
+            construct.range = construct.range.start + prefix..construct.range.end + prefix;
+            for marker in &mut construct.markers {
+                *marker = marker.start + prefix..marker.end + prefix;
+            }
+        }
+        let markers = std::iter::once(0..prefix).collect();
+        let heading = Construct { kind: ConstructKind::HeadingPrefix, range: 0..src.len(), markers };
+        parsed.constructs.insert(0, heading);
+        Some((level as u8, parsed))
     }
 }
 

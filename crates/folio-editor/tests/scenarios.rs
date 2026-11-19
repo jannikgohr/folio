@@ -726,8 +726,8 @@ mod random {
     use std::sync::Arc;
 
     use folio_editor::{Editor, Selection};
-    use folio_markdown::parse_inline;
-    use folio_model::{Affinity, Doc, Position, Schema, TextKind};
+    use folio_markdown::{Syntax, attr, parse_inline};
+    use folio_model::{Affinity, AttrValue, Doc, Position, Schema, TextKind, kind};
     use proptest::prelude::*;
 
     use super::{Key, load, press};
@@ -803,8 +803,17 @@ mod random {
             let kind = doc.kind(buffer.block()).unwrap_or_default();
             if doc.schema().spec(&kind).text == TextKind::Rich {
                 let stored = doc.inline(buffer.block());
+                // A heading's buffer starts with the prefix of its level.
+                let (level, parsed) = match Syntax::standard().parse_heading(buffer.text()) {
+                    Some((level, parsed)) if kind == kind::HEADING => (Some(level), parsed),
+                    _ => (None, parse_inline(buffer.text())),
+                };
+                if kind == kind::HEADING {
+                    let stored = doc.attr(buffer.block(), attr::LEVEL);
+                    prop_assert_eq!(level.map(|level| AttrValue::Int(level.into())), stored);
+                }
                 prop_assert_eq!(
-                    Some(parse_inline(buffer.text()).content),
+                    Some(parsed.content),
                     stored,
                     "buffer {:?} of a {} with {:?}",
                     buffer.text(),

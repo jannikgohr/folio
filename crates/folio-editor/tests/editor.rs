@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
+use folio_editor::scenario::{load, show};
 use folio_editor::{BufferSelection, Editor, EditorError, Refresh};
-use folio_markdown::parse_inline;
+use folio_markdown::{attr, parse_inline};
 use folio_model::{
-    Affinity, BlockId, Doc, Inline, MarkValue, Marks, NewBlock, Origin, Parent, Position, Schema, UnitKind,
-    kind, mark,
+    Affinity, AttrValue, BlockId, Doc, Inline, MarkValue, Marks, NewBlock, Origin, Parent, Position, Schema,
+    UnitKind, kind, mark,
 };
 use proptest::prelude::*;
 
@@ -115,6 +116,66 @@ fn the_caret_opens_on_the_side_its_affinity_names() {
     assert_eq!(open(2, Affinity::After), 4, "inside the bold");
     assert_eq!(open(3, Affinity::Before), 5);
     assert_eq!(open(3, Affinity::After), 7);
+}
+
+/// The kind of the block with the caret and its level, if it has one.
+fn heading(editor: &Editor) -> (String, Option<AttrValue>) {
+    let block = editor.buffer().expect("a block has the caret").block();
+    (editor.doc().kind(block).unwrap(), editor.doc().attr(block, attr::LEVEL))
+}
+
+#[test]
+fn a_heading_keeps_its_prefix_in_the_buffer() {
+    let mut editor = load("## |Title");
+    assert_eq!(text(&editor), "## Title");
+    assert_eq!(selection(&editor), BufferSelection::caret(3));
+    assert_eq!(editor.buffer().unwrap().content_start(), 3);
+
+    // One `#` more raises the level, one less lowers it.
+    editor.set_selection(BufferSelection::caret(0)).unwrap();
+    editor.insert("#").unwrap();
+    assert_eq!(
+        (text(&editor), heading(&editor)),
+        ("### Title", (kind::HEADING.to_owned(), Some(AttrValue::Int(3))))
+    );
+    editor.backspace().unwrap();
+    editor.set_selection(BufferSelection::caret(2)).unwrap();
+    editor.backspace().unwrap();
+    assert_eq!(
+        (text(&editor), heading(&editor)),
+        ("# Title", (kind::HEADING.to_owned(), Some(AttrValue::Int(1))))
+    );
+
+    // Without its prefix the heading is a paragraph, and undo brings both
+    // back.
+    editor.set_selection(BufferSelection { anchor: 0, head: 2 }).unwrap();
+    editor.backspace().unwrap();
+    assert_eq!((text(&editor), heading(&editor)), ("Title", (kind::PARAGRAPH.to_owned(), None)));
+    assert_eq!(show(&editor).trim_end(), "|Title");
+    assert!(editor.undo());
+    assert_eq!(
+        (text(&editor), heading(&editor)),
+        ("# Title", (kind::HEADING.to_owned(), Some(AttrValue::Int(1))))
+    );
+
+    // Seven are no prefix.
+    let mut editor = load("###### |a");
+    editor.set_selection(BufferSelection::caret(0)).unwrap();
+    editor.insert("#").unwrap();
+    assert_eq!(heading(&editor), (kind::PARAGRAPH.to_owned(), None));
+    assert_eq!(show(&editor).trim_end(), "#|###### a");
+}
+
+#[test]
+fn a_new_level_from_elsewhere_rebuilds_the_prefix() {
+    let mut editor = load("## Ti|tle");
+    let block = editor.buffer().unwrap().block().clone();
+    editor.edit(Origin::Remote, |edit| edit.set_attr(&block, attr::LEVEL, Some(AttrValue::Int(4)))).unwrap();
+    assert_eq!(text(&editor), "#### Title");
+    assert_eq!(selection(&editor), BufferSelection::caret(7));
+    editor.edit(Origin::Remote, |edit| edit.set_kind(&block, kind::PARAGRAPH)).unwrap();
+    assert_eq!(text(&editor), "Title");
+    assert_eq!(editor.buffer().unwrap().content_start(), 0);
 }
 
 #[test]

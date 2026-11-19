@@ -309,6 +309,16 @@ impl Doc {
         }
     }
 
+    /// One attribute of one block.
+    pub fn attr(&self, id: &BlockId, key: &str) -> Option<AttrValue> {
+        let txn = self.ydoc.transact();
+        let Some(Out::YMap(map)) = self.blocks.get(&txn, id.as_str()) else { return None };
+        match map.get(&txn, &format!("{ATTR_PREFIX}{key}")) {
+            Some(Out::Any(any)) => attr_from_any(&any),
+            _ => None,
+        }
+    }
+
     pub fn contains(&self, id: &BlockId) -> bool {
         self.blocks.contains_key(&self.ydoc.transact(), id.as_str())
     }

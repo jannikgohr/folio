@@ -130,9 +130,12 @@ impl Editor {
             });
             let kind = self.doc.kind(buffer.block()).unwrap_or_default();
             let rich = self.doc.schema().spec(&kind).text == folio_model::TextKind::Rich;
-            (open && rich && !in_code)
-                .then(|| find_trigger(buffer.text(), selection.head))
+            // The prefix of a heading belongs to no trigger.
+            let from = buffer.content_start();
+            (open && rich && !in_code && selection.head >= from)
+                .then(|| find_trigger(&buffer.text()[from..], selection.head - from))
                 .flatten()
+                .map(|trigger| Trigger { start: trigger.start + from, end: trigger.end + from, ..trigger })
                 // A cell of a table stays a cell.
                 .filter(|trigger| trigger.kind != TriggerKind::Slash || kind != folio_model::kind::TABLE_CELL)
                 .map(|trigger| (buffer.block().clone(), trigger))

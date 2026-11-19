@@ -67,6 +67,12 @@ impl Syntax {
     pub fn serialize_inline(&self, content: &Inline) -> String {
         serialize(content, None, self)
     }
+
+    /// Write a heading as [`Syntax::parse_heading`] reads it. A level
+    /// outside one to six is written as the nearest one.
+    pub fn serialize_heading(&self, level: u8, content: &Inline) -> String {
+        format!("{} {}", "#".repeat(level.clamp(1, 6).into()), self.serialize_inline(content))
+    }
 }
 
 fn parse_inline(text: &str, syntax: &Syntax) -> ParsedInline {
