@@ -157,11 +157,16 @@ impl Doc {
         let blocks = ydoc.get_or_insert_map(BLOCKS);
         let root = ydoc.get_or_insert_array(ROOT);
         // Changes join the open undo group until `close_undo_group`. The
-        // editor decides where groups end, a timer does not.
+        // editor decides where groups end, a timer does not, so the clock
+        // is a constant. Yrs has no system clock on Wasm, and it joins a
+        // change to the group only after a change stamped above zero.
         let mut undo = UndoManager::with_options(yrs::undo::Options {
             capture_timeout_millis: u64::MAX,
             tracked_origins: [yrs::Origin::from(Origin::Local.as_str())].into(),
-            ..Default::default()
+            capture_transaction: None,
+            timestamp: Arc::new(|| 1),
+            init_undo_stack: Vec::new(),
+            init_redo_stack: Vec::new(),
         });
         undo.expand_scope(&ydoc, &blocks);
         undo.expand_scope(&ydoc, &root);
