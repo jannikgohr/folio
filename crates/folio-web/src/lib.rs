@@ -7,7 +7,6 @@
 //! offset is converted against the text it belongs to.
 
 use folio_editor::{Change, Editor, Look, Projection, Syntax, Update, decorate};
-use folio_markdown::attr;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
@@ -145,6 +144,18 @@ impl Session {
             _ => return Err(format!("no command {name}")),
         };
         done.map_err(|error| error.to_string())?;
+        let update = self.projection.refresh(&self.editor);
+        self.answer(update)
+    }
+
+    /// Tick or untick the task whose text holds `at`.
+    pub fn toggle_task(&mut self, at: usize) -> Result<ViewUpdate, String> {
+        let at = to_byte(&self.text, at);
+        let starts = self.projection.starts();
+        let index = starts.partition_point(|start| *start <= at).saturating_sub(1);
+        let block = self.projection.lines().get(index).map(|line| line.block.clone());
+        let block = block.ok_or_else(|| format!("no block at {at}"))?;
+        self.editor.toggle_task(&block).map_err(|error| error.to_string())?;
         let update = self.projection.refresh(&self.editor);
         self.answer(update)
     }
@@ -340,6 +351,11 @@ impl FolioEditor {
         js(self.0.paste(markdown))
     }
 
+    #[wasm_bindgen(js_name = toggleTask)]
+    pub fn toggle_task(&mut self, at: usize) -> Result<JsValue, JsError> {
+        js(self.0.toggle_task(at))
+    }
+
     pub fn copy(&self) -> String {
         self.0.copy()
     }
@@ -368,13 +384,6 @@ impl FolioEditor {
     pub fn holds(&self, text: &str) -> bool {
         self.0.text() == text
     }
-}
-
-/// The attributes the view reads, so the package needs no second copy of
-/// their names.
-#[wasm_bindgen(js_name = attrNames)]
-pub fn attr_names() -> Vec<String> {
-    [attr::LEVEL, attr::ORDERED, attr::START, attr::CHECKED].map(str::to_owned).to_vec()
 }
 
 #[cfg(test)]
@@ -410,6 +419,13 @@ mod tests {
         assert_eq!(kinds, [("heading", true), ("list_item", false)]);
         let looks: Vec<_> = view.decorations.iter().map(|decoration| decoration.look).collect();
         assert_eq!(looks, ["marker", "hidden", "mark", "hidden"]);
+    }
+
+    #[test]
+    fn a_task_ticks_by_a_place_in_its_text() {
+        let mut session = Session::open("a\n\n- [ ] b");
+        session.toggle_task(3).unwrap();
+        assert_eq!(session.markdown(), "a\n\n- [x] b\n");
     }
 
     #[test]
