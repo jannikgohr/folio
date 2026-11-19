@@ -1,0 +1,56 @@
+//! What the web view costs on a note of one megabyte: opening it, a typed
+//! character and Enter, through the session and its offsets in UTF-16.
+//! `--check` fails when a key costs more than its budget.
+
+use std::time::{Duration, Instant};
+
+use folio_web::Session;
+
+fn large_note() -> String {
+    let mut note = String::new();
+    let mut n = 0;
+    while note.len() < 1_000_000 {
+        note.push_str(&format!(
+            "## Section {n}\n\nA paragraph with **bold** and a [link](https://example.com/{n}), long enough to wrap around once on a narrow screen.\n\n- An item\n  - A nested item\n- [ ] A task\n\n"
+        ));
+        n += 1;
+    }
+    note
+}
+
+fn median(mut times: Vec<Duration>) -> Duration {
+    times.sort();
+    times[times.len() / 2]
+}
+
+fn main() {
+    let check = std::env::args().any(|arg| arg == "--check");
+    let note = large_note();
+    let started = Instant::now();
+    let mut session = Session::open(&note);
+    let open = started.elapsed();
+
+    let units = session.text().encode_utf16().count();
+    let middle = units / 2;
+    session.select(middle, middle).unwrap();
+    let mut keys = Vec::new();
+    for _ in 0..50 {
+        let update = session.select(middle, middle).unwrap();
+        let at = update.head;
+        let started = Instant::now();
+        session.input(at, at, "x", at + 1, at + 1).unwrap();
+        keys.push(started.elapsed());
+    }
+    let mut enters = Vec::new();
+    for _ in 0..10 {
+        let started = Instant::now();
+        session.command("enter").unwrap();
+        enters.push(started.elapsed());
+    }
+    let (key, enter) = (median(keys), median(enters));
+    println!("open {open:?}, key {key:?}, enter {enter:?}");
+    if check && (key > Duration::from_millis(2) || enter > Duration::from_millis(20)) {
+        eprintln!("too slow: a key may cost 2 ms and Enter 20 ms");
+        std::process::exit(1);
+    }
+}
