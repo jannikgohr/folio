@@ -54,3 +54,29 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p folio-web --target wasm32-unknown-unknown
+
+  # The CodeMirror package, against the core built as Wasm.
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/folio-codemirror
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: packages/folio-codemirror/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:wasm
+      - run: pnpm check
+      - run: pnpm test
