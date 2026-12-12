@@ -125,6 +125,24 @@ impl Editor {
         self.paste(&markdown)
     }
 
+    /// Move what is selected to `target`, as one step for undo. This is
+    /// what dragging a picture or selected text does. A target inside the
+    /// selection moves nothing. Returns whether anything moved.
+    pub fn move_selection_to(&mut self, target: &folio_model::Position) -> Result<bool, EditorError> {
+        if !self.has_range() {
+            return Ok(false);
+        }
+        let markdown = self.selected_markdown();
+        let sticky = self.doc.stick(target)?;
+        self.one_step(|editor| {
+            editor.delete_selection()?;
+            let Some(target) = editor.doc.resolve(&sticky) else { return Ok(false) };
+            editor.focus(&target)?;
+            editor.paste(&markdown)?;
+            Ok(true)
+        })
+    }
+
     /// Keep a file with the host and put it at the caret as an image.
     /// Returns whether the host kept it.
     pub fn insert_asset(

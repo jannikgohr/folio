@@ -461,6 +461,12 @@ impl Projection {
         (text, Some(content))
     }
 
+    /// The document position of a place in the view's text.
+    pub fn position_at(&self, editor: &Editor, at: usize) -> Position {
+        let (index, local) = self.locate(at);
+        self.position(editor, index, local)
+    }
+
     /// The document position of a byte offset in a line.
     fn position(&self, editor: &Editor, index: usize, local: usize) -> Position {
         let line = &self.lines[index];

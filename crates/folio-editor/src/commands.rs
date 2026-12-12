@@ -120,7 +120,7 @@ impl Editor {
         Ok((position.block, position.offset))
     }
 
-    fn has_range(&self) -> bool {
+    pub(crate) fn has_range(&self) -> bool {
         self.selection().is_some_and(|selection| !selection.is_caret())
     }
 
