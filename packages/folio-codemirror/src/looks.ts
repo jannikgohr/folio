@@ -14,7 +14,7 @@ import {
   WidgetType
 } from '@codemirror/view';
 import { applyAnswer, type CoreBlock, type CoreDecoration, type FolioCore } from './core';
-import type { FolioHost } from './host';
+import type { Drawn, FolioHost } from './host';
 
 /** Draw again, after something the decorations depend on arrived, such as
  *  a language for highlighting. */
@@ -139,6 +139,8 @@ export class Formula extends WidgetType {
   }
 }
 
+const drawn = new WeakMap<HTMLElement, Promise<Drawn>>();
+
 /** A Mermaid diagram. It shows under its source while the caret is in
  *  it. */
 export class Diagram extends WidgetType {
@@ -157,10 +159,13 @@ export class Diagram extends WidgetType {
     element.className = 'cm-folio-diagram';
     uncheck(element);
     if (this.preview) element.classList.add('cm-folio-preview');
-    if (this.source.trim()) void this.host.renderDiagram(this.source, element);
+    if (this.source.trim()) drawn.set(element, Promise.resolve(this.host.renderDiagram(this.source, element)));
     else element.textContent = 'Empty diagram';
     if (!this.preview) enter(view, element);
     return element;
+  }
+  destroy(dom: HTMLElement) {
+    void drawn.get(dom)?.then((stop) => stop?.());
   }
   get estimatedHeight() {
     return 160;

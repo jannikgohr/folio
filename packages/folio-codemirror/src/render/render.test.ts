@@ -13,9 +13,15 @@ describe('the default renderers', () => {
     expect(highlight('no-such-language', 'x', ready)).toEqual([]);
   });
 
-  it('draw a Mermaid diagram with pele', async () => {
+  it('draw a Mermaid diagram with pele that fits its column', async () => {
     const element = document.createElement('div');
-    await renderDiagram('flowchart LR\n  A --> B', element);
-    expect(element.querySelector('svg')).not.toBeNull();
+    Object.defineProperty(element, 'clientWidth', { value: 300 });
+    document.body.append(element);
+    const stop = await renderDiagram(
+      'sequenceDiagram\n  participant a as station : WeatherStation\n  participant b as display : CurrentConditionsDisplay\n  a->>b: update(temperature=20.0, humidity=65.0, pressure=1013.2)',
+      element
+    );
+    expect(Number(element.querySelector('svg')!.getAttribute('width'))).toBeLessThanOrEqual(300);
+    stop();
   });
 });
