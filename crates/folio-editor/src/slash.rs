@@ -29,7 +29,7 @@ pub enum BlockCommand {
 }
 
 /// The built-in items whose label or other names match the query.
-pub(crate) fn items(query: &str) -> Vec<CompletionItem> {
+pub fn slash_items(query: &str) -> Vec<CompletionItem> {
     let turn = |kind: &str, attrs: &[(&str, AttrValue)]| BlockCommand::TurnInto {
         kind: kind.to_owned(),
         attrs: attrs.iter().map(|(key, value)| ((*key).to_owned(), value.clone())).collect(),

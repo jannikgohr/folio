@@ -241,7 +241,7 @@ impl CompletionMenu {
             self.highlight = 0;
             self.items = trigger.as_ref().map_or_else(Vec::new, |trigger| {
                 let mut items = match trigger.kind {
-                    TriggerKind::Slash => crate::slash::items(&trigger.query),
+                    TriggerKind::Slash => crate::slash::slash_items(&trigger.query),
                     _ => Vec::new(),
                 };
                 items.extend(source.items(trigger.kind, &trigger.query));

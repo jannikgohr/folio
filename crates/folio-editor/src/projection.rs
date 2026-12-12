@@ -93,8 +93,9 @@ pub struct LineInfo {
 
 /// Where a table cell is: row 0 is the head. `align` is the alignment of
 /// its column, `l`, `c`, `r` or `-`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cell {
+    pub table: BlockId,
     pub row: u32,
     pub column: u32,
     pub align: char,
@@ -182,6 +183,17 @@ impl Projection {
     /// end of the text.
     pub fn starts(&self) -> Vec<usize> {
         starts_of(&self.lines)
+    }
+
+    /// The line of a block, if it has one.
+    pub fn line_of(&self, block: &BlockId) -> Option<usize> {
+        self.index.get(block).copied()
+    }
+
+    /// The line a place in the text is on, and the byte offset within it.
+    pub fn locate(&self, at: usize) -> (usize, usize) {
+        let (index, local) = locate(&self.starts(), at);
+        (index, self.unit.to_byte(&self.lines[index].text, local))
     }
 
     /// A place in a line, in the view's unit, for a byte offset in it.
@@ -564,6 +576,7 @@ fn table<'a>(node: &'a Node, info: LineInfo, out: &mut Vec<(&'a Node, LineInfo)>
     for (row, cells) in node.children.iter().enumerate() {
         for (column, cell) in cells.children.iter().enumerate() {
             let place = Cell {
+                table: node.id.clone(),
                 row: row as u32,
                 column: column as u32,
                 align: align.get(column).copied().unwrap_or('-'),
