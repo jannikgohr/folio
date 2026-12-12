@@ -8,6 +8,7 @@
  */
 import { EditorSelection, EditorState, Prec, type Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
+import { codeTheme, codeTools } from './code';
 import { applyAnswer, type FolioCore, handOver } from './core';
 import { type FolioHost, withDefaults } from './host';
 import { defaultSurfaces, surfaceTheme } from './defaults';
@@ -146,6 +147,7 @@ export interface FolioOptions {
 export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
   const host = withDefaults(options.host ?? {});
   const surfaces = { ...defaultSurfaces(), ...options.surfaces };
+  const code = codeTools(core, surfaces);
   return [
     handOver(core),
     menus(core, host, surfaces),
@@ -155,13 +157,15 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
     files(core, host),
     clipboard(core),
     lineSelection(),
-    looks(core, host),
+    looks(core, host, undefined, code.tools),
+    code.picker,
     widgets(core, host, { core, host, surfaces, passKey }),
     EditorView.lineWrapping,
     theme,
     surfaceTheme,
     menuTheme,
     tableTheme,
+    codeTheme,
     options.check
       ? EditorView.updateListener.of((update) => {
           if (update.docChanged && !core.holds(update.state.doc.toString())) {

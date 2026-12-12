@@ -354,7 +354,6 @@ function lineDecoration(block: CoreBlock, edge: string) {
     attributes['data-callout-tone'] = callout.tone;
     attributes.style += `; --folio-callout-depth: ${callout.depth}; --folio-callout-quotes: ${callout.quotes}`;
   }
-  if (block.info && edge.includes('cm-folio-first')) attributes['data-info'] = block.info.split(/\s/)[0];
   if (block.kind === 'code_block' || block.kind === 'math') {
     classes.push(skipped);
     attributes.spellcheck = 'false';
@@ -374,6 +373,9 @@ function lines(view: EditorView, block: CoreBlock, ranges: Range<Decoration>[]) 
     ranges.push(lineDecoration(block, edge).range(view.state.doc.line(number).from));
   }
 }
+
+/** Makes the buttons in the corner of a code block, by its language. */
+export type CodeTools = (language: string) => WidgetType;
 
 function highlight(
   view: EditorView,
@@ -427,7 +429,13 @@ function viewAt(core: FolioCore, from: number, to: number, base: number) {
 
 /** The decorations of the visible part of the document, from the core's
  *  view model. */
-function decorations(core: FolioCore, host: Required<FolioHost>, view: EditorView, base: number): DecorationSet {
+function decorations(
+  core: FolioCore,
+  host: Required<FolioHost>,
+  view: EditorView,
+  base: number,
+  tools: CodeTools | undefined
+): DecorationSet {
   const ranges: Range<Decoration>[] = [];
   const seen = new Set<number>();
   for (const { from, to } of view.visibleRanges) {
@@ -437,6 +445,10 @@ function decorations(core: FolioCore, host: Required<FolioHost>, view: EditorVie
       seen.add(block.from);
       lines(view, block, ranges);
       highlight(view, block, host, ranges);
+      if (tools && block.kind === 'code_block') {
+        const widget = tools(block.info?.trim().split(/\s/)[0] ?? '');
+        ranges.push(Decoration.widget({ widget, side: -1 }).range(block.from));
+      }
       if (block.checked !== undefined) {
         const box = new TaskBox(block.checked, block.from, core);
         ranges.push(Decoration.widget({ widget: box, side: -1 }).range(block.from));
@@ -499,18 +511,23 @@ function decorations(core: FolioCore, host: Required<FolioHost>, view: EditorVie
 
 /** How lines and text look. `base` is where the editor's text starts in
  *  the core's text: 0 for the document, the start of a cell for a cell's
- *  editor. */
-export function looks(core: FolioCore, host: Required<FolioHost>, base: () => number = () => 0) {
+ *  editor, which holds no code blocks and so no `tools`. */
+export function looks(
+  core: FolioCore,
+  host: Required<FolioHost>,
+  base: () => number = () => 0,
+  tools?: CodeTools
+) {
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
       constructor(view: EditorView) {
-        this.decorations = decorations(core, host, view, base());
+        this.decorations = decorations(core, host, view, base(), tools);
       }
       update(update: ViewUpdate) {
         const asked = update.transactions.some((tr) => tr.effects.some((effect) => effect.is(redraw)));
         if (update.docChanged || update.selectionSet || update.viewportChanged || asked) {
-          this.decorations = decorations(core, host, update.view, base());
+          this.decorations = decorations(core, host, update.view, base(), tools);
         }
       }
     },
@@ -568,14 +585,6 @@ export const theme = EditorView.baseTheme({
   },
   '.cm-folio-code_block.cm-folio-last, .cm-folio-block.cm-folio-math.cm-folio-last': {
     paddingBottom: '0.4em'
-  },
-  '.cm-folio-code_block.cm-folio-first[data-info]::after': {
-    content: 'attr(data-info)',
-    position: 'absolute',
-    right: '0.6em',
-    top: '0.3em',
-    fontSize: '0.75em',
-    opacity: '0.5'
   },
   // A callout is a box over the lines of its quote. Its left edge stands
   // where the quote's indentation starts.

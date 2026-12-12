@@ -112,6 +112,7 @@ export interface FolioCore {
   command(name: string): CoreUpdate;
   paste(markdown: string): CoreUpdate;
   toggleTask(at: number): CoreUpdate;
+  setCodeInfo(at: number, info: string): CoreUpdate;
   copy(): string;
   view(from: number, to: number): CoreView;
   widgets(): CoreWidget[];
