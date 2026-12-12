@@ -5,10 +5,14 @@
 //! JavaScript strings and CodeMirror count. The projection counts in them
 //! for the view, line by line.
 
-use folio_editor::{Change, Editor, EditorError, Look, Projection, Syntax, Unit, Update, decorate};
+use folio_editor::{
+    Action, Change, Editor, EditorError, Look, Match, Projection, SearchOptions, Syntax, TriggerKind, Unit,
+    Update, decorate, slash_items,
+};
+use folio_model::{Affinity, BlockId, Position, kind};
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
 /// A change to the view's text, in UTF-16 code units.
@@ -82,6 +86,59 @@ pub struct View {
     pub decorations: Vec<DecorationView>,
 }
 
+/// A menu's trigger at the caret: `wikilink`, `mention` or `slash`, what
+/// is typed behind its marker, and the stretch a picked item replaces.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TriggerView {
+    pub kind: &'static str,
+    pub query: String,
+    pub from: usize,
+    pub to: usize,
+}
+
+/// A button of the selection toolbar, by the mark it toggles.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ToolbarButton {
+    pub mark: &'static str,
+    pub label: &'static str,
+    /// All of the selection has the mark.
+    pub active: bool,
+}
+
+/// A stretch of the view's text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MatchView {
+    pub from: usize,
+    pub to: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FindOptions {
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub regex: bool,
+    pub preserve_case: bool,
+}
+
+impl From<&FindOptions> for SearchOptions {
+    fn from(options: &FindOptions) -> Self {
+        SearchOptions {
+            case_sensitive: options.case_sensitive,
+            whole_word: options.whole_word,
+            regex: options.regex,
+            preserve_case: options.preserve_case,
+        }
+    }
+}
+
+fn collect(node: &folio_model::Node, ids: &mut Vec<BlockId>) {
+    ids.push(node.id.clone());
+    for child in &node.children {
+        collect(child, ids);
+    }
+}
+
 /// The editor and its projection, in the units of JavaScript.
 pub struct Session {
     editor: Editor,
@@ -153,6 +210,11 @@ impl Session {
                 editor.redo();
                 Ok(())
             }
+            "exit" => editor.exit_block(),
+            "open_above" => editor.open_above(),
+            "move_up" => editor.move_up(),
+            "move_down" => editor.move_down(),
+            "select_all" => editor.select_all(),
             "strong" | "em" | "strike" | "code" => editor.toggle_mark(name).map(|_| ()),
             _ => return Err(format!("no command {name}")),
         };
@@ -221,9 +283,9 @@ impl Session {
                 number: info.number,
                 checked: info.checked,
                 info: info.info.clone(),
-                row: info.cell.map(|cell| cell.row),
-                column: info.cell.map(|cell| cell.column),
-                align: info.cell.map(|cell| cell.align),
+                row: info.cell.as_ref().map(|cell| cell.row),
+                column: info.cell.as_ref().map(|cell| cell.column),
+                align: info.cell.as_ref().map(|cell| cell.align),
                 active: is_active,
             });
             let parsed = self.projection.parsed(&self.editor, index);
@@ -253,35 +315,218 @@ impl Session {
         let starts = self.projection.starts();
         let active = self.editor.buffer().map(|buffer| buffer.block());
         let mut widgets: Vec<WidgetView> = Vec::new();
+        let mut table: Option<&BlockId> = None;
         for (index, line) in self.projection.lines().iter().enumerate() {
             let info = &line.info;
             let kind = match info.kind.as_str() {
-                folio_model::kind::MATH => "math",
-                folio_model::kind::CODE_BLOCK
+                kind::MATH => "math",
+                kind::CODE_BLOCK
                     if info.info.as_deref().and_then(|info| info.split_whitespace().next())
                         == Some("mermaid") =>
                 {
                     "diagram"
                 }
-                folio_model::kind::TABLE_CELL => "table",
+                kind::TABLE_CELL => "table",
                 _ => continue,
             };
             let (from, to) = (starts[index], starts[index] + line.len);
             let is_active = active == Some(&line.block);
+            let cell_of = info.cell.as_ref().map(|cell| &cell.table);
             match widgets.last_mut() {
-                Some(table)
-                    if kind == "table"
-                        && table.kind == "table"
-                        && table.to + 1 == from
-                        && info.cell.is_some_and(|cell| cell.row + cell.column > 0) =>
-                {
-                    table.to = to;
-                    table.active |= is_active;
+                Some(last) if cell_of.is_some() && cell_of == table => {
+                    last.to = to;
+                    last.active |= is_active;
                 }
                 _ => widgets.push(WidgetView { from, to, kind, active: is_active }),
             }
+            table = cell_of;
         }
         widgets
+    }
+
+    /// A place in the view's text for a place in a block's content.
+    fn place_of(&self, block: &BlockId, offset: u32, affinity: Affinity) -> Option<usize> {
+        let index = self.projection.line_of(block)?;
+        let local = self.projection.parsed(&self.editor, index).map.to_buffer(offset, affinity);
+        Some(self.projection.starts()[index] + self.projection.place(index, local))
+    }
+
+    /// The block whose line holds a place in the view's text.
+    fn block_at(&self, at: usize) -> Option<&folio_editor::Line> {
+        let (index, _) = self.projection.locate(at);
+        self.projection.lines().get(index)
+    }
+
+    /// The trigger of a menu at the caret: `[[`, `@` or `/` and what
+    /// follows it, with the stretch a picked item replaces.
+    pub fn trigger(&self) -> Option<TriggerView> {
+        let trigger = self.editor.trigger()?;
+        let index = self.projection.line_of(self.editor.buffer()?.block())?;
+        let start = self.projection.starts()[index];
+        let kind = match trigger.kind {
+            TriggerKind::Wikilink => "wikilink",
+            TriggerKind::Mention => "mention",
+            TriggerKind::Slash => "slash",
+        };
+        Some(TriggerView {
+            kind,
+            query: trigger.query,
+            from: start + self.projection.place(index, trigger.start),
+            to: start + self.projection.place(index, trigger.end),
+        })
+    }
+
+    /// The labels of the built-in slash commands that match a query.
+    pub fn slash_items(&self, query: &str) -> Vec<String> {
+        slash_items(query).into_iter().map(|item| item.label).collect()
+    }
+
+    /// Put Markdown in the place of the trigger at the caret.
+    pub fn commit_trigger(&mut self, markdown: &str) -> Result<ViewUpdate, String> {
+        let done = self.editor.commit_trigger(markdown).map(drop);
+        self.finish(done)
+    }
+
+    /// Run the built-in slash command with this label on the block of the
+    /// trigger.
+    pub fn commit_slash(&mut self, label: &str) -> Result<ViewUpdate, String> {
+        let command =
+            slash_items("").into_iter().find(|item| item.label == label).and_then(|item| match item.action {
+                Action::Command(command) => Some(command),
+                Action::Insert(_) => None,
+            });
+        let command = command.ok_or_else(|| format!("no slash command {label}"))?;
+        let done = self.editor.commit_command(&command).map(drop);
+        self.finish(done)
+    }
+
+    /// Close the menu until the caret leaves its trigger.
+    pub fn dismiss_trigger(&mut self) {
+        self.editor.dismiss_trigger();
+    }
+
+    /// The buttons of the selection toolbar, empty without a selection of
+    /// text that takes marks.
+    pub fn toolbar(&self) -> Vec<ToolbarButton> {
+        self.editor
+            .toolbar()
+            .into_iter()
+            .map(|(item, active)| ToolbarButton { mark: item.mark(), label: item.label(), active })
+            .collect()
+    }
+
+    /// The address of the link at the selection or around the caret.
+    pub fn link_href(&self) -> Option<String> {
+        self.editor.link_href()
+    }
+
+    /// Make the selection a link to `href`, change the link at the caret,
+    /// or with `None` take the link away.
+    pub fn set_link(&mut self, href: Option<&str>) -> Result<ViewUpdate, String> {
+        let done = self.editor.set_link(href).map(drop);
+        self.finish(done)
+    }
+
+    fn matches(&self, query: &str, options: &FindOptions) -> Vec<Match> {
+        self.editor.find(query, &options.into())
+    }
+
+    /// Where a query matches, in reading order.
+    pub fn find(&self, query: &str, options: &FindOptions) -> Vec<MatchView> {
+        self.matches(query, options)
+            .iter()
+            .filter_map(|found| {
+                let from = self.place_of(&found.block, found.range.start, Affinity::After)?;
+                let to = self.place_of(&found.block, found.range.end, Affinity::Before)?;
+                Some(MatchView { from, to })
+            })
+            .collect()
+    }
+
+    fn nth_match(&self, query: &str, options: &FindOptions, index: usize) -> Result<Match, String> {
+        self.matches(query, options).into_iter().nth(index).ok_or_else(|| format!("no match {index}"))
+    }
+
+    pub fn select_match(
+        &mut self,
+        query: &str,
+        options: &FindOptions,
+        index: usize,
+    ) -> Result<ViewUpdate, String> {
+        let found = self.nth_match(query, options, index)?;
+        let done = self.editor.select_match(&found);
+        self.finish(done)
+    }
+
+    pub fn replace_match(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        options: &FindOptions,
+        index: usize,
+    ) -> Result<ViewUpdate, String> {
+        let found = self.nth_match(query, options, index)?;
+        let done = self.editor.replace_match(&found, query, replacement, &options.into());
+        self.finish(done)
+    }
+
+    pub fn replace_all(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        options: &FindOptions,
+    ) -> Result<ViewUpdate, String> {
+        let done = self.editor.replace_all(query, replacement, &options.into()).map(drop);
+        self.finish(done)
+    }
+
+    /// The block a handle at a place moves: the block of its line, or the
+    /// table of a cell.
+    fn movable(&self, at: usize) -> Option<BlockId> {
+        let line = self.block_at(at)?;
+        Some(line.info.cell.as_ref().map_or(&line.block, |cell| &cell.table).clone())
+    }
+
+    /// Where the block with a handle at a place runs in the view's text,
+    /// with what is below it.
+    pub fn handle(&self, at: usize) -> Option<MatchView> {
+        let block = self.movable(at)?;
+        let tree = self.editor.doc().tree();
+        let node = tree.find(&block)?;
+        let mut ids = Vec::new();
+        collect(node, &mut ids);
+        let starts = self.projection.starts();
+        let lines: Vec<usize> = ids.iter().filter_map(|id| self.projection.line_of(id)).collect();
+        let (first, last) = (*lines.iter().min()?, *lines.iter().max()?);
+        Some(MatchView { from: starts[first], to: starts[last] + self.projection.lines()[last].len })
+    }
+
+    /// Whether the block with a handle at `at` can go in front of the block
+    /// at `target`, or behind it.
+    pub fn can_move_block(&self, at: usize, target: usize, after: bool) -> bool {
+        match (self.movable(at), self.movable(target)) {
+            (Some(block), Some(target)) => self.editor.can_move_block_to(&block, &target, after),
+            _ => false,
+        }
+    }
+
+    pub fn move_block(&mut self, at: usize, target: usize, after: bool) -> Result<ViewUpdate, String> {
+        let (Some(block), Some(target)) = (self.movable(at), self.movable(target)) else {
+            return Err(format!("no block at {at} or {target}"));
+        };
+        let done = self.editor.move_block_to(&block, &target, after).map(drop);
+        self.finish(done)
+    }
+
+    /// Select the text of the block whose line holds a place.
+    pub fn select_block(&mut self, at: usize) -> Result<ViewUpdate, String> {
+        let block =
+            self.block_at(at).map(|line| line.block.clone()).ok_or_else(|| format!("no block at {at}"))?;
+        let done = self
+            .editor
+            .focus(&Position::new(block, 0, Affinity::After))
+            .and_then(|()| self.editor.select_block());
+        self.finish(done)
     }
 
     /// Answer after the editor changed outside the view.
@@ -322,6 +567,13 @@ fn js<T: Serialize>(value: Result<T, String>) -> Result<JsValue, JsError> {
     let value = value.map_err(|error| JsError::new(&error))?;
     let serializer = serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true);
     value.serialize(&serializer).map_err(|error| JsError::new(&error.to_string()))
+}
+
+fn find_options(options: JsValue) -> Result<FindOptions, JsError> {
+    if options.is_undefined() || options.is_null() {
+        return Ok(FindOptions::default());
+    }
+    serde_wasm_bindgen::from_value(options).map_err(|error| JsError::new(&error.to_string()))
 }
 
 #[wasm_bindgen]
@@ -382,6 +634,96 @@ impl FolioEditor {
 
     pub fn widgets(&self) -> Result<JsValue, JsError> {
         js(Ok(self.0.widgets()))
+    }
+
+    pub fn trigger(&self) -> Result<JsValue, JsError> {
+        js(Ok(self.0.trigger()))
+    }
+
+    #[wasm_bindgen(js_name = slashItems)]
+    pub fn slash_items(&self, query: &str) -> Vec<String> {
+        self.0.slash_items(query)
+    }
+
+    #[wasm_bindgen(js_name = commitTrigger)]
+    pub fn commit_trigger(&mut self, markdown: &str) -> Result<JsValue, JsError> {
+        js(self.0.commit_trigger(markdown))
+    }
+
+    #[wasm_bindgen(js_name = commitSlash)]
+    pub fn commit_slash(&mut self, label: &str) -> Result<JsValue, JsError> {
+        js(self.0.commit_slash(label))
+    }
+
+    #[wasm_bindgen(js_name = dismissTrigger)]
+    pub fn dismiss_trigger(&mut self) {
+        self.0.dismiss_trigger();
+    }
+
+    pub fn toolbar(&self) -> Result<JsValue, JsError> {
+        js(Ok(self.0.toolbar()))
+    }
+
+    #[wasm_bindgen(js_name = linkHref)]
+    pub fn link_href(&self) -> Option<String> {
+        self.0.link_href()
+    }
+
+    #[wasm_bindgen(js_name = setLink)]
+    pub fn set_link(&mut self, href: Option<String>) -> Result<JsValue, JsError> {
+        js(self.0.set_link(href.as_deref()))
+    }
+
+    pub fn find(&self, query: &str, options: JsValue) -> Result<JsValue, JsError> {
+        js(Ok(self.0.find(query, &find_options(options)?)))
+    }
+
+    #[wasm_bindgen(js_name = selectMatch)]
+    pub fn select_match(&mut self, query: &str, options: JsValue, index: usize) -> Result<JsValue, JsError> {
+        let options = find_options(options)?;
+        js(self.0.select_match(query, &options, index))
+    }
+
+    #[wasm_bindgen(js_name = replaceMatch)]
+    pub fn replace_match(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        options: JsValue,
+        index: usize,
+    ) -> Result<JsValue, JsError> {
+        let options = find_options(options)?;
+        js(self.0.replace_match(query, replacement, &options, index))
+    }
+
+    #[wasm_bindgen(js_name = replaceAll)]
+    pub fn replace_all(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        options: JsValue,
+    ) -> Result<JsValue, JsError> {
+        let options = find_options(options)?;
+        js(self.0.replace_all(query, replacement, &options))
+    }
+
+    pub fn handle(&self, at: usize) -> Result<JsValue, JsError> {
+        js(Ok(self.0.handle(at)))
+    }
+
+    #[wasm_bindgen(js_name = canMoveBlock)]
+    pub fn can_move_block(&self, at: usize, target: usize, after: bool) -> bool {
+        self.0.can_move_block(at, target, after)
+    }
+
+    #[wasm_bindgen(js_name = moveBlock)]
+    pub fn move_block(&mut self, at: usize, target: usize, after: bool) -> Result<JsValue, JsError> {
+        js(self.0.move_block(at, target, after))
+    }
+
+    #[wasm_bindgen(js_name = selectBlock)]
+    pub fn select_block(&mut self, at: usize) -> Result<JsValue, JsError> {
+        js(self.0.select_block(at))
     }
 
     #[wasm_bindgen(js_name = stateVector)]
@@ -466,6 +808,62 @@ mod tests {
                 (19, 20, "table", false)
             ]
         );
+    }
+
+    #[test]
+    fn a_slash_trigger_runs_a_command_and_a_wikilink_takes_markdown() {
+        let mut session = Session::open("a\n\n/h");
+        session.select(4, 4).unwrap();
+        let trigger = session.trigger().unwrap();
+        assert_eq!((trigger.kind, trigger.query.as_str(), trigger.from, trigger.to), ("slash", "h", 2, 4));
+        assert!(session.slash_items("h").contains(&"Heading 2".to_owned()));
+        session.commit_slash("Heading 2").unwrap();
+        assert_eq!(session.markdown(), "a\n\n##\n");
+
+        let mut session = Session::open("see [[No");
+        session.select(8, 8).unwrap();
+        assert_eq!(session.trigger().map(|trigger| trigger.kind), Some("wikilink"));
+        session.commit_trigger("[[Note]]").unwrap();
+        assert_eq!(session.markdown(), "see [[Note]]\n");
+        session.dismiss_trigger();
+    }
+
+    #[test]
+    fn find_answers_places_in_the_view_and_replaces() {
+        let mut session = Session::open("a **cat**\n\nno cat here");
+        session.select(0, 0).unwrap();
+        let matches = session.find("cat", &FindOptions::default());
+        assert_eq!(matches, [MatchView { from: 4, to: 7 }, MatchView { from: 13, to: 16 }]);
+        let update = session.select_match("cat", &FindOptions::default(), 1).unwrap();
+        assert_eq!((update.anchor, update.head), (13, 16));
+        session.replace_all("cat", "dog", &FindOptions::default()).unwrap();
+        assert_eq!(session.markdown(), "a **dog**\n\nno dog here\n");
+    }
+
+    #[test]
+    fn the_toolbar_and_links_follow_the_selection() {
+        let mut session = Session::open("a b\n\nc");
+        session.select(0, 1).unwrap();
+        let toolbar = session.toolbar();
+        assert_eq!(
+            toolbar.iter().map(|button| button.mark).collect::<Vec<_>>(),
+            ["strong", "em", "strike", "code", "link"]
+        );
+        session.set_link(Some("https://example.com")).unwrap();
+        assert_eq!(session.markdown(), "[a](https://example.com) b\n\nc\n");
+        assert_eq!(session.link_href().as_deref(), Some("https://example.com"));
+    }
+
+    #[test]
+    fn a_handle_moves_a_block_with_what_is_below_it() {
+        let mut session = Session::open("- a\n  - b\n\nc\n\n| x |\n|-|\n| y |");
+        assert_eq!(session.handle(0), Some(MatchView { from: 0, to: 3 }));
+        assert_eq!(session.handle(9), Some(MatchView { from: 6, to: 9 }), "a cell moves its table");
+        assert!(session.can_move_block(0, 4, true));
+        session.move_block(0, 4, true).unwrap();
+        assert_eq!(session.markdown(), "c\n\n- a\n  - b\n\n| x |\n| --- |\n| y |\n");
+        session.select_block(0).unwrap();
+        assert_eq!(session.copy(), "c");
     }
 
     #[test]

@@ -29,6 +29,6 @@ pub use input::InputState;
 pub use look::{Decoration, Look, decorate};
 pub use projection::{Cell, Change, Line, LineInfo, Projection, Unit, Update};
 pub use search::{FindBar, Match, SearchOptions};
-pub use slash::BlockCommand;
+pub use slash::{BlockCommand, slash_items};
 pub use table::{TableAction, TableAxis, TableMenu, TablePosition};
 pub use toolbar::{LinkPopover, ToolbarItem};
