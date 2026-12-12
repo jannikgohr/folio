@@ -212,7 +212,7 @@ export class Fence extends WidgetType {
   }
   toDOM(view: EditorView) {
     const element = document.createElement('div');
-    element.className = `cm-folio-fence ${this.bottom ? 'cm-folio-fence-bottom' : 'cm-folio-fence-top'}`;
+    element.className = `cm-folio-fence ${this.bottom ? 'cm-folio-box-bottom' : 'cm-folio-box-top'}`;
     element.style.setProperty('--folio-depth', String(this.depth));
     element.style.setProperty('--folio-quotes', String(this.quotes));
     const text = document.createElement('span');
@@ -403,6 +403,9 @@ function lineDecoration(block: CoreBlock, edge: string) {
     attributes.style += `; --folio-callout-depth: ${callout.depth}; --folio-callout-quotes: ${callout.quotes}`;
   }
   if (block.kind === 'code_block' || block.kind === 'math') {
+    // The fences of a block at the caret are the top and bottom of its box.
+    if (!fenced(block) && edge.includes('cm-folio-first')) classes.push('cm-folio-box-top');
+    if (!fenced(block) && edge.includes('cm-folio-last')) classes.push('cm-folio-box-bottom');
     classes.push(skipped);
     attributes.spellcheck = 'false';
   }
@@ -586,6 +589,8 @@ export function looks(
 
 const calloutBox =
   'linear-gradient(to right, transparent var(--folio-callout-x), var(--folio-callout-color) var(--folio-callout-x), var(--folio-callout-color) calc(var(--folio-callout-x) + 3px), color-mix(in srgb, var(--folio-callout-color) 10%, transparent) calc(var(--folio-callout-x) + 3px))';
+const boxed = '.cm-folio-code_block, .cm-folio-block.cm-folio-math, .cm-folio-fence';
+const codeBorder = '1px solid var(--folio-code-border, var(--folio-border, rgba(127, 127, 127, 0.3)))';
 const rule =
   'linear-gradient(var(--folio-rule, rgba(127, 127, 127, 0.35)), var(--folio-rule, rgba(127, 127, 127, 0.35)))';
 
@@ -622,19 +627,44 @@ export const theme = EditorView.baseTheme({
     marginTop: '0',
     marginBottom: '0'
   },
-  '.cm-folio-code_block, .cm-folio-block.cm-folio-math': {
+  // Code and math are a box over their lines and fences. The box leaves a
+  // gap above and below, so two blocks in a row stay apart. It is drawn
+  // behind each line's text, over the line's own background, such as a
+  // callout's.
+  [boxed]: {
     fontFamily: 'var(--folio-mono, ui-monospace, monospace)',
     fontSize: '0.9em',
-    backgroundColor: 'var(--folio-code-background, rgba(127, 127, 127, 0.1))',
+    paddingLeft: 'calc(var(--folio-depth) * 1.5em + var(--folio-quotes) * 1em + 0.75em)',
     paddingRight: '0.75em',
-    position: 'relative'
+    position: 'relative',
+    isolation: 'isolate'
   },
-  // The fences of a block at the caret take this padding.
-  '.cm-folio-code_block.cm-folio-first:not(.cm-folio-active), .cm-folio-block.cm-folio-math.cm-folio-first:not(.cm-folio-active)': {
-    paddingTop: '0.4em'
+  [boxed.replace(/,|$/g, '::before$&')]: {
+    content: '""',
+    position: 'absolute',
+    zIndex: '-1',
+    pointerEvents: 'none',
+    top: '0',
+    bottom: '0',
+    left: 'calc(var(--folio-depth) * 1.5em + var(--folio-quotes) * 1em)',
+    right: '0',
+    background: 'var(--folio-code-background, rgba(127, 127, 127, 0.1))',
+    borderLeft: codeBorder,
+    borderRight: codeBorder
   },
-  '.cm-folio-code_block.cm-folio-last:not(.cm-folio-active), .cm-folio-block.cm-folio-math.cm-folio-last:not(.cm-folio-active)': {
-    paddingBottom: '0.4em'
+  '.cm-folio-box-top': { paddingTop: '0.7em' },
+  '.cm-folio-box-top::before': {
+    top: '0.3em',
+    borderTop: codeBorder,
+    borderTopLeftRadius: '6px',
+    borderTopRightRadius: '6px'
+  },
+  '.cm-folio-box-bottom': { paddingBottom: '0.7em' },
+  '.cm-folio-box-bottom::before': {
+    bottom: '0.3em',
+    borderBottom: codeBorder,
+    borderBottomLeftRadius: '6px',
+    borderBottomRightRadius: '6px'
   },
   // A callout is a box over the lines of its quote. Its left edge stands
   // where the quote's indentation starts.
@@ -683,17 +713,10 @@ export const theme = EditorView.baseTheme({
     cursor: 'text'
   },
   '.cm-folio-callout-icon svg': { display: 'block', width: '100%', height: '100%' },
-  '.cm-folio-fence': {
-    position: 'relative',
-    fontFamily: 'var(--folio-mono, ui-monospace, monospace)',
-    fontSize: '0.9em',
-    backgroundColor: 'var(--folio-code-background, rgba(127, 127, 127, 0.1))',
-    paddingLeft: 'calc(var(--folio-depth) * 1.5em + var(--folio-quotes) * 1em)',
-    cursor: 'text',
-    whiteSpace: 'pre'
-  },
-  '.cm-folio-fence-top': { paddingTop: '0.4em' },
-  '.cm-folio-fence-bottom': { paddingBottom: '0.4em' },
+  '.cm-folio-fence': { cursor: 'text', whiteSpace: 'pre' },
+  // A box that ends a callout keeps clear of the callout's end.
+  '.cm-folio-box-bottom.cm-folio-callout-last': { paddingBottom: '1em' },
+  '.cm-folio-box-bottom.cm-folio-callout-last::before': { bottom: '0.6em' },
   '.cm-folio-formula': { padding: '0 0.1em' },
   '.cm-folio-math-block, .cm-folio-diagram': {
     display: 'flex',
@@ -713,10 +736,7 @@ export const theme = EditorView.baseTheme({
   // pele colors diagrams through these. Its surfaces and backgrounds are
   // the host's to set for a dark theme.
   '.cm-folio-diagram': { '--pele-fg': 'currentColor', '--pele-line': 'currentColor' },
-  '.cm-folio-preview': {
-    borderTop: '1px dashed var(--folio-rule, rgba(127, 127, 127, 0.35))',
-    cursor: 'default'
-  },
+  '.cm-folio-preview': { cursor: 'default' },
   '.cm-folio-render-error': {
     display: 'block',
     textAlign: 'left',

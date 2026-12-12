@@ -52,7 +52,7 @@ A peer whose bytes refer to text this replica has not received yet shows once th
 
 ## Styling
 
-The editor reads `--folio-*` CSS variables with light defaults: `--folio-surface`, `--folio-border`, `--folio-link`, `--folio-accent`, `--folio-code-background`, `--folio-mono`, the `--folio-token-*` colors of code and the `--folio-callout-*` colors of callouts: `info`, `accent`, `success`, `warning`, `danger` and `neutral`. pele reads `--pele-*` variables. The demo sets both for a dark theme. Block handles stand to the left of the text, so give `.cm-content` at least 28px of left padding.
+The editor reads `--folio-*` CSS variables with light defaults: `--folio-surface`, `--folio-border`, `--folio-link`, `--folio-accent`, `--folio-code-background`, `--folio-code-border`, `--folio-mono`, the `--folio-token-*` colors of code and the `--folio-callout-*` colors of callouts: `info`, `accent`, `success`, `warning`, `danger` and `neutral`. pele reads `--pele-*` variables. The demo sets both for a dark theme. Block handles stand to the left of the text, so give `.cm-content` at least 28px of left padding.
 
 ## Develop
 

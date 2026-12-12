@@ -137,8 +137,8 @@ export function codeTools(core: FolioCore, surfaces: FolioSurfaces) {
 export const codeTheme = EditorView.baseTheme({
   '.cm-folio-code-tools': {
     position: 'absolute',
-    top: '0.2em',
-    right: '0.3em',
+    top: '0.45em',
+    right: '0.4em',
     display: 'flex',
     gap: '2px',
     fontSize: '0.8em',
