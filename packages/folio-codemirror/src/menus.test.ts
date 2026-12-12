@@ -11,6 +11,8 @@ import {
   type FindState,
   type FolioHost,
   folioState,
+  type LanguageActions,
+  type LanguageState,
   type LinkActions,
   type LinkState,
   openFind,
@@ -48,7 +50,8 @@ function open(markdown: string, host: FolioHost = {}) {
     completion: new Recorder<CompletionState, CompletionActions>(),
     toolbar: new Recorder<ToolbarState, ToolbarActions>(),
     link: new Recorder<LinkState, LinkActions>(),
-    find: new Recorder<FindState, FindActions>()
+    find: new Recorder<FindState, FindActions>(),
+    language: new Recorder<LanguageState, LanguageActions>()
   };
   const core = new FolioEditor(markdown);
   const view = new EditorView({
@@ -59,6 +62,8 @@ function open(markdown: string, host: FolioHost = {}) {
   // happy-dom reports selection changes of a focused editor in the middle
   // of an update, which CodeMirror refuses, so the focus is only pretended.
   Object.defineProperty(view, 'hasFocus', { get: () => true });
+  // The next update would report the pretended focus as one that came.
+  view.dispatch({});
   return { core, view, surfaces };
 }
 
@@ -151,5 +156,31 @@ describe('menus', () => {
     expect(view.state.selection.main.from).toBe(4);
     expect(surfaces.find.state?.current).toBe(1);
     expect(view.contentDOM.querySelector('.cm-folio-match-current')?.textContent).toBe('cat');
+  });
+
+  it('give a code block the language picked for it', async () => {
+    const { core, view, surfaces } = open('```rust title\nfn a() {}\n```');
+    const button = () => view.dom.querySelector<HTMLElement>('.cm-folio-code-language')!;
+    expect(button().textContent).toBe('rust');
+    const shown = surfaces.language.shown();
+    button().click();
+    const state = await shown;
+    expect(state.language).toBe('rust');
+    expect(state.languages).toContainEqual({ label: 'Python', language: 'python' });
+    surfaces.language.actions.apply('python');
+    expect(core.markdown()).toBe('```python title\nfn a() {}\n```\n');
+    expect(surfaces.language.state).toBeNull();
+    expect(button().textContent).toBe('python');
+  });
+
+  it('copy the code of a code block', () => {
+    const { view } = open('a\n\n```\nfn a() {}\nfn b() {}\n```');
+    const written: string[] = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async (text: string) => void written.push(text) },
+      configurable: true
+    });
+    view.dom.querySelector<HTMLElement>('.cm-folio-code-copy')!.click();
+    expect(written).toEqual(['fn a() {}\nfn b() {}']);
   });
 });

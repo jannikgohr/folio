@@ -29,3 +29,14 @@ export function highlight(info: string, code: string, ready: () => void): Highli
   }
   return spans;
 }
+
+/** The languages CodeMirror knows, each by a name that works as the first
+ *  word of an info string. */
+export function languageNames(): { label: string; language: string }[] {
+  return languages.flatMap((description) => {
+    const language = [description.name, ...description.alias]
+      .map((name) => name.toLowerCase())
+      .find((name) => !/\s/.test(name));
+    return language ? [{ label: description.name, language }] : [];
+  });
+}

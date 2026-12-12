@@ -12,6 +12,8 @@ import type {
   FindOptions,
   FindState,
   FolioSurfaces,
+  LanguageActions,
+  LanguageState,
   LinkActions,
   LinkState,
   Surface,
@@ -303,6 +305,114 @@ class TableMenu implements Surface<TableMenuState, TableMenuActions> {
   }
 }
 
+/** The languages that match a query: an exact match first, then those
+ *  that start with it, then those that hold it. */
+function matching(languages: LanguageState['languages'], query: string) {
+  const wanted = query.trim().toLowerCase();
+  const rank = ({ label, language }: LanguageState['languages'][number]) => {
+    const names = [label.toLowerCase(), language];
+    if (names.includes(wanted)) return 0;
+    if (names.some((name) => name.startsWith(wanted))) return 1;
+    return names.some((name) => name.includes(wanted)) ? 2 : 3;
+  };
+  return languages
+    .map((item) => ({ item, rank: rank(item) }))
+    .filter(({ rank }) => rank < 3)
+    .sort((a, b) => a.rank - b.rank)
+    .map(({ item }) => item);
+}
+
+/** A field for the language with the matching ones under it. Enter takes
+ *  the highlighted one, or what is typed when none matches. */
+class LanguagePicker implements Surface<LanguageState, LanguageActions> {
+  floating = new Floating('cm-folio-language');
+  input = element('input', 'cm-folio-input');
+  list = element('div', 'cm-folio-language-list');
+  state?: LanguageState;
+  actions?: LanguageActions;
+  shown: LanguageState['languages'] = [];
+  highlight = 0;
+
+  constructor() {
+    this.input.placeholder = 'Language';
+    this.input.setAttribute('aria-label', 'Language');
+    this.list.setAttribute('role', 'listbox');
+    this.floating.box.append(this.input, this.list);
+    this.input.addEventListener('input', () => {
+      this.highlight = 0;
+      this.draw();
+    });
+    this.input.addEventListener('keydown', (event) => {
+      const count = this.shown.length;
+      if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && count > 0) {
+        event.preventDefault();
+        this.highlight = (this.highlight + (event.key === 'ArrowDown' ? 1 : count - 1)) % count;
+        this.draw();
+      } else if (event.key === 'Enter') {
+        event.preventDefault();
+        this.actions?.apply(this.shown[this.highlight]?.language ?? this.input.value);
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        this.actions?.close();
+      }
+    });
+    // Where the focus went is known once it got there.
+    this.input.addEventListener('blur', () =>
+      setTimeout(() => {
+        if (this.state && document.activeElement !== this.input) this.actions?.close();
+      })
+    );
+  }
+
+  update(state: LanguageState | null, actions: LanguageActions, view: EditorView) {
+    this.actions = actions;
+    const opening = !this.state;
+    this.state = state ?? undefined;
+    if (!state) return this.floating.hide();
+    if (opening) {
+      this.input.value = state.language;
+      this.highlight = 0;
+    }
+    this.draw();
+    this.floating.show(view, state.anchor, false);
+    if (opening) {
+      this.input.focus();
+      this.input.select();
+    }
+  }
+
+  draw() {
+    if (!this.state) return;
+    // The field holds the block's language when it opens, which shows them
+    // all with that one first.
+    const query = this.input.value === this.state.language ? '' : this.input.value;
+    this.shown = matching(this.state.languages, query);
+    if (query === '') {
+      const current = this.shown.findIndex((item) => item.language === this.state!.language);
+      if (current > 0) this.shown.unshift(...this.shown.splice(current, 1));
+    }
+    this.list.replaceChildren(
+      ...this.shown.map((item, index) => {
+        const option = element('div', 'cm-folio-menu-item', item.label);
+        option.setAttribute('role', 'option');
+        option.setAttribute('aria-selected', String(index === this.highlight));
+        option.addEventListener('mousemove', () => {
+          if (index === this.highlight) return;
+          this.highlight = index;
+          this.draw();
+        });
+        option.addEventListener('click', () => this.actions?.apply(item.language));
+        return option;
+      })
+    );
+    this.list.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  destroy() {
+    this.floating.hide();
+  }
+}
+
 /** A fresh set of the plain surfaces, for one editor. */
 export function defaultSurfaces(): FolioSurfaces {
   return {
@@ -310,7 +420,8 @@ export function defaultSurfaces(): FolioSurfaces {
     toolbar: new Toolbar(),
     link: new LinkPopover(),
     find: new FindBar(),
-    tableMenu: new TableMenu()
+    tableMenu: new TableMenu(),
+    language: new LanguagePicker()
   };
 }
 
@@ -346,6 +457,17 @@ export const surfaceTheme = EditorView.baseTheme({
   '.cm-folio-menu-item[aria-selected="true"], .cm-folio-menu-item[role="menuitem"]:hover': {
     background: 'var(--folio-highlight, rgba(37, 99, 235, 0.12))'
   },
+  '.cm-folio-language': {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '4px',
+    width: '14em',
+    maxHeight: '20em',
+    padding: '4px',
+    boxSizing: 'border-box'
+  },
+  '.cm-folio-language .cm-folio-input': { flex: 'none' },
+  '.cm-folio-language-list': { overflowY: 'auto', minHeight: '0' },
   '.cm-folio-menu-detail': { fontSize: '0.8em', opacity: '0.6' },
   '.cm-folio-menu-empty': { padding: '4px 8px', opacity: '0.6' },
   '.cm-folio-toolbar, .cm-folio-link': { display: 'flex', gap: '2px', padding: '3px' },

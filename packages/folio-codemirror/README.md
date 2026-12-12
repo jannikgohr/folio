@@ -38,7 +38,7 @@ Every member of `FolioHost` is optional.
 
 ## Menus and bars
 
-The completion menu, the selection toolbar, the link popover, the find bar and the table menus are surfaces. The editor works out what each shows and what its buttons do, and a surface only draws. The package draws them with plain DOM. A host passes its own in `options.surfaces` to draw them with its components. Each has one method, `update(state, actions, view)`, called with `null` when it closes. `src/surface.ts` has the types. Items of the slash and table menus name a Lucide icon in `icon`, which the plain menus draw with the `lucide` package and a host can draw with its own. `openFind(view)` and `openLink(view)` open the bar and the popover from a host's own buttons.
+The completion menu, the selection toolbar, the link popover, the find bar, the table menus and the language picker of code blocks are surfaces. The editor works out what each shows and what its buttons do, and a surface only draws. The package draws them with plain DOM. A host passes its own in `options.surfaces` to draw them with its components. Each has one method, `update(state, actions, view)`, called with `null` when it closes. `src/surface.ts` has the types. Items of the slash and table menus name a Lucide icon in `icon`, which the plain menus draw with the `lucide` package and a host can draw with its own. `openFind(view)` and `openLink(view)` open the bar and the popover from a host's own buttons.
 
 ## Collaborators
 

@@ -120,6 +120,21 @@ export interface TableMenuActions {
   close(): void;
 }
 
+export interface LanguageState {
+  /** The language the code block has now, empty for plain text. */
+  language: string;
+  /** What the picker offers: a name to show and the language it gives the
+   *  block, empty for plain text. */
+  languages: { label: string; language: string }[];
+  anchor: Anchor;
+}
+
+export interface LanguageActions {
+  /** Give the block this language, or plain text for an empty one. */
+  apply(language: string): void;
+  close(): void;
+}
+
 /** The surfaces of an editor. A host replaces any of them. */
 export interface FolioSurfaces {
   completion: Surface<CompletionState, CompletionActions>;
@@ -127,6 +142,7 @@ export interface FolioSurfaces {
   link: Surface<LinkState, LinkActions>;
   find: Surface<FindState, FindActions>;
   tableMenu: Surface<TableMenuState, TableMenuActions>;
+  language: Surface<LanguageState, LanguageActions>;
 }
 
 /** An editor inside the main one, such as the editor of a table cell, and
