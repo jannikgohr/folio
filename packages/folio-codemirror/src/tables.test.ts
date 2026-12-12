@@ -107,4 +107,17 @@ describe('tables', () => {
     await settled();
     expect(cellEditor(view)?.state.doc.toString()).toBe('c');
   });
+
+  it('put the caret at the nearer end of a pressed formula, not at the end of its cell', async () => {
+    const { view } = open('| $x$ and $y$ |\n|-|\n| c |\n\nend');
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    const formula = view.dom.querySelector('th .cm-folio-formula')!;
+    // It wraps: its first line ends far right, its last one starts at the left.
+    const rects = [new DOMRect(100, 0, 50, 20), new DOMRect(0, 20, 40, 20)];
+    formula.getClientRects = () => rects as unknown as DOMRectList;
+    formula.getBoundingClientRect = () => new DOMRect(0, 0, 150, 40);
+    formula.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: 35, clientY: 30 }));
+    await settled();
+    expect(cellEditor(view)?.state.selection.main.head).toBe(3);
+  });
 });

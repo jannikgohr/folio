@@ -72,10 +72,15 @@ function showError(element: HTMLElement, error: unknown) {
   element.textContent = error instanceof Error ? error.message : String(error);
 }
 
+type Katex = typeof import('./render/katex');
+let katex: Katex | undefined;
+
+/** Draws at once after the first formula, since a formula drawn a frame
+ *  late shows its line at the wrong height for that frame. */
 async function katexMath(source: string, display: boolean, element: HTMLElement) {
   try {
-    const { renderMath } = await import('./render/katex');
-    renderMath(source, display, element);
+    katex ??= await import('./render/katex');
+    katex.renderMath(source, display, element);
   } catch (error) {
     showError(element, error);
   }
