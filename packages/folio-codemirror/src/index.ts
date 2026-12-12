@@ -11,6 +11,7 @@ import { EditorView, keymap } from '@codemirror/view';
 import { applyAnswer, type FolioCore, handOver } from './core';
 import { type FolioHost, withDefaults } from './host';
 import { defaultSurfaces, surfaceTheme } from './defaults';
+import { files } from './files';
 import { handles } from './handles';
 import { looks, theme, widgets } from './looks';
 import { menus, menuTheme } from './menus';
@@ -118,6 +119,7 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
     menus(core, host, surfaces),
     handles(core),
     keys(core),
+    files(core, host),
     clipboard(core),
     looks(core, host),
     widgets(core, host),

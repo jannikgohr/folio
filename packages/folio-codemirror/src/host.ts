@@ -24,6 +24,10 @@ export interface FolioHost {
    *  to show the image as text. By default a `src` with a scheme or a
    *  leading slash is its own URL. */
   imageUrl?(src: string): string | undefined;
+  /** Keep a file the user pasted or dropped, such as a picture, and say
+   *  what an image's `src` is to show it. `undefined` when the host does
+   *  not keep it. Without this the editor takes no files. */
+  storeFile?(file: File): Promise<string | undefined>;
   /** The tokens of a code block's `code`. `info` is its info string,
    *  which starts with the language. While the language still loads,
    *  answer `undefined` and call `ready` once it is there. */
@@ -43,6 +47,7 @@ export function withDefaults(host: FolioHost): Required<FolioHost> {
     complete: host.complete ?? (() => []),
     openLink: host.openLink ?? ((href) => void window.open(href, '_blank', 'noopener')),
     imageUrl: host.imageUrl ?? ownUrl,
+    storeFile: host.storeFile ?? (async () => undefined),
     highlight: host.highlight ?? lezerHighlight,
     renderMath: host.renderMath ?? katexMath,
     renderDiagram: host.renderDiagram ?? peleDiagram
