@@ -1174,12 +1174,14 @@ impl FolioView {
             // A formula shows its picture, and its source while the caret
             // is in it or the picture cannot be made.
             (_, _) if row.math && self.math.is_some() => {
-                let latex =
-                    buffer.map_or_else(|| row.content.plain_text(), |buffer| buffer.text().to_owned());
+                let latex = buffer
+                    .map_or_else(|| row.content.plain_text(), |buffer| buffer.parsed().content.plain_text());
+                // The source shows with its fences while the caret is in it.
+                let source = buffer.map_or_else(|| latex.clone(), |buffer| buffer.text().to_owned());
                 let embed = Embed::Math { latex, display: true };
                 let problem = self.picture(&embed, size).err();
                 let Embed::Math { latex, .. } = &embed else { unreachable!() };
-                Shown::of_formula(latex, buffer.is_some(), problem.as_deref())
+                Shown::of_formula(&source, latex, buffer.is_some(), problem.as_deref())
             }
             (Some(buffer), TextKind::Rich) => Shown::of_buffer_with(
                 buffer.text(),
@@ -1791,6 +1793,10 @@ impl FolioView {
             let kind = view.editor.buffer().and_then(|buffer| view.editor.doc().kind(buffer.block()));
             matches!(kind.as_deref(), Some(kind::CODE_BLOCK | kind::MATH))
         };
+        // A fence has no place in the content, so the caret is also
+        // compared in the buffer.
+        let caret =
+            |view: &Self| (view.editor.selection(), view.editor.buffer().map(|buffer| buffer.selection()));
         let done = match key {
             Key::Character(c) if command => match c.to_lowercase().as_str() {
                 // Take the first fix of the finding at the caret.
@@ -1851,12 +1857,12 @@ impl FolioView {
             Key::Named(NamedKey::ArrowUp) if command => self.editor.move_up(),
             Key::Named(NamedKey::ArrowDown) if command => self.editor.move_down(),
             Key::Named(NamedKey::ArrowUp) => {
-                let before = self.editor.selection();
+                let before = caret(self);
                 self.move_vertically(false, shift);
                 // Up on the first line of code or in the first row of a
                 // table that opens the document has nowhere to go, so it
                 // makes room above.
-                let stuck = !shift && self.editor.selection() == before && self.editor.in_first_block();
+                let stuck = !shift && caret(self) == before && self.editor.in_first_block();
                 if stuck && (in_code(self) || self.editor.in_table()) {
                     self.editor.open_above()
                 } else {
@@ -1864,10 +1870,10 @@ impl FolioView {
                 }
             }
             Key::Named(NamedKey::ArrowDown) => {
-                let before = self.editor.selection();
+                let before = caret(self);
                 self.move_vertically(true, shift);
                 // The same at the end of the document.
-                let stuck = !shift && self.editor.selection() == before && self.editor.in_last_block();
+                let stuck = !shift && caret(self) == before && self.editor.in_last_block();
                 if stuck && (in_code(self) || self.editor.in_table()) {
                     self.editor.exit_block()
                 } else {

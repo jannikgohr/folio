@@ -5,7 +5,9 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use folio_markdown::{ConstructKind, ParsedInline, Syntax, attr, parse_plain};
+use folio_markdown::{
+    ConstructKind, Fence, ParsedInline, Syntax, attr, parse_fenced, parse_plain, serialize_fenced,
+};
 use folio_model::{
     Affinity, AttrValue, BlockId, Doc, Edit, Inline, ModelError, Origin, Position, StickyPosition, TextKind,
     kind,
@@ -75,6 +77,53 @@ impl BufferSelection {
     }
 }
 
+/// What the text of a block says besides its content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Shape {
+    /// Markdown. A paragraph whose text is a whole fenced block becomes
+    /// that block.
+    Paragraph,
+    /// Markdown in any other block, such as a list item or a cell.
+    Text,
+    /// Markdown behind the prefix of a heading of this level.
+    Heading(u8),
+    /// Plain text between fences, as in code and math.
+    Fenced(Fence),
+    /// Plain text, as in frontmatter.
+    Plain,
+}
+
+impl Shape {
+    pub(crate) fn of(doc: &Doc, block: &BlockId) -> Shape {
+        let kind = doc.kind(block).unwrap_or_default();
+        let rich = doc.schema().spec(&kind).text == TextKind::Rich;
+        match kind.as_str() {
+            kind::CODE_BLOCK => {
+                let info = match doc.attr(block, attr::INFO) {
+                    Some(AttrValue::Str(info)) => info,
+                    _ => String::new(),
+                };
+                Shape::Fenced(Fence::Code(info))
+            }
+            kind::MATH => Shape::Fenced(Fence::Math),
+            _ if !rich => Shape::Plain,
+            kind::HEADING => Shape::Heading(heading_level(doc, block)),
+            kind::PARAGRAPH => Shape::Paragraph,
+            _ => Shape::Text,
+        }
+    }
+
+    fn kind(&self) -> Option<&'static str> {
+        match self {
+            Shape::Paragraph => Some(kind::PARAGRAPH),
+            Shape::Heading(_) => Some(kind::HEADING),
+            Shape::Fenced(Fence::Code(_)) => Some(kind::CODE_BLOCK),
+            Shape::Fenced(Fence::Math) => Some(kind::MATH),
+            Shape::Text | Shape::Plain => None,
+        }
+    }
+}
+
 /// The inline content of one block as Markdown text, kept in step with the
 /// document.
 ///
@@ -85,11 +134,9 @@ impl BufferSelection {
 /// methods that change it are not public.
 pub struct BlockBuffer {
     block: BlockId,
-    /// The block takes no marks, as code does. Its text is not Markdown.
-    plain: bool,
-    /// The level when the block is a heading. The text then starts with
-    /// the heading prefix, and editing the prefix changes the level.
-    level: Option<u8>,
+    /// What the text says besides the content. Editing a heading's prefix
+    /// or a fence changes the block to match.
+    shape: Shape,
     /// The inline syntax the text is written in.
     syntax: Syntax,
     text: String,
@@ -107,14 +154,13 @@ impl BlockBuffer {
     pub(crate) fn open(doc: &Doc, caret: &Position, syntax: &Syntax) -> Result<Self, EditorError> {
         let block = caret.block.clone();
         let seen = doc.inline(&block).ok_or_else(|| ModelError::UnknownBlock(block.clone()))?;
-        let plain = is_plain(doc, &block);
-        let level = heading_level(doc, &block).filter(|_| !plain);
-        let text = write(&seen, plain, level, syntax);
-        let (_, parsed) = read(&text, plain, level.is_some(), syntax);
+        let shape = Shape::of(doc, &block);
+        let text = write(&seen, &shape, syntax);
+        let (_, parsed) = read(&text, &shape, syntax);
         let offset = parsed.map.to_buffer(caret.offset, caret.affinity);
         let selection = BufferSelection::caret(offset);
         let sticky = stick(doc, &block, &parsed, selection)?;
-        Ok(BlockBuffer { block, plain, level, syntax: syntax.clone(), text, parsed, seen, selection, sticky })
+        Ok(BlockBuffer { block, shape, syntax: syntax.clone(), text, parsed, seen, selection, sticky })
     }
 
     pub fn block(&self) -> &BlockId {
@@ -134,13 +180,31 @@ impl BlockBuffer {
         self.selection
     }
 
-    /// Where the content starts: behind the prefix of a heading, at the
-    /// start of the text in any other block.
+    /// Where the content starts: behind the prefix of a heading, on the
+    /// line behind the opening fence, at the start of the text in any
+    /// other block.
     pub fn content_start(&self) -> usize {
         match self.parsed.constructs.first() {
             Some(construct) if construct.kind == ConstructKind::HeadingPrefix => construct.markers[0].end,
+            Some(construct) if construct.kind == ConstructKind::Fence => construct.markers[0].end + 1,
             _ => 0,
         }
+    }
+
+    /// Where the content ends: in front of the line of the closing fence,
+    /// at the end of the text in any other block.
+    pub fn content_end(&self) -> usize {
+        match self.parsed.constructs.first() {
+            Some(construct) if construct.kind == ConstructKind::Fence => {
+                (construct.markers[1].start.saturating_sub(1)).max(self.content_start())
+            }
+            _ => self.text.len(),
+        }
+    }
+
+    /// Whether the text stands between fences.
+    pub fn is_fenced(&self) -> bool {
+        matches!(self.shape, Shape::Fenced(_))
     }
 
     /// The document position of a buffer offset.
@@ -170,16 +234,22 @@ impl BlockBuffer {
         text.push_str(&self.text[..range.start]);
         text.push_str(insert);
         text.push_str(&self.text[range.end..]);
-        let (level, parsed) = read(&text, self.plain, self.level.is_some(), &self.syntax);
+        let (shape, parsed) = read(&text, &self.shape, &self.syntax);
         doc.edit(Origin::Local, |edit| {
-            edit.set_inline(&self.block, &parsed.content)?;
-            if level != self.level {
-                set_level(edit, &self.block, level)?;
+            // Marks go into a block only once it takes them.
+            if matches!(shape, Shape::Fenced(_)) {
+                edit.set_inline(&self.block, &parsed.content)?;
+            }
+            if shape != self.shape {
+                set_shape(edit, &self.block, &self.shape, &shape)?;
+            }
+            if !matches!(shape, Shape::Fenced(_)) {
+                edit.set_inline(&self.block, &parsed.content)?;
             }
             Ok::<_, ModelError>(())
         })?;
 
-        self.level = level;
+        self.shape = shape;
         self.seen = parsed.content.clone();
         self.text = text;
         self.parsed = parsed;
@@ -214,19 +284,17 @@ impl BlockBuffer {
         let Some(now) = doc.inline(&self.block) else { return Refresh::Gone };
         // Another replica may also have changed what kind of block this
         // is, and with it whether its text is Markdown.
-        let plain = is_plain(doc, &self.block);
-        let level = heading_level(doc, &self.block).filter(|_| !plain);
-        if now == self.seen && plain == self.plain && level == self.level {
+        let shape = Shape::of(doc, &self.block);
+        if now == self.seen && shape == self.shape {
             return Refresh::Unchanged;
         }
-        self.plain = plain;
-        self.level = level;
+        self.shape = shape;
         // The sticky positions already moved with the remote edits.
         let anchor = doc.resolve(&self.sticky.0);
         let head = doc.resolve(&self.sticky.1);
 
-        self.text = write(&now, self.plain, self.level, &self.syntax);
-        self.parsed = read(&self.text, self.plain, self.level.is_some(), &self.syntax).1;
+        self.text = write(&now, &self.shape, &self.syntax);
+        self.parsed = read(&self.text, &self.shape, &self.syntax).1;
         self.seen = now;
         let to_buffer = |position: Option<Position>| match position {
             Some(position) => self.parsed.map.to_buffer(position.offset, position.affinity),
@@ -259,51 +327,56 @@ pub(crate) fn next_boundary(text: &str, at: usize) -> Option<usize> {
     text[at..].graphemes(true).next().map(|cluster| at + cluster.len())
 }
 
-fn is_plain(doc: &Doc, block: &BlockId) -> bool {
-    let kind = doc.kind(block).unwrap_or_default();
-    doc.schema().spec(&kind).text != TextKind::Rich
-}
-
-/// The level of a heading, or `None` for any other block.
-fn heading_level(doc: &Doc, block: &BlockId) -> Option<u8> {
-    if doc.kind(block)? != kind::HEADING {
-        return None;
-    }
+fn heading_level(doc: &Doc, block: &BlockId) -> u8 {
     let level = match doc.attr(block, attr::LEVEL) {
         Some(AttrValue::Int(level)) => level,
         _ => 1,
     };
-    Some(level.clamp(1, 6) as u8)
+    level.clamp(1, 6) as u8
 }
 
-pub(crate) fn write(content: &Inline, plain: bool, level: Option<u8>, syntax: &Syntax) -> String {
-    match level {
-        _ if plain => content.plain_text(),
-        Some(level) => syntax.serialize_heading(level, content),
-        None => syntax.serialize_inline(content),
+pub(crate) fn write(content: &Inline, shape: &Shape, syntax: &Syntax) -> String {
+    match shape {
+        Shape::Paragraph | Shape::Text => syntax.serialize_inline(content),
+        Shape::Heading(level) => syntax.serialize_heading(*level, content),
+        Shape::Fenced(fence) => serialize_fenced(fence, &content.plain_text()),
+        Shape::Plain => content.plain_text(),
     }
 }
 
-/// Parse the text of a block. A heading's text also says its level, and
-/// `None` when the prefix is gone and the heading is a paragraph now.
-pub(crate) fn read(text: &str, plain: bool, heading: bool, syntax: &Syntax) -> (Option<u8>, ParsedInline) {
-    if plain {
-        return (None, parse_plain(text));
+/// Parse the text of a block of the given shape. The text also says the
+/// shape the block has now: a heading without its prefix and code without
+/// whole fences are paragraphs, and a paragraph between fences is code or
+/// math.
+pub(crate) fn read(text: &str, shape: &Shape, syntax: &Syntax) -> (Shape, ParsedInline) {
+    match shape {
+        Shape::Plain => (Shape::Plain, parse_plain(text)),
+        Shape::Text => (Shape::Text, syntax.parse_inline(text)),
+        Shape::Heading(_) => match syntax.parse_heading(text) {
+            Some((level, parsed)) => (Shape::Heading(level), parsed),
+            None => (Shape::Paragraph, syntax.parse_inline(text)),
+        },
+        Shape::Paragraph | Shape::Fenced(_) => match parse_fenced(text) {
+            Some((fence, parsed)) => (Shape::Fenced(fence), parsed),
+            None => (Shape::Paragraph, syntax.parse_inline(text)),
+        },
     }
-    if heading && let Some((level, parsed)) = syntax.parse_heading(text) {
-        return (Some(level), parsed);
-    }
-    (None, syntax.parse_inline(text))
 }
 
-fn set_level(edit: &mut Edit<'_>, block: &BlockId, level: Option<u8>) -> Result<(), ModelError> {
-    match level {
-        Some(level) => edit.set_attr(block, attr::LEVEL, Some(AttrValue::Int(level.into()))),
-        None => {
-            edit.set_kind(block, kind::PARAGRAPH)?;
-            edit.set_attr(block, attr::LEVEL, None)
-        }
+fn set_shape(edit: &mut Edit<'_>, block: &BlockId, old: &Shape, new: &Shape) -> Result<(), ModelError> {
+    if let Some(kind) = new.kind().filter(|kind| old.kind() != Some(kind)) {
+        edit.set_kind(block, kind)?;
     }
+    let level = match new {
+        Shape::Heading(level) => Some(AttrValue::Int((*level).into())),
+        _ => None,
+    };
+    let info = match new {
+        Shape::Fenced(Fence::Code(info)) if !info.is_empty() => Some(AttrValue::Str(info.clone())),
+        _ => None,
+    };
+    edit.set_attr(block, attr::LEVEL, level)?;
+    edit.set_attr(block, attr::INFO, info)
 }
 
 fn stick(

@@ -178,6 +178,45 @@ fn a_new_level_from_elsewhere_rebuilds_the_prefix() {
     assert_eq!(editor.buffer().unwrap().content_start(), 0);
 }
 
+/// The kind of the block with the caret and its info string.
+fn code(editor: &Editor) -> (String, Option<AttrValue>) {
+    let block = editor.buffer().expect("a block has the caret").block();
+    (editor.doc().kind(block).unwrap(), editor.doc().attr(block, attr::INFO))
+}
+
+#[test]
+fn a_code_block_keeps_its_fences_in_the_buffer() {
+    let rust = || (kind::CODE_BLOCK.to_owned(), Some(AttrValue::Str("rust".into())));
+    let mut editor = load("```rust\nf|n\n```");
+    assert_eq!((text(&editor), selection(&editor)), ("```rust\nfn\n```", BufferSelection::caret(9)));
+
+    // The opening fence names the language.
+    editor.set_selection(BufferSelection { anchor: 3, head: 7 }).unwrap();
+    editor.insert("py").unwrap();
+    assert_eq!(code(&editor), (kind::CODE_BLOCK.to_owned(), Some(AttrValue::Str("py".into()))));
+    assert!(editor.undo());
+    assert_eq!((text(&editor), code(&editor)), ("```rust\nfn\n```", rust()));
+
+    // Without its closing fence the block is a paragraph of text, and with
+    // the fence back it is code again.
+    let end = text(&editor).len();
+    editor.set_selection(BufferSelection::caret(end)).unwrap();
+    editor.backspace().unwrap();
+    assert_eq!((text(&editor), code(&editor)), ("```rust\nfn\n``", (kind::PARAGRAPH.to_owned(), None)));
+    editor.insert("`").unwrap();
+    assert_eq!((text(&editor), code(&editor)), ("```rust\nfn\n```", rust()));
+    assert_eq!(markdown(&editor), "```rust\nfn\n```\n");
+
+    // Enter behind the closing fence starts a paragraph below, and in front
+    // of the opening fence one above.
+    editor.enter().unwrap();
+    assert_eq!(show(&editor).trim_end(), "```rust\nfn\n```\n\n|");
+    let mut editor = load("$$\nx|\n$$");
+    editor.set_selection(BufferSelection::caret(0)).unwrap();
+    editor.enter().unwrap();
+    assert_eq!(show(&editor).trim_end(), "|\n\n$$\nx\n$$");
+}
+
 #[test]
 fn typing_needs_a_caret() {
     let mut editor = editor(1);
