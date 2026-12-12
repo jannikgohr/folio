@@ -6,7 +6,7 @@
 import { EditorView } from '@codemirror/view';
 import { applyAnswer, type FolioCore } from './core';
 import type { FolioHost } from './host';
-import { draggedPicture, dropPicture } from './looks';
+import { draggedPicture, dropPicture, pictureType } from './looks';
 
 /** Keep the files with the host and put an image for each where the
  *  caret was when they came, even if it moved while the host kept them. */
@@ -16,6 +16,8 @@ async function insertFiles(view: EditorView, core: FolioCore, host: Required<Fol
     const src = await host.storeFile(file);
     if (src === undefined || !view.dom.isConnected) continue;
     const selection = place && core.remoteSelection(place);
+    // The place went with its block, so there is nowhere to put it.
+    if (place && !selection) return;
     if (selection) applyAnswer(view, core.select(selection.anchor, selection.head));
     applyAnswer(view, core.insertImage(src, ''));
     place = core.presence();
@@ -49,7 +51,8 @@ export function files(core: FolioCore, host: Required<FolioHost>) {
       const at = view.posAtCoords({ x: event.clientX, y: event.clientY });
       if (at === null) return false;
       event.preventDefault();
-      const picture = draggedPicture?.view === view ? draggedPicture : undefined;
+      const token = event.dataTransfer?.getData(pictureType);
+      const picture = draggedPicture?.view === view && token === draggedPicture.token ? draggedPicture : undefined;
       const move = picture ?? dragged;
       dragged = undefined;
       dropPicture();

@@ -64,6 +64,9 @@ interface Mounted {
 
 const mounted = new WeakMap<HTMLElement, Mounted>();
 
+/** Takes away the listener of the table menu that is open in an editor. */
+const closeMenu = new WeakMap<EditorView, () => void>();
+
 /** Whether a press inside a table should give the cell its focus once the
  *  core has made it the active one. */
 const wantsFocus = new WeakSet<EditorView>();
@@ -246,13 +249,20 @@ export class TableWidget extends WidgetType {
     const items = core.tableActions(axis).map((item) => ({ ...item, icon: tableIcons[item.action] }));
     surfaces.tableMenu.update({ axis, items, anchor }, actions, view);
     // Any later click closes the menu. A click on an item runs it first,
-    // since this listener waits for the click to bubble up.
-    const close = (event: Event) => {
+    // since this listener waits for the click to bubble up. A menu that
+    // opens takes the place of the one before.
+    closeMenu.get(view)?.();
+    const close = () => {
+      document.removeEventListener('click', outside);
+      if (closeMenu.get(view) === close) closeMenu.delete(view);
+    };
+    const outside = (event: Event) => {
       if (event.target instanceof Node && button.contains(event.target)) return;
-      document.removeEventListener('click', close);
+      close();
       actions.close();
     };
-    document.addEventListener('click', close);
+    closeMenu.set(view, close);
+    document.addEventListener('click', outside);
   }
 }
 

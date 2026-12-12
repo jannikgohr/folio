@@ -45,8 +45,11 @@ class Replaced extends WidgetType {
 }
 
 /** The picture being dragged, with the editor it is in. Its range means
- *  something only in that editor. */
-export let draggedPicture: { view: EditorView; from: number; to: number } | undefined;
+ *  something only in that editor, and only for the drag that carries its
+ *  token as data of `pictureType`. */
+export let draggedPicture: { view: EditorView; from: number; to: number; token: string } | undefined;
+
+export const pictureType = 'application/x-folio-picture';
 
 export function dropPicture() {
   draggedPicture = undefined;
@@ -73,9 +76,15 @@ export class Picture extends WidgetType {
     image.draggable = true;
     image.addEventListener('dragstart', (event) => {
       const from = view.posAtDOM(image);
-      draggedPicture = { view, from, to: from + this.length };
-      // Some browsers start a drag only with data in it.
+      const token = Math.random().toString(36).slice(2);
+      draggedPicture = { view, from, to: from + this.length, token };
+      event.dataTransfer?.setData(pictureType, token);
       event.dataTransfer?.setData('text/plain', '');
+    });
+    // The image may be gone from the editor by now, so it ends the drag
+    // itself.
+    image.addEventListener('dragend', () => {
+      if (draggedPicture?.view === view) dropPicture();
     });
     // A click puts the caret behind the image, which shows its source.
     image.addEventListener('click', () => {
