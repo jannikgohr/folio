@@ -353,7 +353,7 @@ class Find {
     if (selected) next = (this.current! + (forward ? 1 : count - 1)) % count;
     else if (forward) next = this.current ?? 0;
     else next = ((this.current ?? 0) + count - 1) % count;
-    this.current = next;
+    // The selection's update makes the match the current one and redraws.
     applyAnswer(this.view, this.core.selectMatch(this.query, this.options, next));
   }
 

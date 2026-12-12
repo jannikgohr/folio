@@ -141,4 +141,15 @@ describe('menus', () => {
     surfaces.find.actions.close();
     expect(surfaces.find.state).toBeNull();
   });
+
+  it('follow the current match as the find bar steps', () => {
+    const { view, surfaces } = open('cat cat cat');
+    openFind(view);
+    surfaces.find.actions.search('cat');
+    surfaces.find.actions.step(true);
+    surfaces.find.actions.step(true);
+    expect(view.state.selection.main.from).toBe(4);
+    expect(surfaces.find.state?.current).toBe(1);
+    expect(view.contentDOM.querySelector('.cm-folio-match-current')?.textContent).toBe('cat');
+  });
 });
