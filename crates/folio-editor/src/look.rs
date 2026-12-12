@@ -22,6 +22,14 @@ pub enum Look {
     Mark(String),
     /// The source of an atom, or its label, with the atom.
     Atom(Atom),
+    /// A callout's marker, shown as the icon of its type, by the icon's
+    /// Lucide name.
+    Icon(String),
+    /// A callout's title.
+    Title,
+    /// What stands at an empty range behind a callout's marker when the
+    /// callout has no title: the title its type gives it.
+    DefaultTitle(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

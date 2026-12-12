@@ -24,6 +24,7 @@ use folio_markdown::{ParsedInline, attr};
 use folio_model::{AttrValue, BlockId, Inline, Node, Position, Schema, TextKind, kind};
 
 use crate::buffer::{BufferSelection, EditorError, read, write};
+use crate::callout::{self, Callout};
 use crate::editor::{Editor, Selection};
 use crate::input::InputState;
 
@@ -89,6 +90,10 @@ pub struct LineInfo {
     pub info: Option<String>,
     /// Where a table cell is in its table.
     pub cell: Option<Cell>,
+    /// The first block of each quote that holds the block, innermost
+    /// first, where that block is a paragraph. A callout's marker is
+    /// there.
+    pub heads: Vec<BlockId>,
 }
 
 /// Where a table cell is: row 0 is the head. `align` is the alignment of
@@ -219,6 +224,21 @@ impl Projection {
             editor.syntax(),
         )
         .1
+    }
+
+    /// The callout that holds a line, and the line that starts it: the
+    /// nearest quote around the line whose first paragraph starts with a
+    /// callout's marker.
+    pub fn callout(&self, editor: &Editor, index: usize) -> Option<(usize, Callout)> {
+        self.lines[index].info.heads.iter().find_map(|head| {
+            let at = self.line_of(head)?;
+            let text = &self.lines[at].text;
+            // Most quotes are not callouts, and this spares them a parse.
+            if !text.starts_with("[!") {
+                return None;
+            }
+            Some((at, callout::header(text, &self.parsed(editor, at))?))
+        })
     }
 
     /// The view replaced `from..to` of its text with `insert` and put its
@@ -379,7 +399,7 @@ impl Projection {
         {
             let tree = editor.doc().tree();
             let mut found = Vec::new();
-            walk(&tree.blocks, 0, 0, editor.doc().schema(), &mut found);
+            walk(&tree.blocks, 0, 0, &[], editor.doc().schema(), &mut found);
             assert_eq!(found.len(), self.lines.len(), "a line for every block");
             for ((node, info), line) in found.into_iter().zip(&self.lines) {
                 let shown = self.text_of(editor, &node.id, &info, node.text.clone()).0;
@@ -395,7 +415,7 @@ impl Projection {
     fn lay_out(&mut self, editor: &Editor) -> Option<Change> {
         let tree = editor.doc().tree();
         let mut found = Vec::new();
-        walk(&tree.blocks, 0, 0, editor.doc().schema(), &mut found);
+        walk(&tree.blocks, 0, 0, &[], editor.doc().schema(), &mut found);
         let active = editor.buffer().map(|buffer| buffer.block());
         // The old line each new one keeps, if any.
         let kept: Vec<Option<usize>> = found
@@ -539,6 +559,7 @@ fn walk<'a>(
     nodes: &'a [Node],
     depth: u32,
     quotes: u32,
+    heads: &[BlockId],
     schema: &Schema,
     out: &mut Vec<(&'a Node, LineInfo)>,
 ) {
@@ -564,8 +585,17 @@ fn walk<'a>(
             Some(AttrValue::Str(info)) if node.kind == kind::CODE_BLOCK => Some(info.clone()),
             _ => None,
         };
-        let line =
-            LineInfo { kind: node.kind.clone(), depth, quotes, level, number, checked, info, cell: None };
+        let line = LineInfo {
+            kind: node.kind.clone(),
+            depth,
+            quotes,
+            level,
+            number,
+            checked,
+            info,
+            cell: None,
+            heads: heads.to_vec(),
+        };
         if node.kind == kind::TABLE {
             table(node, line, out);
             continue;
@@ -578,7 +608,16 @@ fn walk<'a>(
             kind::QUOTE => (depth, quotes + 1),
             _ => (depth, quotes),
         };
-        walk(&node.children, depth, quotes, schema, out);
+        let head =
+            node.children.first().filter(|first| node.kind == kind::QUOTE && first.kind == kind::PARAGRAPH);
+        match head {
+            Some(head) => {
+                let heads: Vec<BlockId> =
+                    std::iter::once(head.id.clone()).chain(heads.iter().cloned()).collect();
+                walk(&node.children, depth, quotes, &heads, schema, out);
+            }
+            None => walk(&node.children, depth, quotes, heads, schema, out),
+        }
     }
 }
 
@@ -737,6 +776,21 @@ mod tests {
         assert_eq!((infos[1].depth, infos[2].depth), (0, 1));
         assert_eq!((infos[3].number, infos[4].number), (Some(1), Some(2)));
         assert_eq!((infos[5].quotes, infos[5].checked), (1, Some(true)));
+    }
+
+    #[test]
+    fn a_quote_is_a_callout_from_the_key_that_completes_its_marker() {
+        let (mut editor, mut projection, mut view) = open("> [!tip|\n>\n> - item\n\nafter");
+        let kinds = |editor: &Editor, projection: &Projection| {
+            (0..projection.lines().len())
+                .map(|index| projection.callout(editor, index).map(|(head, callout)| (head, callout.kind)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(&editor, &projection), [None, None, None]);
+        view.typed(&mut editor, &mut projection, "]");
+        assert_eq!(view.text, "[!tip]\nitem\nafter");
+        let tip = Some((0, "tip".to_owned()));
+        assert_eq!(kinds(&editor, &projection), [tip.clone(), tip, None]);
     }
 
     #[test]

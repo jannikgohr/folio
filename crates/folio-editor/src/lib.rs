@@ -2,6 +2,7 @@
 //! block buffer and the editing commands.
 
 mod buffer;
+mod callout;
 mod commands;
 mod complete;
 mod diagnostics;
@@ -18,6 +19,7 @@ mod table;
 mod toolbar;
 
 pub use buffer::{BlockBuffer, BufferSelection, EditorError, Refresh};
+pub use callout::{Callout, Tone};
 pub use complete::{
     Action, CompletionItem, CompletionMenu, CompletionSource, Trigger, TriggerKind, find_trigger,
 };
