@@ -44,23 +44,42 @@ class Replaced extends WidgetType {
   }
 }
 
-/** The picture of an image, away from the caret. */
-class Picture extends WidgetType {
+/** The drag data of text that moves within the editor: its range. */
+export const movingText = 'application/x-folio-range';
+
+/** The picture of an image, away from the caret. It can be dragged to
+ *  another place. `length` is how long its source is in the text. */
+export class Picture extends WidgetType {
   constructor(
     readonly url: string,
-    readonly alt: string
+    readonly alt: string,
+    readonly length: number
   ) {
     super();
   }
   eq(other: Picture) {
-    return other.url === this.url && other.alt === this.alt;
+    return other.url === this.url && other.alt === this.alt && other.length === this.length;
   }
-  toDOM() {
+  toDOM(view: EditorView) {
     const image = document.createElement('img');
     image.className = 'cm-folio-image';
     image.src = this.url;
     image.alt = this.alt;
+    image.draggable = true;
+    image.addEventListener('dragstart', (event) => {
+      const from = view.posAtDOM(image);
+      event.dataTransfer?.setData(movingText, JSON.stringify({ from, to: from + this.length }));
+    });
+    // A click puts the caret behind the image, which shows its source.
+    image.addEventListener('click', () => {
+      view.dispatch({ selection: { anchor: view.posAtDOM(image) + this.length } });
+      view.focus();
+    });
     return image;
+  }
+  /** The picture takes its own presses, so the browser can drag it. */
+  ignoreEvent(event: Event) {
+    return event.type === 'mousedown' || event.type === 'dragstart' || event.type === 'click';
   }
 }
 
@@ -227,14 +246,14 @@ function highlight(
 }
 
 /** What stands for an atom away from the caret. */
-function atomWidget(atom: CoreDecoration | undefined, label: string, host: Required<FolioHost>) {
-  const attrs = atom?.attrs ?? {};
-  if (atom?.value === 'math' && attrs.source !== undefined) {
+function atomWidget(atom: CoreDecoration, label: string, host: Required<FolioHost>) {
+  const attrs = atom.attrs ?? {};
+  if (atom.value === 'math' && attrs.source !== undefined) {
     return new Formula(attrs.source, false, host);
   }
-  if (atom?.value === 'image' && attrs.src !== undefined) {
+  if (atom.value === 'image' && attrs.src !== undefined) {
     const url = host.imageUrl(attrs.src);
-    if (url) return new Picture(url, attrs.alt ?? '');
+    if (url) return new Picture(url, attrs.alt ?? '', atom.to - atom.from);
   }
   return new Replaced(label, true);
 }

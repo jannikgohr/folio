@@ -113,6 +113,8 @@ export interface FolioCore {
   canMoveBlock(at: number, target: number, after: boolean): boolean;
   moveBlock(at: number, target: number, after: boolean): CoreUpdate;
   selectBlock(at: number): CoreUpdate;
+  insertImage(src: string, alt: string): CoreUpdate;
+  moveText(from: number, to: number, target: number): CoreUpdate;
 }
 
 /** Marks a transaction that carries the core's answer, so it is not sent

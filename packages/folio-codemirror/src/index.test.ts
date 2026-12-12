@@ -138,4 +138,32 @@ describe('folio in CodeMirror', () => {
     caret(view, 3);
     expect(view.contentDOM.querySelector('img')).toBeNull();
   });
+
+  it('keeps a pasted picture with the host and puts in its image', async () => {
+    const stored: string[] = [];
+    const host: FolioHost = {
+      storeFile: async (file) => {
+        stored.push(file.name);
+        return `assets/${file.name}`;
+      }
+    };
+    const core = new FolioEditor('a');
+    let changed: () => void = () => {};
+    const done = new Promise<void>((resolve) => (changed = resolve));
+    const view = new EditorView({
+      state: folioState(core, { check: true, host }, [
+        EditorView.updateListener.of((update) => update.docChanged && changed())
+      ]),
+      parent: document.body
+    });
+    views.push(view);
+    caret(view, 1);
+    const paste = new Event('paste', { bubbles: true, cancelable: true });
+    const file = new File(['x'], 'cat.png', { type: 'image/png' });
+    Object.defineProperty(paste, 'clipboardData', { value: { files: [file], getData: () => '' } });
+    view.contentDOM.dispatchEvent(paste);
+    await done;
+    expect(stored).toEqual(['cat.png']);
+    expect(core.markdown()).toBe('a![](assets/cat.png)\n');
+  });
 });

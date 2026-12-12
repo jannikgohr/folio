@@ -18,8 +18,21 @@ function largeNote() {
 const notes = ['Inbox', 'Ideas', 'Reading list', 'Projects/Folio', 'Projects/Mindstream'];
 const people = ['ada', 'grace', 'linus', 'margaret'];
 
-/** A host with a few notes for `[[` and a few people for `@`. */
+/** Pictures the user brought, by the `src` the note gives them. They last
+ *  as long as the page. */
+const assets = new Map<string, string>();
+
+/** A host with a few notes for `[[`, a few people for `@`, and pictures
+ *  kept in memory. */
 const host: FolioHost = {
+  async storeFile(file) {
+    const src = `assets/${Date.now().toString(36)}-${file.name.replace(/[^\w.-]/g, '_')}`;
+    assets.set(src, URL.createObjectURL(file));
+    return src;
+  },
+  imageUrl(src) {
+    return assets.get(src) ?? (/^https?:/.test(src) ? src : undefined);
+  },
   complete(kind, query) {
     const found = (names: string[]) => names.filter((name) => name.toLowerCase().includes(query.toLowerCase()));
     if (kind === 'wikilink') {
