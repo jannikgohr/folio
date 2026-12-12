@@ -1,0 +1,87 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { EditorView } from '@codemirror/view';
+import { afterEach, describe, expect, it } from 'vitest';
+import { FolioEditor, initSync } from '../wasm/folio_web.js';
+import { applyAnswer, folioState, type Surface, type TableMenuActions, type TableMenuState } from './index';
+
+initSync({ module: readFileSync(resolve(__dirname, '../wasm/folio_web_bg.wasm')) });
+
+const views: EditorView[] = [];
+afterEach(() => views.splice(0).forEach((view) => view.destroy()));
+
+class MenuRecorder implements Surface<TableMenuState, TableMenuActions> {
+  state: TableMenuState | null = null;
+  actions!: TableMenuActions;
+  update(state: TableMenuState | null, actions: TableMenuActions) {
+    this.state = state;
+    this.actions = actions;
+  }
+}
+
+function open(markdown: string) {
+  const core = new FolioEditor(markdown);
+  const tableMenu = new MenuRecorder();
+  const view = new EditorView({
+    state: folioState(core, { check: true, surfaces: { tableMenu } }),
+    parent: document.body
+  });
+  views.push(view);
+  return { core, view, tableMenu };
+}
+
+/** Wait until the main editor's answer reached the cell's editor. */
+const settled = () => new Promise<void>((resolve) => queueMicrotask(resolve));
+
+function cellEditor(view: EditorView) {
+  const dom = view.dom.querySelector('.cm-folio-cell-active .cm-editor');
+  return dom ? EditorView.findFromDOM(dom as HTMLElement) : null;
+}
+
+const table = '| a | **b** |\n|-|-:|\n| c | d |';
+
+describe('tables', () => {
+  it('draw a grid with the looks of their cells', () => {
+    const { view } = open(`${table}\n\nend`);
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    const cells = Array.from(view.dom.querySelectorAll('.cm-folio-cell')).map((cell) => cell.textContent);
+    expect(cells).toEqual(['a', 'b', 'c', 'd']);
+    expect(view.dom.querySelector('th .cm-folio-mark-strong')?.textContent).toBe('b');
+    expect((view.dom.querySelectorAll('.cm-folio-cell')[3] as HTMLElement).style.textAlign).toBe('right');
+  });
+
+  it('edit the cell with the caret in an editor of its own', async () => {
+    const { core, view } = open(`${table}\n\nend`);
+    applyAnswer(view, core.select(0, 0));
+    await settled();
+    const cell = cellEditor(view)!;
+    expect(cell.state.doc.toString()).toBe('a');
+    cell.dispatch({ changes: { from: 1, insert: 'x' }, selection: { anchor: 2 }, userEvent: 'input.type' });
+    await settled();
+    expect(core.markdown()).toBe('| ax | **b** |\n| --- | ---: |\n| c | d |\n\nend\n');
+    expect(core.holds(view.state.doc.toString())).toBe(true);
+  });
+
+  it('go to the next cell with Tab and grow behind the last', async () => {
+    const { core, view } = open(table);
+    applyAnswer(view, core.select(view.state.doc.length, view.state.doc.length));
+    await settled();
+    const cell = cellEditor(view)!;
+    expect(cell.state.doc.toString()).toBe('d');
+    cell.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    await settled();
+    expect(view.dom.querySelectorAll('tr').length).toBe(3);
+    expect(cellEditor(view)?.state.doc.toString()).toBe('');
+  });
+
+  it('offer the actions of a row and run one', async () => {
+    const { core, view, tableMenu } = open(table);
+    applyAnswer(view, core.select(view.state.doc.length, view.state.doc.length));
+    await settled();
+    (view.dom.querySelector('.cm-folio-table-row') as HTMLElement).click();
+    expect(tableMenu.state?.items.map((item) => item.action)).toContain('DeleteRow');
+    tableMenu.actions.run('InsertRowAbove');
+    expect(core.markdown()).toBe('| a | **b** |\n| --- | ---: |\n|  |  |\n| c | d |\n');
+    expect(tableMenu.state).toBeNull();
+  });
+});

@@ -13,8 +13,10 @@ import { type FolioHost, withDefaults } from './host';
 import { defaultSurfaces, surfaceTheme } from './defaults';
 import { files } from './files';
 import { handles } from './handles';
-import { looks, theme, widgets } from './looks';
-import { menus, menuTheme } from './menus';
+import { looks, theme } from './looks';
+import { menus, menuTheme, passKey } from './menus';
+import { tableTheme } from './tables';
+import { widgets } from './widgets';
 import type { FolioSurfaces } from './surface';
 
 export * from './core';
@@ -122,11 +124,12 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
     files(core, host),
     clipboard(core),
     looks(core, host),
-    widgets(core, host),
+    widgets(core, host, { core, host, surfaces, passKey }),
     EditorView.lineWrapping,
     theme,
     surfaceTheme,
     menuTheme,
+    tableTheme,
     options.check
       ? EditorView.updateListener.of((update) => {
           if (update.docChanged && !core.holds(update.state.doc.toString())) {

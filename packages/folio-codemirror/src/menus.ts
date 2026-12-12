@@ -11,6 +11,7 @@ import {
   type Anchor,
   anchorOf,
   type CompletionActions,
+  focused,
   type CompletionState,
   type FindActions,
   type FindOptions,
@@ -67,7 +68,7 @@ class Completion {
 
   update(update: ViewUpdate) {
     if (update.docChanged || update.selectionSet) this.refresh();
-    else if (update.focusChanged && !update.view.hasFocus) this.close();
+    else if (update.focusChanged && !focused(update.view)) this.close();
     else if (update.geometryChanged && this.open) this.draw();
   }
 
@@ -196,7 +197,7 @@ class Selection {
 
   drawToolbar() {
     const { from, to } = this.view.state.selection.main;
-    const buttons = from === to || this.dragging || this.linkOpen || !this.view.hasFocus ? [] : this.core.toolbar();
+    const buttons = from === to || this.dragging || this.linkOpen || !focused(this.view) ? [] : this.core.toolbar();
     if (buttons.length === 0) {
       if (this.toolbarShown) this.surfaces.toolbar.update(null, this.toolbarActions, this.view);
       this.toolbarShown = false;
@@ -445,16 +446,34 @@ export function menus(core: FolioCore, host: Required<FolioHost>, surfaces: Foli
         }
       }
     ]),
-    controllers.of({ find, selection })
+    controllers.of({ completion, find, selection })
   ];
 }
 
 /** Where commands find the controllers, so a host can run them from its
  *  own buttons. */
-const controllers = Facet.define<
-  { find: ViewPlugin<Find>; selection: ViewPlugin<Selection> },
-  { find: ViewPlugin<Find>; selection: ViewPlugin<Selection> } | undefined
->({ combine: (values) => values[0] });
+interface Controllers {
+  completion: ViewPlugin<Completion>;
+  find: ViewPlugin<Find>;
+  selection: ViewPlugin<Selection>;
+}
+
+const controllers = Facet.define<Controllers, Controllers | undefined>({ combine: (values) => values[0] });
+
+/** Run a key of the main editor's menus that came to an editor inside it,
+ *  such as a table cell's. Returns whether it did something. */
+export function passKey(view: EditorView, key: string): boolean {
+  if (key === 'Mod-k') return openLink(view);
+  if (key === 'Mod-f') return openFind(view);
+  const plugins = view.state.facet(controllers);
+  const completion = plugins && view.plugin(plugins.completion);
+  if (!completion?.open) return false;
+  if (key === 'ArrowDown' || key === 'ArrowUp') completion.step(key === 'ArrowDown');
+  else if (key === 'Enter' || key === 'Tab') completion.pick(completion.highlight);
+  else if (key === 'Escape') completion.dismiss();
+  else return false;
+  return true;
+}
 
 /** Open the link popover for the selection or the link at the caret. */
 export function openLink(view: EditorView): boolean {

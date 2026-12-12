@@ -4,7 +4,7 @@
  * visible part. Blocks drawn as pictures come from a state field, since
  * CodeMirror takes block decorations only from there.
  */
-import { type EditorState, type Range, StateEffect, StateField } from '@codemirror/state';
+import { type Range, StateEffect } from '@codemirror/state';
 import {
   Decoration,
   type DecorationSet,
@@ -85,7 +85,7 @@ export class Picture extends WidgetType {
 
 /** A formula, in a line or as a block. A block shows under its source
  *  while the caret is in it. */
-class Formula extends WidgetType {
+export class Formula extends WidgetType {
   constructor(
     readonly source: string,
     readonly display: boolean,
@@ -118,7 +118,7 @@ class Formula extends WidgetType {
 
 /** A Mermaid diagram. It shows under its source while the caret is in
  *  it. */
-class Diagram extends WidgetType {
+export class Diagram extends WidgetType {
   constructor(
     readonly source: string,
     readonly host: Required<FolioHost>,
@@ -258,13 +258,28 @@ function atomWidget(atom: CoreDecoration, label: string, host: Required<FolioHos
   return new Replaced(label, true);
 }
 
+/** The core's view model of `from..to` in an editor whose text starts at
+ *  `base` in the core's text, as a table cell's does. */
+function viewAt(core: FolioCore, from: number, to: number, base: number) {
+  const model = core.view(from + base, to + base);
+  if (base === 0) return model;
+  return {
+    blocks: model.blocks.map((block) => ({ ...block, from: block.from - base, to: block.to - base })),
+    decorations: model.decorations.map((decoration) => ({
+      ...decoration,
+      from: decoration.from - base,
+      to: decoration.to - base
+    }))
+  };
+}
+
 /** The decorations of the visible part of the document, from the core's
  *  view model. */
-function decorations(core: FolioCore, host: Required<FolioHost>, view: EditorView): DecorationSet {
+function decorations(core: FolioCore, host: Required<FolioHost>, view: EditorView, base: number): DecorationSet {
   const ranges: Range<Decoration>[] = [];
   const seen = new Set<number>();
   for (const { from, to } of view.visibleRanges) {
-    const { blocks, decorations } = core.view(from, to);
+    const { blocks, decorations } = viewAt(core, from, to, base);
     for (const block of blocks) {
       if (seen.has(block.from)) continue;
       seen.add(block.from);
@@ -317,51 +332,25 @@ function decorations(core: FolioCore, host: Required<FolioHost>, view: EditorVie
   return Decoration.set(ranges, true);
 }
 
-export function looks(core: FolioCore, host: Required<FolioHost>) {
+/** How lines and text look. `base` is where the editor's text starts in
+ *  the core's text: 0 for the document, the start of a cell for a cell's
+ *  editor. */
+export function looks(core: FolioCore, host: Required<FolioHost>, base: () => number = () => 0) {
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
       constructor(view: EditorView) {
-        this.decorations = decorations(core, host, view);
+        this.decorations = decorations(core, host, view, base());
       }
       update(update: ViewUpdate) {
         const asked = update.transactions.some((tr) => tr.effects.some((effect) => effect.is(redraw)));
         if (update.docChanged || update.selectionSet || update.viewportChanged || asked) {
-          this.decorations = decorations(core, host, update.view);
+          this.decorations = decorations(core, host, update.view, base());
         }
       }
     },
     { decorations: (plugin) => plugin.decorations }
   );
-}
-
-/** The blocks drawn as pictures: a formula or a diagram away from the
- *  caret stands in for its source, and at the caret shows under it. */
-function blockWidgets(core: FolioCore, host: Required<FolioHost>, state: EditorState): DecorationSet {
-  const ranges: Range<Decoration>[] = [];
-  for (const widget of core.widgets()) {
-    if (widget.kind === 'table') continue;
-    const source = state.doc.sliceString(widget.from, widget.to);
-    const make = (preview: boolean) =>
-      widget.kind === 'math' ? new Formula(source, true, host, preview) : new Diagram(source, host, preview);
-    if (widget.active) {
-      ranges.push(Decoration.widget({ widget: make(true), block: true, side: 1 }).range(widget.to));
-    } else {
-      ranges.push(Decoration.replace({ widget: make(false), block: true }).range(widget.from, widget.to));
-    }
-  }
-  return Decoration.set(ranges, true);
-}
-
-export function widgets(core: FolioCore, host: Required<FolioHost>) {
-  return StateField.define<DecorationSet>({
-    create: (state) => blockWidgets(core, host, state),
-    update(value, tr) {
-      if (tr.docChanged || tr.selection) return blockWidgets(core, host, tr.state);
-      return value;
-    },
-    provide: (field) => EditorView.decorations.from(field)
-  });
 }
 
 export const theme = EditorView.baseTheme({
