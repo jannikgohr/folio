@@ -40,9 +40,11 @@ class Picker {
       apply: (language) => {
         const block = this.at === undefined ? undefined : blockAt(core, this.at);
         if (block) {
-          // Words behind the language stay.
+          // Words behind the language stay. Without a language they would
+          // be read as one.
           const rest = (block.info ?? '').trim().replace(/^\S*/, '');
-          applyAnswer(this.view, core.setCodeInfo(block.from, `${language.trim()}${rest}`));
+          const info = language.trim() && `${language.trim()}${rest}`;
+          applyAnswer(this.view, core.setCodeInfo(block.from, info));
         }
         this.close();
       },
