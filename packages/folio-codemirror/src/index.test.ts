@@ -107,6 +107,7 @@ describe('folio in CodeMirror', () => {
     expect(view.contentDOM.textContent).not.toContain('x^2]x^2');
     caret(view, 2);
     expect(view.contentDOM.querySelector('.cm-folio-math-block.cm-folio-preview')).not.toBeNull();
+    expect(view.contentDOM.querySelector('.cm-folio-math.cm-folio-first')?.getAttribute('spellcheck')).toBe('false');
     expect(view.contentDOM.textContent).toContain('x^2[x^2]');
     expect(drawn).toContain('true:x^2');
   });
@@ -120,6 +121,8 @@ describe('folio in CodeMirror', () => {
     caret(view, view.state.doc.length);
     expect(view.contentDOM.querySelector('.cm-folio-formula')?.textContent).toBe('<y>');
     expect(view.dom.querySelector('.cm-folio-diagram')?.textContent).toBe('diagram 8');
+    const drawn = Array.from(view.dom.querySelectorAll('.cm-folio-formula, .cm-folio-diagram'));
+    expect(drawn.map((element) => element.getAttribute('spellcheck'))).toEqual(['false', 'false']);
   });
 
   it('colors code with the tokens of the host', () => {
@@ -128,6 +131,7 @@ describe('folio in CodeMirror', () => {
     };
     const { view } = open('```js\nlet a\n```', host);
     expect(view.contentDOM.querySelector('.tok-keyword')?.textContent).toBe('let');
+    expect(view.contentDOM.querySelector('.cm-folio-code_block')?.getAttribute('spellcheck')).toBe('false');
   });
 
   it('shows an image by its URL away from the caret', () => {

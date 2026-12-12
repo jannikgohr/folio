@@ -118,6 +118,7 @@ export class Formula extends WidgetType {
   toDOM(view: EditorView) {
     const element = document.createElement(this.display ? 'div' : 'span');
     element.className = this.display ? 'cm-folio-math-block' : 'cm-folio-formula';
+    element.setAttribute('spellcheck', 'false');
     if (this.preview) element.classList.add('cm-folio-preview');
     if (this.source.trim()) void this.host.renderMath(this.source, this.display, element);
     else element.textContent = this.display ? 'Empty formula' : '';
@@ -148,6 +149,7 @@ export class Diagram extends WidgetType {
   toDOM(view: EditorView) {
     const element = document.createElement('div');
     element.className = 'cm-folio-diagram';
+    element.setAttribute('spellcheck', 'false');
     if (this.preview) element.classList.add('cm-folio-preview');
     if (this.source.trim()) void this.host.renderDiagram(this.source, element);
     else element.textContent = 'Empty diagram';
@@ -217,6 +219,10 @@ class TaskBox extends WidgetType {
   }
 }
 
+/** Marks whose text is code or a formula, which the browser should not
+ *  spellcheck. */
+export const unchecked = new Set(['cm-folio-mark-code', 'cm-folio-atom-math']);
+
 const hidden = Decoration.replace({});
 const marker = Decoration.mark({ class: 'cm-folio-marker' });
 
@@ -229,6 +235,7 @@ function lineDecoration(block: CoreBlock, edge: string) {
     style: `--folio-depth: ${block.depth}; --folio-quotes: ${block.quotes}`
   };
   if (block.info && edge.includes('cm-folio-first')) attributes['data-info'] = block.info.split(/\s/)[0];
+  if (block.kind === 'code_block' || block.kind === 'math') attributes.spellcheck = 'false';
   return Decoration.line({ class: classes.join(' '), attributes });
 }
 
@@ -335,11 +342,9 @@ function decorations(core: FolioCore, host: Required<FolioHost>, view: EditorVie
         case 'mark':
         case 'atom':
           if (decoration.to > decoration.from) {
-            ranges.push(
-              Decoration.mark({
-                class: `cm-folio-${decoration.look}-${decoration.value}`
-              }).range(decoration.from, decoration.to)
-            );
+            const look = `cm-folio-${decoration.look}-${decoration.value}`;
+            const attributes = unchecked.has(look) ? { spellcheck: 'false' } : undefined;
+            ranges.push(Decoration.mark({ class: look, attributes }).range(decoration.from, decoration.to));
           }
           break;
       }
