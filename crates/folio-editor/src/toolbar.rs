@@ -129,7 +129,8 @@ impl Editor {
     /// what dragging a picture or selected text does. A target that the
     /// delete would take along moves nothing: one inside the selection, and
     /// across blocks one in a block that goes or that merges into the
-    /// first. Returns whether anything moved.
+    /// first. A selection across a table does not move. Returns whether
+    /// anything moved.
     pub fn move_selection_to(&mut self, target: &folio_model::Position) -> Result<bool, EditorError> {
         if !self.has_range() {
             return Ok(false);
@@ -138,10 +139,17 @@ impl Editor {
         let (start, end) = self.ordered_selection(&outline)?;
         let (first, last, at) =
             (outline.find(&start.block)?, outline.find(&end.block)?, outline.find(&target.block)?);
+        // Moved as Markdown, cells would come back as blocks of their own.
+        let in_table = |row: &crate::commands::Row| {
+            [folio_model::kind::TABLE, folio_model::kind::TABLE_ROW, folio_model::kind::TABLE_CELL]
+                .iter()
+                .any(|kind| row.is(kind))
+        };
         let lost = if first == last {
             at == first && (start.offset..=end.offset).contains(&target.offset)
         } else {
-            (first..=last).contains(&at) && !(at == first && target.offset < start.offset)
+            outline.rows[first..=last].iter().any(in_table)
+                || (first..=last).contains(&at) && !(at == first && target.offset < start.offset)
         };
         if lost {
             return Ok(false);

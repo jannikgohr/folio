@@ -553,3 +553,17 @@ fn a_move_that_would_lose_its_target_changes_nothing() {
     assert!(!editor.move_selection_to(&at(1, 1)).unwrap());
     assert_eq!(markdown(&editor), "one\n\ntwo\n\nthree\n");
 }
+
+#[test]
+fn a_selection_across_a_table_stays_where_it_is() {
+    let mut editor = load("a|\n\n| x |\n| - |\n| y |\n\nb\n\nc");
+    let tree = editor.doc().tree();
+    let (first, last) = (tree.blocks[0].id.clone(), tree.blocks[3].id.clone());
+    let paragraph = tree.blocks[2].id.clone();
+    let at = |id: &folio_model::BlockId, offset| {
+        folio_model::Position::new(id.clone(), offset, folio_model::Affinity::After)
+    };
+    editor.select(&folio_editor::Selection { anchor: at(&first, 0), head: at(&paragraph, 1) }).unwrap();
+    assert!(!editor.move_selection_to(&at(&last, 1)).unwrap());
+    assert_eq!(markdown(&editor), "a\n\n| x |\n| --- |\n| y |\n\nb\n\nc\n");
+}
