@@ -517,3 +517,17 @@ fn a_moved_picture_comes_back_in_one_undo() {
     assert!(editor.undo());
     assert_eq!(markdown(&editor), "a ![cat](cat.png) b\n\nc\n");
 }
+
+#[test]
+fn typing_on_a_divider_starts_a_paragraph_behind_it() {
+    let mut editor = load("a\n\n---\n\nb|");
+    let divider = editor.doc().tree().blocks[1].id.clone();
+    editor.focus(&folio_model::Position::new(divider.clone(), 0, folio_model::Affinity::After)).unwrap();
+    editor.insert("x").unwrap();
+    assert_eq!(markdown(&editor), "a\n\n---\n\nx\n\nb\n");
+    editor.focus(&folio_model::Position::new(divider, 0, folio_model::Affinity::After)).unwrap();
+    editor.paste("y").unwrap();
+    assert_eq!(markdown(&editor), "a\n\n---\n\ny\n\nx\n\nb\n");
+    assert!(editor.undo());
+    assert_eq!(markdown(&editor), "a\n\n---\n\nx\n\nb\n");
+}
