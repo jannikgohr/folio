@@ -289,6 +289,14 @@ impl Session {
         self.finish(done)
     }
 
+    /// Give the code block whose line holds `at` another info string.
+    pub fn set_code_info(&mut self, at: usize, info: &str) -> Result<ViewUpdate, String> {
+        let block =
+            self.block_at(at).map(|line| line.block.clone()).ok_or_else(|| format!("no block at {at}"))?;
+        let done = self.editor.set_code_info(&block, info);
+        self.finish(done)
+    }
+
     pub fn paste(&mut self, markdown: &str) -> Result<ViewUpdate, String> {
         let done = self.editor.paste(markdown);
         self.finish(done)
@@ -802,6 +810,11 @@ impl FolioEditor {
         js(self.0.toggle_task(at))
     }
 
+    #[wasm_bindgen(js_name = setCodeInfo)]
+    pub fn set_code_info(&mut self, at: usize, info: &str) -> Result<JsValue, JsError> {
+        js(self.0.set_code_info(at, info))
+    }
+
     pub fn copy(&self) -> String {
         self.0.copy()
     }
@@ -1036,6 +1049,20 @@ mod tests {
         assert_eq!(cells[2], (Some(1), Some(0), Some('l')));
         let image = view.decorations.iter().find(|decoration| decoration.look == "atom").unwrap();
         assert_eq!(image.attrs.as_ref().unwrap()["src"], "pic.png");
+    }
+
+    #[test]
+    fn a_code_block_takes_another_language_in_one_undo() {
+        let mut session = Session::open("a\n\n```rust\nfn a() {}\n```");
+        session.select(4, 4).unwrap();
+        session.set_code_info(2, "  py`thon\n").unwrap();
+        assert_eq!(session.markdown(), "a\n\n```python\nfn a() {}\n```\n");
+        session.set_code_info(4, "").unwrap();
+        assert_eq!(session.markdown(), "a\n\n```\nfn a() {}\n```\n");
+        session.command("undo").unwrap();
+        assert_eq!(session.markdown(), "a\n\n```python\nfn a() {}\n```\n");
+        session.set_code_info(0, "rust").unwrap();
+        assert_eq!(session.markdown(), "a\n\n```python\nfn a() {}\n```\n");
     }
 
     #[test]

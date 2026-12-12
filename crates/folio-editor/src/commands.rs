@@ -1100,6 +1100,27 @@ impl Editor {
         })
     }
 
+    /// Give a code block another info string, which starts with its
+    /// language. An empty one takes it away. A fence cannot hold a backtick
+    /// or a line break in its info string, so those are dropped.
+    pub fn set_code_info(&mut self, id: &BlockId, info: &str) -> Result<()> {
+        let info: String = info.chars().filter(|c| *c != '`' && *c != '\n' && *c != '\r').collect();
+        let info = info.trim();
+        self.change(false, |editor| {
+            let outline = Outline::of(&editor.doc);
+            let row = outline.row(id)?;
+            if !row.is(kind::CODE_BLOCK) {
+                return Ok(());
+            }
+            let value = (!info.is_empty()).then(|| AttrValue::Str(info.to_owned()));
+            if row.attrs.get(attr::INFO) == value.as_ref() {
+                return Ok(());
+            }
+            editor.doc.edit(Origin::Local, |edit| edit.set_attr(id, attr::INFO, value))?;
+            Ok(())
+        })
+    }
+
     /// The selection as Markdown, for the clipboard. Within one block it
     /// is the text of the buffer. Across blocks it is the blocks, each cut
     /// to what is selected.
