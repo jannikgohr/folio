@@ -310,11 +310,22 @@ impl Projection {
         if self.lines.is_empty() || anchor > end || head > end {
             return Err(EditorError::InvalidRange(anchor..head));
         }
-        let place = |at: usize| {
-            let (index, local) = locate(&starts, at);
-            self.position(editor, index, self.unit.to_byte(&self.lines[index].text, local))
+        let (anchor_line, anchor_local) = locate(&starts, anchor);
+        let (head_line, head_local) = locate(&starts, head);
+        let to_byte = |index: usize, local: usize| self.unit.to_byte(&self.lines[index].text, local);
+        let open = editor.buffer().map(|buffer| buffer.block());
+        // The source of an atom has no document positions inside it, so a
+        // selection in the open line stays in buffer offsets.
+        if anchor_line == head_line && open == Some(&self.lines[head_line].block) {
+            let anchor = to_byte(anchor_line, anchor_local);
+            let head = to_byte(head_line, head_local);
+            editor.set_selection(BufferSelection { anchor, head })?;
+            return Ok(self.catch_up(editor));
+        }
+        let selection = Selection {
+            anchor: self.position(editor, anchor_line, to_byte(anchor_line, anchor_local)),
+            head: self.position(editor, head_line, to_byte(head_line, head_local)),
         };
-        let selection = Selection { anchor: place(anchor), head: place(head) };
         editor.select(&selection)?;
         Ok(self.catch_up(editor))
     }
@@ -772,6 +783,13 @@ mod tests {
         view.select(&mut editor, &mut projection, 5, 5);
         let parsed = projection.parsed(&editor, 0);
         assert!(parsed.constructs.iter().any(|construct| construct.range == (2..7)));
+    }
+
+    #[test]
+    fn a_selection_can_end_inside_the_source_of_an_atom() {
+        let (mut editor, mut projection, mut view) = open("![A picture](cat.png)|");
+        view.select(&mut editor, &mut projection, 4, 9);
+        assert_eq!(view.selection, (4, 9));
     }
 
     #[test]
