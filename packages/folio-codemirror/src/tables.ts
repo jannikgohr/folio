@@ -10,7 +10,7 @@ import { EditorView, keymap, WidgetType } from '@codemirror/view';
 import { applyAnswer, type CoreDecoration, type CoreUpdate, fromCore, type FolioCore } from './core';
 import type { FolioHost } from './host';
 import { icon, tableIcons } from './icons';
-import { looks, theme } from './looks';
+import { looks, theme, unchecked } from './looks';
 import { type FolioSurfaces, subViews, type TableMenuActions } from './surface';
 
 /** Marks a change of a cell's editor that comes from the main editor. */
@@ -321,6 +321,7 @@ function drawCell(cell: TableCell, host: Required<FolioHost>): Node[] {
     while (end < text.length && !hidden[end] && !replaced.has(end) && classes[end].join(' ') === look) end++;
     const span = document.createElement('span');
     if (look) span.className = look;
+    if (classes[at].some((name) => unchecked.has(name))) span.setAttribute('spellcheck', 'false');
     span.dataset.from = String(at);
     span.textContent = text.slice(at, end);
     nodes.push(span);
@@ -334,6 +335,7 @@ function drawAtom(replaced: CoreDecoration, atom: CoreDecoration | undefined, ho
   if (atom?.value === 'math' && attrs.source !== undefined) {
     const formula = document.createElement('span');
     formula.className = 'cm-folio-formula';
+    formula.setAttribute('spellcheck', 'false');
     void host.renderMath(attrs.source, false, formula);
     return formula;
   }
