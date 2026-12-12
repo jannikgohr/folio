@@ -531,3 +531,20 @@ fn typing_on_a_divider_starts_a_paragraph_behind_it() {
     assert!(editor.undo());
     assert_eq!(markdown(&editor), "a\n\n---\n\nx\n\nb\n");
 }
+
+#[test]
+fn a_move_that_would_lose_its_target_changes_nothing() {
+    let mut editor = load("one|\n\ntwo\n\nthree");
+    let ids: Vec<_> = editor.doc().tree().blocks.iter().map(|block| block.id.clone()).collect();
+    let at = |block: usize, offset| {
+        folio_model::Position::new(ids[block].clone(), offset, folio_model::Affinity::After)
+    };
+    // Across blocks the delete merges the target's block away.
+    editor.select(&folio_editor::Selection { anchor: at(0, 1), head: at(2, 2) }).unwrap();
+    assert!(!editor.move_selection_to(&at(2, 4)).unwrap());
+    assert_eq!(markdown(&editor), "one\n\ntwo\n\nthree\n");
+    // Inside the selection there is nowhere to go.
+    editor.select(&folio_editor::Selection { anchor: at(1, 0), head: at(1, 3) }).unwrap();
+    assert!(!editor.move_selection_to(&at(1, 1)).unwrap());
+    assert_eq!(markdown(&editor), "one\n\ntwo\n\nthree\n");
+}
