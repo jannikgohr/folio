@@ -480,6 +480,24 @@ impl Session {
         self.finish(done)
     }
 
+    /// Put an image at the caret, in the place of what is selected.
+    pub fn insert_image(&mut self, src: &str, alt: &str) -> Result<ViewUpdate, String> {
+        let done = self.editor.insert_image(src, alt);
+        self.finish(done)
+    }
+
+    /// Move the text at `from..to`, such as a picture, to `target`, as one
+    /// step for undo. A target inside the text moves nothing.
+    pub fn move_text(&mut self, from: usize, to: usize, target: usize) -> Result<ViewUpdate, String> {
+        if (from..=to).contains(&target) {
+            return self.select(target, target);
+        }
+        let target = self.projection.position_at(&self.editor, target);
+        self.projection.select(&mut self.editor, from, to).map_err(|error| error.to_string())?;
+        let done = self.editor.move_selection_to(&target).map(drop);
+        self.finish(done)
+    }
+
     /// The block a handle at a place moves: the block of its line, or the
     /// table of a cell.
     fn movable(&self, at: usize) -> Option<BlockId> {
@@ -707,6 +725,16 @@ impl FolioEditor {
         js(self.0.replace_all(query, replacement, &options))
     }
 
+    #[wasm_bindgen(js_name = insertImage)]
+    pub fn insert_image(&mut self, src: &str, alt: &str) -> Result<JsValue, JsError> {
+        js(self.0.insert_image(src, alt))
+    }
+
+    #[wasm_bindgen(js_name = moveText)]
+    pub fn move_text(&mut self, from: usize, to: usize, target: usize) -> Result<JsValue, JsError> {
+        js(self.0.move_text(from, to, target))
+    }
+
     pub fn handle(&self, at: usize) -> Result<JsValue, JsError> {
         js(Ok(self.0.handle(at)))
     }
@@ -864,6 +892,18 @@ mod tests {
         assert_eq!(session.markdown(), "c\n\n- a\n  - b\n\n| x |\n| --- |\n| y |\n");
         session.select_block(0).unwrap();
         assert_eq!(session.copy(), "c");
+    }
+
+    #[test]
+    fn a_picture_moves_by_places_in_the_view() {
+        let mut session = Session::open("a ![cat](cat.png) b\n\nc");
+        session.select(session.text().encode_utf16().count(), session.text().encode_utf16().count()).unwrap();
+        // Away from the caret the image is its source in the view's text.
+        assert_eq!(session.text(), "a ![cat](cat.png) b\nc");
+        session.move_text(2, 17, 21).unwrap();
+        assert_eq!(session.markdown(), "a  b\n\nc![cat](cat.png)\n");
+        session.insert_image("dog.png", "dog").unwrap();
+        assert_eq!(session.markdown(), "a  b\n\nc![cat](cat.png)![dog](dog.png)\n");
     }
 
     #[test]

@@ -54,6 +54,8 @@ pub struct Editor {
     redone: Vec<Step>,
     /// The last change was typing, so more typing joins its undo group.
     typing: bool,
+    /// Inside [`Editor::one_step`], where the undo group stays open.
+    in_step: bool,
     /// Whether an opening bracket brings its closing one, see
     /// [`Editor::set_auto_pair`].
     pub(crate) auto_pair: bool,
@@ -80,6 +82,7 @@ impl Editor {
             undone: Vec::new(),
             redone: Vec::new(),
             typing: false,
+            in_step: false,
             auto_pair: true,
             dismissed: std::cell::RefCell::new(None),
             diagnostics: Vec::new(),
@@ -188,8 +191,25 @@ impl Editor {
         let result = self.doc.edit(origin, f);
         self.refresh();
         self.record(before);
-        self.doc.close_undo_group();
+        self.close_undo_group();
         result
+    }
+
+    /// Run several commands as one step for undo, such as the delete and
+    /// the paste that move a picture.
+    pub fn one_step<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.end_typing();
+        let outer = std::mem::replace(&mut self.in_step, true);
+        let result = f(self);
+        self.in_step = outer;
+        self.close_undo_group();
+        result
+    }
+
+    fn close_undo_group(&mut self) {
+        if !self.in_step {
+            self.doc.close_undo_group();
+        }
     }
 
     /// Apply an update from another replica and say what it did to the
@@ -238,21 +258,21 @@ impl Editor {
         f: impl FnOnce(&mut Self) -> Result<R, EditorError>,
     ) -> Result<R, EditorError> {
         if !(typing && self.typing) {
-            self.doc.close_undo_group();
+            self.close_undo_group();
         }
         let before = self.selection();
         let result = f(self);
         self.record(before);
         self.typing = typing;
         if !typing {
-            self.doc.close_undo_group();
+            self.close_undo_group();
         }
         result
     }
 
     pub(crate) fn end_typing(&mut self) {
         self.typing = false;
-        self.doc.close_undo_group();
+        self.close_undo_group();
     }
 
     /// Note the selection around the undo group the document just opened

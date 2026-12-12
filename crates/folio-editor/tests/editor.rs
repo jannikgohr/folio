@@ -495,3 +495,25 @@ fn a_selection_from_a_divider_takes_the_divider_with_it() {
         assert!(editor.doc().tree().is_valid(editor.doc().schema()));
     }
 }
+
+fn markdown(editor: &Editor) -> String {
+    editor.syntax().export(&editor.doc().tree().to_blocks())
+}
+
+#[test]
+fn a_moved_picture_comes_back_in_one_undo() {
+    let mut editor = folio_editor::scenario::load("a ![cat](cat.png) b|\n\nc");
+    let image = editor.doc().tree().blocks[0].id.clone();
+    let last = editor.doc().tree().blocks[1].id.clone();
+    editor
+        .select(&folio_editor::Selection {
+            anchor: folio_model::Position::new(image.clone(), 2, folio_model::Affinity::After),
+            head: folio_model::Position::new(image, 3, folio_model::Affinity::Before),
+        })
+        .unwrap();
+    let target = folio_model::Position::new(last, 1, folio_model::Affinity::After);
+    assert!(editor.move_selection_to(&target).unwrap());
+    assert_eq!(markdown(&editor), "a  b\n\nc![cat](cat.png)\n");
+    assert!(editor.undo());
+    assert_eq!(markdown(&editor), "a ![cat](cat.png) b\n\nc\n");
+}
