@@ -1,0 +1,445 @@
+/**
+ * What the document looks like: the core's view model turned into
+ * CodeMirror decorations. Lines and marks come from a view plugin for the
+ * visible part. Blocks drawn as pictures come from a state field, since
+ * CodeMirror takes block decorations only from there.
+ */
+import { type EditorState, type Range, StateEffect, StateField } from '@codemirror/state';
+import {
+  Decoration,
+  type DecorationSet,
+  EditorView,
+  ViewPlugin,
+  type ViewUpdate,
+  WidgetType
+} from '@codemirror/view';
+import { applyAnswer, type CoreBlock, type CoreDecoration, type FolioCore } from './core';
+import type { FolioHost } from './host';
+
+/** Draw again, after something the decorations depend on arrived, such as
+ *  a language for highlighting. */
+export const redraw = StateEffect.define<null>();
+
+function requestRedraw(view: EditorView) {
+  queueMicrotask(() => view.dispatch({ effects: redraw.of(null) }));
+}
+
+/** What stands for a stretch the core replaced: an atom's label or a
+ *  character reference's character. */
+class Replaced extends WidgetType {
+  constructor(
+    readonly text: string,
+    readonly atom: boolean
+  ) {
+    super();
+  }
+  eq(other: Replaced) {
+    return other.text === this.text && other.atom === this.atom;
+  }
+  toDOM() {
+    const span = document.createElement('span');
+    span.textContent = this.text;
+    if (this.atom) span.className = 'cm-folio-atom';
+    return span;
+  }
+}
+
+/** The picture of an image, away from the caret. */
+class Picture extends WidgetType {
+  constructor(
+    readonly url: string,
+    readonly alt: string
+  ) {
+    super();
+  }
+  eq(other: Picture) {
+    return other.url === this.url && other.alt === this.alt;
+  }
+  toDOM() {
+    const image = document.createElement('img');
+    image.className = 'cm-folio-image';
+    image.src = this.url;
+    image.alt = this.alt;
+    return image;
+  }
+}
+
+/** A formula, in a line or as a block. A block shows under its source
+ *  while the caret is in it. */
+class Formula extends WidgetType {
+  constructor(
+    readonly source: string,
+    readonly display: boolean,
+    readonly host: Required<FolioHost>,
+    readonly preview = false
+  ) {
+    super();
+  }
+  eq(other: Formula) {
+    return (
+      other.source === this.source && other.display === this.display && other.preview === this.preview
+    );
+  }
+  toDOM(view: EditorView) {
+    const element = document.createElement(this.display ? 'div' : 'span');
+    element.className = this.display ? 'cm-folio-math-block' : 'cm-folio-formula';
+    if (this.preview) element.classList.add('cm-folio-preview');
+    if (this.source.trim()) void this.host.renderMath(this.source, this.display, element);
+    else element.textContent = this.display ? 'Empty formula' : '';
+    if (this.display && !this.preview) enter(view, element);
+    return element;
+  }
+  get estimatedHeight() {
+    return this.display ? 48 : -1;
+  }
+  ignoreEvent() {
+    return this.display;
+  }
+}
+
+/** A Mermaid diagram. It shows under its source while the caret is in
+ *  it. */
+class Diagram extends WidgetType {
+  constructor(
+    readonly source: string,
+    readonly host: Required<FolioHost>,
+    readonly preview = false
+  ) {
+    super();
+  }
+  eq(other: Diagram) {
+    return other.source === this.source && other.preview === this.preview;
+  }
+  toDOM(view: EditorView) {
+    const element = document.createElement('div');
+    element.className = 'cm-folio-diagram';
+    if (this.preview) element.classList.add('cm-folio-preview');
+    if (this.source.trim()) void this.host.renderDiagram(this.source, element);
+    else element.textContent = 'Empty diagram';
+    if (!this.preview) enter(view, element);
+    return element;
+  }
+  get estimatedHeight() {
+    return 160;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
+/** A click on a picture that stands for a block puts the caret into the
+ *  block, which shows its source then. */
+function enter(view: EditorView, element: HTMLElement) {
+  element.addEventListener('mousedown', (event) => {
+    event.preventDefault();
+    const at = view.posAtDOM(element);
+    view.dispatch({ selection: { anchor: at } });
+    view.focus();
+  });
+}
+
+/** The bullet or number in front of a list item. */
+class Bullet extends WidgetType {
+  constructor(readonly label: string) {
+    super();
+  }
+  eq(other: Bullet) {
+    return other.label === this.label;
+  }
+  toDOM() {
+    const span = document.createElement('span');
+    span.className = 'cm-folio-bullet';
+    span.textContent = this.label;
+    return span;
+  }
+}
+
+/** The box of a task. A click ticks it through the core. */
+class TaskBox extends WidgetType {
+  constructor(
+    readonly checked: boolean,
+    readonly at: number,
+    readonly core: FolioCore
+  ) {
+    super();
+  }
+  eq(other: TaskBox) {
+    return other.checked === this.checked && other.at === this.at;
+  }
+  toDOM(view: EditorView) {
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.className = 'cm-folio-task';
+    box.checked = this.checked;
+    box.addEventListener('mousedown', (event) => {
+      event.preventDefault();
+      applyAnswer(view, this.core.toggleTask(this.at));
+    });
+    return box;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
+const hidden = Decoration.replace({});
+const marker = Decoration.mark({ class: 'cm-folio-marker' });
+
+function lineDecoration(block: CoreBlock, edge: string) {
+  const classes = ['cm-folio-block', `cm-folio-${block.kind}`];
+  if (block.level) classes.push(`cm-folio-h${block.level}`);
+  if (block.active) classes.push('cm-folio-active');
+  if (edge) classes.push(edge);
+  const attributes: Record<string, string> = {
+    style: `--folio-depth: ${block.depth}; --folio-quotes: ${block.quotes}`
+  };
+  if (block.info && edge.includes('cm-folio-first')) attributes['data-info'] = block.info.split(/\s/)[0];
+  return Decoration.line({ class: classes.join(' '), attributes });
+}
+
+/** The lines of a block, each with its line decoration. A block of
+ *  several lines, such as code, marks its first and last. */
+function lines(view: EditorView, block: CoreBlock, ranges: Range<Decoration>[]) {
+  const first = view.state.doc.lineAt(block.from);
+  const last = view.state.doc.lineAt(block.to);
+  for (let number = first.number; number <= last.number; number++) {
+    const edge = [number === first.number && 'cm-folio-first', number === last.number && 'cm-folio-last']
+      .filter(Boolean)
+      .join(' ');
+    ranges.push(lineDecoration(block, edge).range(view.state.doc.line(number).from));
+  }
+}
+
+function highlight(
+  view: EditorView,
+  block: CoreBlock,
+  host: Required<FolioHost>,
+  ranges: Range<Decoration>[]
+) {
+  if (block.kind !== 'code_block' || !block.info) return;
+  const code = view.state.doc.sliceString(block.from, block.to);
+  const spans = host.highlight(block.info, code, () => requestRedraw(view));
+  for (const span of spans ?? []) {
+    if (span.to > span.from && span.to <= code.length) {
+      ranges.push(Decoration.mark({ class: span.className }).range(block.from + span.from, block.from + span.to));
+    }
+  }
+}
+
+/** What stands for an atom away from the caret. */
+function atomWidget(atom: CoreDecoration | undefined, label: string, host: Required<FolioHost>) {
+  const attrs = atom?.attrs ?? {};
+  if (atom?.value === 'math' && attrs.source !== undefined) {
+    return new Formula(attrs.source, false, host);
+  }
+  if (atom?.value === 'image' && attrs.src !== undefined) {
+    const url = host.imageUrl(attrs.src);
+    if (url) return new Picture(url, attrs.alt ?? '');
+  }
+  return new Replaced(label, true);
+}
+
+/** The decorations of the visible part of the document, from the core's
+ *  view model. */
+function decorations(core: FolioCore, host: Required<FolioHost>, view: EditorView): DecorationSet {
+  const ranges: Range<Decoration>[] = [];
+  const seen = new Set<number>();
+  for (const { from, to } of view.visibleRanges) {
+    const { blocks, decorations } = core.view(from, to);
+    for (const block of blocks) {
+      if (seen.has(block.from)) continue;
+      seen.add(block.from);
+      lines(view, block, ranges);
+      highlight(view, block, host, ranges);
+      if (block.checked !== undefined) {
+        const box = new TaskBox(block.checked, block.from, core);
+        ranges.push(Decoration.widget({ widget: box, side: -1 }).range(block.from));
+      } else if (block.kind === 'list_item') {
+        const label = block.number === undefined ? '•' : `${block.number}.`;
+        ranges.push(Decoration.widget({ widget: new Bullet(label), side: -1 }).range(block.from));
+      }
+    }
+    const atoms = new Map<string, CoreDecoration>();
+    for (const decoration of decorations) {
+      if (decoration.look === 'atom') atoms.set(`${decoration.from}:${decoration.to}`, decoration);
+    }
+    for (const decoration of decorations) {
+      if (decoration.from < from - 1 && decoration.to < from) continue;
+      switch (decoration.look) {
+        case 'hidden':
+          if (decoration.to > decoration.from) {
+            ranges.push(hidden.range(decoration.from, decoration.to));
+          }
+          break;
+        case 'replaced': {
+          const atom = atoms.get(`${decoration.from}:${decoration.to}`);
+          const widget = atom
+            ? atomWidget(atom, decoration.value ?? '', host)
+            : new Replaced(decoration.value ?? '', false);
+          ranges.push(Decoration.replace({ widget }).range(decoration.from, decoration.to));
+          break;
+        }
+        case 'marker':
+          ranges.push(marker.range(decoration.from, decoration.to));
+          break;
+        case 'mark':
+        case 'atom':
+          if (decoration.to > decoration.from) {
+            ranges.push(
+              Decoration.mark({
+                class: `cm-folio-${decoration.look}-${decoration.value}`
+              }).range(decoration.from, decoration.to)
+            );
+          }
+          break;
+      }
+    }
+  }
+  return Decoration.set(ranges, true);
+}
+
+export function looks(core: FolioCore, host: Required<FolioHost>) {
+  return ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet;
+      constructor(view: EditorView) {
+        this.decorations = decorations(core, host, view);
+      }
+      update(update: ViewUpdate) {
+        const asked = update.transactions.some((tr) => tr.effects.some((effect) => effect.is(redraw)));
+        if (update.docChanged || update.selectionSet || update.viewportChanged || asked) {
+          this.decorations = decorations(core, host, update.view);
+        }
+      }
+    },
+    { decorations: (plugin) => plugin.decorations }
+  );
+}
+
+/** The blocks drawn as pictures: a formula or a diagram away from the
+ *  caret stands in for its source, and at the caret shows under it. */
+function blockWidgets(core: FolioCore, host: Required<FolioHost>, state: EditorState): DecorationSet {
+  const ranges: Range<Decoration>[] = [];
+  for (const widget of core.widgets()) {
+    if (widget.kind === 'table') continue;
+    const source = state.doc.sliceString(widget.from, widget.to);
+    const make = (preview: boolean) =>
+      widget.kind === 'math' ? new Formula(source, true, host, preview) : new Diagram(source, host, preview);
+    if (widget.active) {
+      ranges.push(Decoration.widget({ widget: make(true), block: true, side: 1 }).range(widget.to));
+    } else {
+      ranges.push(Decoration.replace({ widget: make(false), block: true }).range(widget.from, widget.to));
+    }
+  }
+  return Decoration.set(ranges, true);
+}
+
+export function widgets(core: FolioCore, host: Required<FolioHost>) {
+  return StateField.define<DecorationSet>({
+    create: (state) => blockWidgets(core, host, state),
+    update(value, tr) {
+      if (tr.docChanged || tr.selection) return blockWidgets(core, host, tr.state);
+      return value;
+    },
+    provide: (field) => EditorView.decorations.from(field)
+  });
+}
+
+export const theme = EditorView.baseTheme({
+  '.cm-folio-marker': { opacity: '0.45' },
+  '.cm-folio-mark-strong': { fontWeight: '700' },
+  '.cm-folio-mark-em': { fontStyle: 'italic' },
+  '.cm-folio-mark-strike': { textDecoration: 'line-through' },
+  '.cm-folio-mark-code': {
+    fontFamily: 'var(--folio-mono, ui-monospace, monospace)',
+    fontSize: '0.9em',
+    background: 'var(--folio-code-background, rgba(127, 127, 127, 0.12))',
+    borderRadius: '3px'
+  },
+  '.cm-folio-mark-link, .cm-folio-atom': {
+    color: 'var(--folio-link, #2563eb)',
+    textDecoration: 'underline'
+  },
+  '.cm-folio-heading': { fontWeight: '700' },
+  '.cm-folio-h1': { fontSize: '1.9em' },
+  '.cm-folio-h2': { fontSize: '1.55em' },
+  '.cm-folio-h3': { fontSize: '1.3em' },
+  '.cm-folio-h4': { fontSize: '1.12em' },
+  '.cm-folio-block': {
+    paddingLeft: 'calc(var(--folio-depth) * 1.5em + var(--folio-quotes) * 1em)'
+  },
+  '.cm-folio-list_item': {
+    paddingLeft: 'calc(var(--folio-depth) * 1.5em + var(--folio-quotes) * 1em + 1.5em)'
+  },
+  '.cm-folio-bullet, .cm-folio-task': {
+    display: 'inline-block',
+    width: '1.5em',
+    marginLeft: '-1.5em',
+    marginTop: '0',
+    marginBottom: '0'
+  },
+  '.cm-folio-code_block, .cm-folio-block.cm-folio-math': {
+    fontFamily: 'var(--folio-mono, ui-monospace, monospace)',
+    fontSize: '0.9em',
+    background: 'var(--folio-code-background, rgba(127, 127, 127, 0.1))',
+    paddingRight: '0.75em'
+  },
+  '.cm-folio-code_block.cm-folio-first, .cm-folio-block.cm-folio-math.cm-folio-first': {
+    paddingTop: '0.4em',
+    position: 'relative'
+  },
+  '.cm-folio-code_block.cm-folio-last, .cm-folio-block.cm-folio-math.cm-folio-last': {
+    paddingBottom: '0.4em'
+  },
+  '.cm-folio-code_block.cm-folio-first[data-info]::after': {
+    content: 'attr(data-info)',
+    position: 'absolute',
+    right: '0.6em',
+    top: '0.3em',
+    fontSize: '0.75em',
+    opacity: '0.5'
+  },
+  '.cm-folio-formula': { padding: '0 0.1em' },
+  '.cm-folio-math-block, .cm-folio-diagram': {
+    display: 'flex',
+    justifyContent: 'center',
+    padding: '0.5em 0',
+    cursor: 'text',
+    overflowX: 'auto'
+  },
+  '.cm-folio-diagram svg': { maxWidth: '100%', height: 'auto' },
+  '.cm-folio-preview': {
+    borderTop: '1px dashed var(--folio-rule, rgba(127, 127, 127, 0.35))',
+    cursor: 'default'
+  },
+  '.cm-folio-render-error': {
+    display: 'block',
+    textAlign: 'left',
+    color: 'var(--folio-error, #b91c1c)',
+    fontFamily: 'var(--folio-mono, ui-monospace, monospace)',
+    fontSize: '0.85em',
+    whiteSpace: 'pre-wrap'
+  },
+  '.cm-folio-formula.cm-folio-render-error': { display: 'inline', whiteSpace: 'normal' },
+  '.cm-folio-image': { maxWidth: '100%', verticalAlign: 'bottom' },
+  '.cm-folio-divider': {
+    backgroundImage:
+      'linear-gradient(var(--folio-rule, rgba(127, 127, 127, 0.35)), var(--folio-rule, rgba(127, 127, 127, 0.35)))',
+    backgroundSize: '100% 1px',
+    backgroundPosition: 'center',
+    backgroundRepeat: 'no-repeat'
+  },
+  '.tok-keyword, .tok-operatorKeyword, .tok-modifier': { color: 'var(--folio-token-keyword, #7c3aed)' },
+  '.tok-string, .tok-string2, .tok-regexp': { color: 'var(--folio-token-string, #15803d)' },
+  '.tok-comment': { color: 'var(--folio-token-comment, #6b7280)', fontStyle: 'italic' },
+  '.tok-number, .tok-bool, .tok-atom, .tok-literal': { color: 'var(--folio-token-number, #b45309)' },
+  '.tok-typeName, .tok-className, .tok-namespace, .tok-macroName': {
+    color: 'var(--folio-token-type, #0e7490)'
+  },
+  '.tok-variableName.tok-definition, .tok-propertyName.tok-definition, .tok-function': {
+    color: 'var(--folio-token-name, #1d4ed8)'
+  },
+  '.tok-meta, .tok-processingInstruction': { color: 'var(--folio-token-comment, #6b7280)' },
+  '.tok-heading': { fontWeight: '700' },
+  '.tok-invalid': { color: 'var(--folio-error, #b91c1c)' }
+});

@@ -1,0 +1,78 @@
+/**
+ * What the editor asks its host for. Every member is optional: without
+ * one the editor falls back to a plain default, so a test or a demo runs
+ * with an empty host.
+ */
+
+/** A stretch of code and the classes that color it. */
+export interface HighlightSpan {
+  from: number;
+  to: number;
+  className: string;
+}
+
+export interface FolioHost {
+  /** The URL that shows the picture of an image's `src`, or `undefined`
+   *  to show the image as text. By default a `src` with a scheme or a
+   *  leading slash is its own URL. */
+  imageUrl?(src: string): string | undefined;
+  /** The tokens of a code block's `code`. `info` is its info string,
+   *  which starts with the language. While the language still loads,
+   *  answer `undefined` and call `ready` once it is there. */
+  highlight?(info: string, code: string, ready: () => void): HighlightSpan[] | undefined;
+  /** Draw a formula in LaTeX into `element`. `display` is set for a math
+   *  block, not for a formula in a line. */
+  renderMath?(source: string, display: boolean, element: HTMLElement): void | Promise<void>;
+  /** Draw a Mermaid diagram into `element`. */
+  renderDiagram?(source: string, element: HTMLElement): void | Promise<void>;
+}
+
+/** The host with the package's defaults where it has nothing: KaTeX for
+ *  math, pele for Mermaid and CodeMirror's language parsers for code.
+ *  Each loads when a note first needs it. */
+export function withDefaults(host: FolioHost): Required<FolioHost> {
+  return {
+    imageUrl: host.imageUrl ?? ownUrl,
+    highlight: host.highlight ?? lezerHighlight,
+    renderMath: host.renderMath ?? katexMath,
+    renderDiagram: host.renderDiagram ?? peleDiagram
+  };
+}
+
+function ownUrl(src: string) {
+  return /^([a-z][a-z0-9+.-]*:|\/)/i.test(src) ? src : undefined;
+}
+
+function showError(element: HTMLElement, error: unknown) {
+  element.classList.add('cm-folio-render-error');
+  element.textContent = error instanceof Error ? error.message : String(error);
+}
+
+async function katexMath(source: string, display: boolean, element: HTMLElement) {
+  try {
+    const { renderMath } = await import('./render/katex');
+    renderMath(source, display, element);
+  } catch (error) {
+    showError(element, error);
+  }
+}
+
+async function peleDiagram(source: string, element: HTMLElement) {
+  try {
+    const { renderDiagram } = await import('./render/pele');
+    await renderDiagram(source, element);
+  } catch (error) {
+    showError(element, error);
+  }
+}
+
+type Lezer = typeof import('./render/lezer');
+let lezer: Lezer | undefined;
+let lezerLoading: Promise<Lezer> | undefined;
+
+function lezerHighlight(info: string, code: string, ready: () => void) {
+  if (lezer) return lezer.highlight(info, code, ready);
+  lezerLoading ??= import('./render/lezer').then((module) => (lezer = module));
+  void lezerLoading.then(ready);
+  return undefined;
+}
