@@ -3,6 +3,7 @@
 // people in one note would.
 import { createFolio, type Folio, type FolioHost } from '../src/index';
 import sample from './sample.md?raw';
+import { aboveKeyboard, toolbar } from './toolbar';
 
 /** A note of about a megabyte, the size Folio is measured on. */
 function largeNote() {
@@ -51,6 +52,10 @@ function hostFor(presence: (selection: Uint8Array | undefined) => void): FolioHo
 const query = new URLSearchParams(location.search);
 const large = query.has('large');
 const single = query.has('single');
+/** On a touch screen the toolbar stands above the keyboard, and selected
+ *  text gets the system's menu to copy and paste instead of the editor's
+ *  toolbar. */
+const touch = matchMedia('(pointer: coarse)').matches;
 
 async function main() {
   const status = document.getElementById('status')!;
@@ -64,12 +69,19 @@ async function main() {
     if (!large) output.textContent = editors[0].markdown();
   };
 
+  document.body.classList.toggle('touch', touch);
+  const bar = document.getElementById('bar')!;
+  const commands = toolbar(bar);
+  if (touch) aboveKeyboard(bar);
+
   for (const [index, id] of (single ? ['left'] : ['left', 'right']).entries()) {
     const other = () => editors[1 - index];
     const editor = await createFolio({
       parent: document.getElementById(id)!,
       markdown: index === 0 ? (large ? largeNote() : sample) : undefined,
       check: !large,
+      surfaces: { commands },
+      selectionToolbar: !touch,
       host: hostFor((selection) =>
         queueMicrotask(() => other()?.setPeers([{ id: index, name: names[index], color: colors[index], selection }]))
       ),

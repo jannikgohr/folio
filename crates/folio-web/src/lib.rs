@@ -7,7 +7,7 @@
 
 use folio_editor::{
     Action, Callout, Change, Editor, EditorError, Look, Match, Projection, SearchOptions, Selection, Syntax,
-    TableAction, TableAxis, TriggerKind, Unit, Update, decorate, slash_items,
+    TableAction, TableAxis, Tool, TriggerKind, Unit, Update, decorate, slash_items,
 };
 use folio_model::{Affinity, BlockId, Position, StickyPosition, kind};
 use std::collections::BTreeMap;
@@ -127,6 +127,14 @@ pub struct ToolbarButton {
     pub mark: &'static str,
     pub label: &'static str,
     /// All of the selection has the mark.
+    pub active: bool,
+}
+
+/// Whether a button of the host's toolbar applies at the caret and
+/// whether it is on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ToolView {
+    pub enabled: bool,
     pub active: bool,
 }
 
@@ -531,6 +539,22 @@ impl Session {
             .collect()
     }
 
+    /// The buttons of the host's toolbar by name.
+    pub fn tools(&self) -> BTreeMap<&'static str, ToolView> {
+        self.editor
+            .tool_states(Tool::ALL)
+            .into_iter()
+            .map(|(tool, state)| (tool.name(), ToolView { enabled: state.enabled, active: state.active }))
+            .collect()
+    }
+
+    /// Press a button of the host's toolbar by its name.
+    pub fn run_tool(&mut self, name: &str) -> Result<ViewUpdate, String> {
+        let tool = Tool::from_name(name).ok_or_else(|| format!("no tool {name}"))?;
+        let done = self.editor.run_tool(tool).map(drop);
+        self.finish(done)
+    }
+
     /// The address of the link at the selection or around the caret.
     pub fn link_href(&self) -> Option<String> {
         self.editor.link_href()
@@ -864,6 +888,15 @@ impl FolioEditor {
 
     pub fn toolbar(&self) -> Result<JsValue, JsError> {
         js(Ok(self.0.toolbar()))
+    }
+
+    pub fn tools(&self) -> Result<JsValue, JsError> {
+        js(Ok(self.0.tools()))
+    }
+
+    #[wasm_bindgen(js_name = runTool)]
+    pub fn run_tool(&mut self, name: &str) -> Result<JsValue, JsError> {
+        js(self.0.run_tool(name))
     }
 
     #[wasm_bindgen(js_name = linkHref)]

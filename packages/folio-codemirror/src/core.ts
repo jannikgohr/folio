@@ -125,6 +125,8 @@ export interface FolioCore {
   commitSlash(label: string): CoreUpdate;
   dismissTrigger(): void;
   toolbar(): { mark: string; label: string; active: boolean }[];
+  tools(): Record<string, { enabled: boolean; active: boolean }>;
+  runTool(name: string): CoreUpdate;
   linkHref(): string | undefined;
   setLink(href: string | undefined): CoreUpdate;
   find(query: string, options: CoreFindOptions): CoreRange[];

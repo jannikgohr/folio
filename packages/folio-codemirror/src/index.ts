@@ -9,6 +9,7 @@
 import { EditorSelection, EditorState, Prec, type Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { codeTheme, codeTools } from './code';
+import { commands } from './commands';
 import { applyAnswer, type FolioCore, handOver } from './core';
 import { type FolioHost, withDefaults } from './host';
 import { defaultSurfaces, surfaceTheme } from './defaults';
@@ -136,8 +137,11 @@ export interface FolioOptions {
    *  draw math, diagrams and code. */
   host?: FolioHost;
   /** Surfaces to draw menus, the toolbar, the link popover and the find
-   *  bar with, in place of the plain ones. */
+   *  bar with, in place of the plain ones, and the host's own toolbars. */
   surfaces?: Partial<FolioSurfaces>;
+  /** Show the toolbar over selected text. Turn it off on a phone, where
+   *  the system shows its own menu to copy and paste there. */
+  selectionToolbar?: boolean;
   /** After every change, check that the view holds the core's text. For
    *  development and tests: it reads the whole document. */
   check?: boolean;
@@ -150,7 +154,8 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
   const code = codeTools(core, surfaces);
   return [
     handOver(core),
-    menus(core, host, surfaces),
+    menus(core, host, surfaces, options.selectionToolbar ?? true),
+    commands(core, host, options.host?.storeFile !== undefined, surfaces.commands),
     handles(core),
     presence(core, host),
     keys(core),

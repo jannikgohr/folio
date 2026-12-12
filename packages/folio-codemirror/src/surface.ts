@@ -135,6 +135,49 @@ export interface LanguageActions {
   close(): void;
 }
 
+/** A button of the host's own toolbar. A mark's button has the mark's
+ *  name, `link` opens the link popover and `image` asks for a picture
+ *  file for the host's `storeFile`. */
+export type FolioCommand =
+  | 'undo'
+  | 'redo'
+  | 'strong'
+  | 'em'
+  | 'strike'
+  | 'code'
+  | 'link'
+  | 'paragraph'
+  | 'heading_1'
+  | 'heading_2'
+  | 'heading_3'
+  | 'heading_4'
+  | 'heading_5'
+  | 'heading_6'
+  | 'bullet_list'
+  | 'numbered_list'
+  | 'task_list'
+  | 'code_block'
+  | 'math_block'
+  | 'diagram'
+  | 'table'
+  | 'image';
+
+/** Whether a button applies at the caret, and whether what it stands for
+ *  is there: the mark, the kind of block, the link. */
+export interface CommandState {
+  enabled: boolean;
+  active: boolean;
+}
+
+export type CommandsState = Record<FolioCommand, CommandState>;
+
+export interface CommandsActions {
+  /** Press a button. One that turns the block into a kind it has turns
+   *  it back into a paragraph. One that puts a block in takes the place
+   *  of an empty paragraph or follows the block. */
+  run(command: FolioCommand): void;
+}
+
 /** The surfaces of an editor. A host replaces any of them. */
 export interface FolioSurfaces {
   completion: Surface<CompletionState, CompletionActions>;
@@ -143,6 +186,10 @@ export interface FolioSurfaces {
   find: Surface<FindState, FindActions>;
   tableMenu: Surface<TableMenuState, TableMenuActions>;
   language: Surface<LanguageState, LanguageActions>;
+  /** The host's own toolbars, such as a bar above the note or above the
+   *  keyboard. The package draws none, and works out their state only for
+   *  a host that passes this. */
+  commands?: Surface<CommandsState, CommandsActions>;
 }
 
 /** An editor inside the main one, such as the editor of a table cell, and
