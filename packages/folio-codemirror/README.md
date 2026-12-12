@@ -31,7 +31,7 @@ Every member of `FolioHost` is optional.
 | `storeFile(file)` | Keep a pasted or dropped picture and give its `src` | Files are not taken |
 | `imageUrl(src)` | The URL that shows an image | A `src` with a scheme or a leading `/` is its own URL |
 | `renderMath(source, display, element)` | Draw LaTeX | KaTeX, loaded with the first formula |
-| `renderDiagram(source, element)` | Draw a `mermaid` block | pele, loaded with the first diagram |
+| `renderDiagram(source, element)` | Draw a `mermaid` block, optionally answering a function the editor calls when the diagram leaves the view | pele, loaded with the first diagram, fitted to the column |
 | `highlight(info, code, ready)` | Tokens of a code block | CodeMirror's parsers from `@codemirror/language-data` |
 | `openLink(href)` | Follow a link the user Ctrl- or Cmd-clicked | A new tab |
 | `presence(selection)` | The user's selection changed, as bytes for peers | Nothing |

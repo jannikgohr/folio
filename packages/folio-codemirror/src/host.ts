@@ -13,6 +13,9 @@ export interface HighlightSpan {
   className: string;
 }
 
+/** What drawing a diagram answers: nothing, or a function to stop it. */
+export type Drawn = void | (() => void);
+
 export interface FolioHost {
   /** What `[[` and `@` offer for a query, and the host's own items for
    *  `/`, which follow the built-in ones. */
@@ -38,8 +41,10 @@ export interface FolioHost {
   /** Draw a formula in LaTeX into `element`. `display` is set for a math
    *  block, not for a formula in a line. */
   renderMath?(source: string, display: boolean, element: HTMLElement): void | Promise<void>;
-  /** Draw a Mermaid diagram into `element`. */
-  renderDiagram?(source: string, element: HTMLElement): void | Promise<void>;
+  /** Draw a Mermaid diagram into `element`. It may answer a function that
+   *  stops keeping the drawing up to date, called once the diagram leaves
+   *  the view. */
+  renderDiagram?(source: string, element: HTMLElement): Drawn | Promise<Drawn>;
 }
 
 /** The host with the package's defaults where it has nothing: KaTeX for
@@ -79,7 +84,7 @@ async function katexMath(source: string, display: boolean, element: HTMLElement)
 async function peleDiagram(source: string, element: HTMLElement) {
   try {
     const { renderDiagram } = await import('./render/pele');
-    await renderDiagram(source, element);
+    return await renderDiagram(source, element);
   } catch (error) {
     showError(element, error);
   }
