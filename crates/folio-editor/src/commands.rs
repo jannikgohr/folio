@@ -92,6 +92,19 @@ impl Outline {
     }
 }
 
+/// The last block with text in a tree, or its root when none has text.
+fn last_text(doc: &Doc, id: &BlockId) -> BlockId {
+    let tree = doc.tree();
+    let Some(mut node) = tree.find(id) else { return id.clone() };
+    while text_kind(doc, &node.kind) == TextKind::None {
+        match node.children.last() {
+            Some(child) => node = child,
+            None => break,
+        }
+    }
+    node.id.clone()
+}
+
 fn text_kind(doc: &Doc, kind: &str) -> TextKind {
     doc.schema().spec(kind).text
 }
@@ -1194,6 +1207,8 @@ impl Editor {
                     (_, None, _) => (id.clone(), head.len()),
                 })
             })?;
+            // A pasted quote or list has its text in its last child.
+            let caret = last_text(&editor.doc, &caret);
             editor.place_caret(&caret, at)
         })
     }
