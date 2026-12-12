@@ -50,12 +50,18 @@ export async function createFolio(options: CreateOptions): Promise<Folio> {
   await loadFolio();
   const core = options.markdown === undefined ? FolioEditor.replica() : new FolioEditor(options.markdown);
   let remote = false;
+  // Some changes leave the view's text as it was, such as ticking a task,
+  // so a change is when the document's state vector moves.
+  let version = core.stateVector().join();
   const view = new EditorView({
     parent: options.parent,
     state: folioState(core, options, [
       options.extensions ?? [],
-      EditorView.updateListener.of((update) => {
-        if (update.docChanged) options.onChange?.(!remote);
+      EditorView.updateListener.of(() => {
+        const now = core.stateVector().join();
+        if (now === version) return;
+        version = now;
+        options.onChange?.(!remote);
       })
     ])
   });

@@ -141,13 +141,16 @@ describe('folio in CodeMirror', () => {
 
   it('keeps a pasted picture with the host and puts in its image', async () => {
     const stored: string[] = [];
+    let kept: () => void = () => {};
     const host: FolioHost = {
       storeFile: async (file) => {
         stored.push(file.name);
+        // The user goes on while the host keeps the file.
+        await new Promise<void>((resolve) => (kept = resolve));
         return `assets/${file.name}`;
       }
     };
-    const core = new FolioEditor('a');
+    const core = new FolioEditor('a\n\nb');
     let changed: () => void = () => {};
     const done = new Promise<void>((resolve) => (changed = resolve));
     const view = new EditorView({
@@ -162,9 +165,11 @@ describe('folio in CodeMirror', () => {
     const file = new File(['x'], 'cat.png', { type: 'image/png' });
     Object.defineProperty(paste, 'clipboardData', { value: { files: [file], getData: () => '' } });
     view.contentDOM.dispatchEvent(paste);
+    caret(view, 3);
+    kept();
     await done;
     expect(stored).toEqual(['cat.png']);
-    expect(core.markdown()).toBe('a![](assets/cat.png)\n');
+    expect(core.markdown()).toBe('a![](assets/cat.png)\n\nb\n');
   });
 
   it('shows the caret and selection of a peer where its text went', () => {
@@ -197,5 +202,16 @@ describe('folio in CodeMirror', () => {
     expect(two.view.state.doc.toString()).toBe('one!');
     one.destroy();
     two.destroy();
+  });
+
+  it('tells the host about a change that leaves the text as it was', async () => {
+    const changes: boolean[] = [];
+    const folio = await createFolio({ parent: document.body, markdown: '- [ ] todo', onChange: (local) => changes.push(local) });
+    (folio.view.contentDOM.querySelector('input.cm-folio-task') as HTMLInputElement).dispatchEvent(
+      new MouseEvent('mousedown', { bubbles: true })
+    );
+    expect(folio.markdown()).toBe('- [x] todo\n');
+    expect(changes).toEqual([true]);
+    folio.destroy();
   });
 });

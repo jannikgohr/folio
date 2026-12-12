@@ -44,8 +44,13 @@ class Replaced extends WidgetType {
   }
 }
 
-/** The drag data of text that moves within the editor: its range. */
-export const movingText = 'application/x-folio-range';
+/** The picture being dragged, with the editor it is in. Its range means
+ *  something only in that editor. */
+export let draggedPicture: { view: EditorView; from: number; to: number } | undefined;
+
+export function dropPicture() {
+  draggedPicture = undefined;
+}
 
 /** The picture of an image, away from the caret. It can be dragged to
  *  another place. `length` is how long its source is in the text. */
@@ -68,7 +73,9 @@ export class Picture extends WidgetType {
     image.draggable = true;
     image.addEventListener('dragstart', (event) => {
       const from = view.posAtDOM(image);
-      event.dataTransfer?.setData(movingText, JSON.stringify({ from, to: from + this.length }));
+      draggedPicture = { view, from, to: from + this.length };
+      // Some browsers start a drag only with data in it.
+      event.dataTransfer?.setData('text/plain', '');
     });
     // A click puts the caret behind the image, which shows its source.
     image.addEventListener('click', () => {
