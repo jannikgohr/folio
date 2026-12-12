@@ -21,7 +21,9 @@ describe('the default renderers', () => {
       'sequenceDiagram\n  participant a as station : WeatherStation\n  participant b as display : CurrentConditionsDisplay\n  a->>b: update(temperature=20.0, humidity=65.0, pressure=1013.2)',
       element
     );
-    expect(Number(element.querySelector('svg')!.getAttribute('width'))).toBeLessThanOrEqual(300);
+    const width = Number(element.querySelector('svg')!.getAttribute('width'));
+    expect(width).toBeGreaterThan(0);
+    expect(width).toBeLessThanOrEqual(300);
     stop();
   });
 });
