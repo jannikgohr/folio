@@ -190,8 +190,10 @@ fn a_code_block_keeps_its_fences_in_the_buffer() {
     let mut editor = load("```rust\nf|n\n```");
     assert_eq!((text(&editor), selection(&editor)), ("```rust\nfn\n```", BufferSelection::caret(9)));
 
-    // The opening fence names the language.
+    // The opening fence names the language. A selection in it has no
+    // range in the code but copies what it covers.
     editor.set_selection(BufferSelection { anchor: 3, head: 7 }).unwrap();
+    assert_eq!(editor.selected_markdown(), "rust");
     editor.insert("py").unwrap();
     assert_eq!(code(&editor), (kind::CODE_BLOCK.to_owned(), Some(AttrValue::Str("py".into()))));
     assert!(editor.undo());
@@ -204,6 +206,10 @@ fn a_code_block_keeps_its_fences_in_the_buffer() {
     editor.backspace().unwrap();
     assert_eq!((text(&editor), code(&editor)), ("```rust\nfn\n``", (kind::PARAGRAPH.to_owned(), None)));
     editor.insert("`").unwrap();
+    assert_eq!((text(&editor), code(&editor)), ("```rust\nfn\n```", rust()));
+    // Pasting over a fence replaces it in one step, so it stays whole.
+    editor.set_selection(BufferSelection { anchor: end - 3, head: end }).unwrap();
+    editor.paste("```").unwrap();
     assert_eq!((text(&editor), code(&editor)), ("```rust\nfn\n```", rust()));
     assert_eq!(markdown(&editor), "```rust\nfn\n```\n");
 
