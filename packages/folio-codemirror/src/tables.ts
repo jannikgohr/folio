@@ -5,7 +5,7 @@
  * core, like the main editor does, and the main editor applies the core's
  * answer. The other cells are drawn from the core's view model.
  */
-import { Annotation, EditorState, Prec, type TransactionSpec } from '@codemirror/state';
+import { Annotation, EditorState, Prec, type Transaction, type TransactionSpec } from '@codemirror/state';
 import { EditorView, keymap, WidgetType } from '@codemirror/view';
 import { applyAnswer, type CoreDecoration, type CoreUpdate, fromCore, type FolioCore } from './core';
 import type { FolioHost } from './host';
@@ -108,7 +108,8 @@ export class TableWidget extends WidgetType {
         line.appendChild(cell);
       }
     }
-    wrap.addEventListener('mousedown', (event) => this.press(view, wrap, event));
+    // The DOM outlives this widget when an update reuses it.
+    wrap.addEventListener('mousedown', (event) => mounted.get(wrap)?.widget.press(view, wrap, event));
     this.fill(view, wrap, state);
     return wrap;
   }
@@ -175,7 +176,7 @@ export class TableWidget extends WidgetType {
       state.editor?.destroy();
       delete element.dataset.drawn;
       element.querySelectorAll(':scope > :not(.cm-folio-table-control)').forEach((child) => child.remove());
-      state.editor = new CellEditor(view, this.context, active, base, element, () => this.edges(view, dom));
+      state.editor = new CellEditor(view, this.context, active, base, element, () => state.widget.edges(view, dom));
     } else {
       state.editor.cell = active;
       state.editor.base = base;
@@ -244,12 +245,14 @@ export class TableWidget extends WidgetType {
     const anchor = { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
     const items = core.tableActions(axis).map((item) => ({ ...item, icon: tableIcons[item.action] }));
     surfaces.tableMenu.update({ axis, items, anchor }, actions, view);
+    // Any later click closes the menu. A click on an item runs it first,
+    // since this listener waits for the click to bubble up.
     const close = (event: Event) => {
-      if (event.target instanceof Node && (button.contains(event.target) || event.target === button)) return;
-      document.removeEventListener('mousedown', close, true);
-      setTimeout(() => actions.close());
+      if (event.target instanceof Node && button.contains(event.target)) return;
+      document.removeEventListener('click', close);
+      actions.close();
     };
-    document.addEventListener('mousedown', close, true);
+    document.addEventListener('click', close);
   }
 }
 
@@ -343,6 +346,9 @@ function drawAtom(replaced: CoreDecoration, atom: CoreDecoration | undefined, ho
 /** The editor of the cell with the caret. */
 class CellEditor {
   view: EditorView;
+  /** The cell is handing a change to the main editor, which must not
+   *  destroy it in the middle of that. */
+  forwarding = false;
 
   constructor(
     readonly main: EditorView,
@@ -390,9 +396,10 @@ class CellEditor {
   }
 
   /** Hand a change or a move of the user to the core. The main editor
-   *  takes the change and the core's answer once this update is done, and
-   *  this editor follows the main one then. */
-  forward(tr: import('@codemirror/state').Transaction) {
+   *  takes the change and the core's answer at once, and this cell takes
+   *  the part of the answer that falls into it, so both hold the core's
+   *  text when this update ends. */
+  forward(tr: Transaction) {
     if (tr.annotation(fromMain) || (!tr.docChanged && !tr.selection)) return tr;
     const base = this.base();
     const selection = tr.newSelection.main;
@@ -421,15 +428,36 @@ class CellEditor {
       );
       return tr;
     }
-    queueMicrotask(() => {
-      const specs: TransactionSpec[] = [];
-      if (typed) specs.push({ changes: typed });
-      for (const changes of update.changes) specs.push({ changes, sequential: specs.length > 0 });
-      specs.push({ selection: { anchor: update.anchor, head: update.head }, sequential: specs.length > 0 });
-      specs[0] = { ...specs[0], annotations: fromCore.of(true) };
-      this.main.dispatch(...specs);
-    });
-    return tr;
+    const main: TransactionSpec[] = [];
+    if (typed) main.push({ changes: typed });
+    for (const changes of update.changes) main.push({ changes, sequential: main.length > 0 });
+    main.push({ selection: { anchor: update.anchor, head: update.head }, sequential: main.length > 0 });
+    main[0] = { ...main[0], annotations: fromCore.of(true) };
+    this.forwarding = true;
+    try {
+      this.main.dispatch(...main);
+    } finally {
+      this.forwarding = false;
+    }
+    // The answer in this cell's own places. Changes in front of the cell
+    // move it along.
+    const specs: TransactionSpec[] = [tr];
+    let [start, end] = [base, base + tr.newDoc.length];
+    for (const change of update.changes) {
+      const grows = change.insert.length - (change.to - change.from);
+      if (change.from >= start && change.to <= end) {
+        const local = { from: change.from - start, to: change.to - start, insert: change.insert };
+        specs.push({ changes: local, sequential: true });
+        end += grows;
+      } else if (change.to <= start) {
+        [start, end] = [start + grows, end + grows];
+      }
+    }
+    const inside = (at: number) => at >= start && at <= end;
+    if (inside(update.anchor) && inside(update.head)) {
+      specs.push({ selection: { anchor: update.anchor - start, head: update.head - start }, sequential: true });
+    }
+    return specs;
   }
 
   /** Show what the core answered to a command run in this cell. */
@@ -540,6 +568,10 @@ class CellEditor {
   /** The focus goes back to the main editor, unless another cell takes
    *  it, which happens a moment later. */
   destroy() {
+    if (this.forwarding) {
+      queueMicrotask(() => this.destroy());
+      return;
+    }
     if (subViews.get(this.main)?.view === this.view) subViews.delete(this.main);
     const focused = this.view.hasFocus;
     this.view.destroy();
