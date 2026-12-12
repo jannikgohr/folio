@@ -28,6 +28,9 @@ export interface FolioHost {
    *  what an image's `src` is to show it. `undefined` when the host does
    *  not keep it. Without this the editor takes no files. */
   storeFile?(file: File): Promise<string | undefined>;
+  /** The user's selection changed. `selection` is what peers hand to
+   *  `setPeers` to show it, `undefined` without a selection. */
+  presence?(selection: Uint8Array | undefined): void;
   /** The tokens of a code block's `code`. `info` is its info string,
    *  which starts with the language. While the language still loads,
    *  answer `undefined` and call `ready` once it is there. */
@@ -48,6 +51,7 @@ export function withDefaults(host: FolioHost): Required<FolioHost> {
     openLink: host.openLink ?? ((href) => void window.open(href, '_blank', 'noopener')),
     imageUrl: host.imageUrl ?? ownUrl,
     storeFile: host.storeFile ?? (async () => undefined),
+    presence: host.presence ?? (() => {}),
     highlight: host.highlight ?? lezerHighlight,
     renderMath: host.renderMath ?? katexMath,
     renderDiagram: host.renderDiagram ?? peleDiagram
