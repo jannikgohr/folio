@@ -18,6 +18,10 @@ pub enum Look {
     Replaced(String),
     /// A marker the selection touches, shown pale.
     Marker,
+    /// A construct the selection touches, by its mark's name, over its
+    /// markers and its text, so a view can draw the markers as part of
+    /// it, such as the backticks of code.
+    Span(String),
     /// Text that carries a mark, by the mark's name.
     Mark(String),
     /// The source of an atom, or its label, with the atom.
@@ -84,6 +88,9 @@ pub fn decorate(parsed: &ParsedInline, selection: Option<Range<usize>>) -> Vec<D
                 whole.push(range.clone());
             }
             _ => {
+                if let (true, ConstructKind::Mark(name)) = (touched, &construct.kind) {
+                    out.push(Decoration { range: range.clone(), look: Look::Span(name.clone()) });
+                }
                 let look = if touched { Look::Marker } else { Look::Hidden };
                 out.extend(
                     construct
@@ -144,7 +151,12 @@ mod tests {
         let at = looks("a **b** c", Some(4..4));
         assert_eq!(
             at,
-            [("**", Look::Marker), ("b", Look::Mark(mark::STRONG.to_owned())), ("**", Look::Marker)]
+            [
+                ("**", Look::Marker),
+                ("**b**", Look::Span(mark::STRONG.to_owned())),
+                ("b", Look::Mark(mark::STRONG.to_owned())),
+                ("**", Look::Marker)
+            ]
         );
     }
 
