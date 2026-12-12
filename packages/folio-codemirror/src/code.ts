@@ -82,8 +82,11 @@ function button(className: string, title: string) {
   made.type = 'button';
   made.className = `cm-folio-code-tool ${className}`;
   made.title = title;
-  // The caret stays where it is.
-  made.addEventListener('mousedown', (event) => event.preventDefault());
+  // The caret stays where it is, also on a fence, which moves it.
+  made.addEventListener('mousedown', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  });
   return made;
 }
 

@@ -124,8 +124,21 @@ describe('folio in CodeMirror', () => {
     const source = view.contentDOM.querySelector('.cm-folio-math.cm-folio-first');
     expect(source?.getAttribute('spellcheck')).toBe('false');
     expect(source?.classList.contains('cm-placeholder')).toBe(true);
-    expect(view.contentDOM.textContent).toContain('x^2[x^2]');
+    // The fences stand around the source, and the picture under them.
+    expect(view.contentDOM.textContent).toBe('a$$x^2$$[x^2]');
     expect(drawn).toContain('true:x^2');
+    caret(view, 0);
+    expect(view.contentDOM.querySelector('.cm-folio-fence')).toBeNull();
+  });
+
+  it('shows the fences of the code block at the caret, with its buttons on top', () => {
+    const { view } = open('a\n\n```rust\nfn a() {}\n```');
+    caret(view, 2);
+    const fences = view.contentDOM.querySelectorAll('.cm-folio-fence');
+    const texts = Array.from(fences, (fence) => fence.querySelector('.cm-folio-marker')?.textContent);
+    expect(texts).toEqual(['```rust', '```']);
+    expect(fences[0].querySelector('.cm-folio-code-language')?.textContent).toBe('rust');
+    expect(view.contentDOM.querySelectorAll('.cm-folio-code-tools').length).toBe(1);
   });
 
   it('selects a line with a triple click and leaves the next block closed', () => {
