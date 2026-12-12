@@ -23,6 +23,9 @@ pub(crate) struct UnitSpan {
 pub struct OffsetMap {
     pub(crate) units: Vec<UnitSpan>,
     pub(crate) buffer_len: usize,
+    /// Where content lies in the buffer when markers stand around all of
+    /// it, as fences do around code. Every content offset maps into it.
+    pub(crate) within: Option<std::ops::Range<usize>>,
 }
 
 impl OffsetMap {
@@ -43,6 +46,11 @@ impl OffsetMap {
     /// in front, ahead of any markers that follow it. `After` stays with
     /// the unit behind. An offset inside a unit snaps to the unit's start.
     pub fn to_buffer(&self, offset: u32, affinity: Affinity) -> usize {
+        let at = self.to_buffer_unbounded(offset, affinity);
+        self.within.as_ref().map_or(at, |within| at.clamp(within.start, within.end))
+    }
+
+    fn to_buffer_unbounded(&self, offset: u32, affinity: Affinity) -> usize {
         // The number of units that end at or before the offset.
         let boundary = self.units.partition_point(|unit| unit.content + unit.len <= offset);
         match affinity {

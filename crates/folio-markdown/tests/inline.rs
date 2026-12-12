@@ -170,6 +170,7 @@ fn constructs_name_their_markers() {
                 ConstructKind::Escape => "escape".to_owned(),
                 ConstructKind::Entity => "entity".to_owned(),
                 ConstructKind::HeadingPrefix => "heading".to_owned(),
+                ConstructKind::Fence => "fence".to_owned(),
             };
             let src = r"a **b** \* [[N]]";
             (kind, construct.markers.iter().map(|range| &src[range.clone()]).collect())

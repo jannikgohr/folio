@@ -1,4 +1,5 @@
 pub(crate) mod entity;
+pub(crate) mod fence;
 pub(crate) mod map;
 pub(crate) mod parse;
 pub(crate) mod serialize;

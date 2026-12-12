@@ -41,6 +41,9 @@ pub enum ConstructKind {
     /// The `#`s and the space in front of a heading's text. The prefix is
     /// the marker and the whole heading is the range.
     HeadingPrefix,
+    /// The lines that open and close a code or math block. They are the
+    /// markers and the whole block is the range.
+    Fence,
 }
 
 /// A piece of syntax in the buffer. The view shows a construct's markers
@@ -110,7 +113,7 @@ pub fn parse_plain(src: &str) -> ParsedInline {
         .collect();
     ParsedInline {
         content: Inline::plain(src),
-        map: OffsetMap { units, buffer_len: src.len() },
+        map: OffsetMap { units, buffer_len: src.len(), within: None },
         constructs: Vec::new(),
     }
 }
@@ -185,7 +188,7 @@ pub(crate) fn parse(src: &str, refs: &LinkRefs, syntax: &Syntax) -> ParsedInline
     flat.constructs.sort_by_key(|construct| (construct.range.start, std::cmp::Reverse(construct.range.end)));
     ParsedInline {
         content: flat.content,
-        map: OffsetMap { units: flat.units, buffer_len: src.len() },
+        map: OffsetMap { units: flat.units, buffer_len: src.len(), within: None },
         constructs: flat.constructs,
     }
 }
