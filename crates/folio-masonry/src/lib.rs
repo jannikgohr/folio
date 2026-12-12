@@ -2791,7 +2791,8 @@ impl Widget for FolioView {
                 let shade = Color::from_rgb8(0xf0, 0xf1, 0xf3);
                 fill(scene, shade, row.rect(self.size.width).inflate(8.0, 4.0) + up);
             }
-            if row.divider {
+            // At the caret a divider shows its line as `---` instead.
+            if row.divider && !self.is_focused(row) {
                 let y = row.y + row.height / 2.0 - self.scroll;
                 let rule = Line::new((row.x, y), (self.size.width - PADDING, y));
                 scene.stroke(&Stroke::new(1.5), Affine::IDENTITY, line, None, &rule);
