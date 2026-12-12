@@ -730,6 +730,8 @@ export const theme = EditorView.baseTheme({
     backgroundPosition: 'center',
     backgroundRepeat: 'no-repeat'
   },
+  // At the caret the line shows as `---` instead.
+  '.cm-folio-divider.cm-folio-active': { '--folio-rule': 'transparent' },
   '.tok-keyword, .tok-operatorKeyword, .tok-modifier': { color: 'var(--folio-token-keyword, #7c3aed)' },
   '.tok-string, .tok-string2, .tok-regexp': { color: 'var(--folio-token-string, #15803d)' },
   '.tok-comment': { color: 'var(--folio-token-comment, #6b7280)', fontStyle: 'italic' },
