@@ -321,6 +321,12 @@ impl Session {
         self.finish(done)
     }
 
+    /// The selection as places in the text, for a view that starts out.
+    pub fn selection(&self) -> SelectionView {
+        let (anchor, head) = self.projection.selection(&self.editor);
+        SelectionView { anchor, head }
+    }
+
     /// The blocks that meet `from..to` and how their text looks.
     pub fn view(&self, from: usize, to: usize) -> View {
         let starts = self.projection.starts();
@@ -820,6 +826,10 @@ impl FolioEditor {
         self.0.copy()
     }
 
+    pub fn selection(&self) -> Result<JsValue, JsError> {
+        js(Ok(self.0.selection()))
+    }
+
     pub fn view(&self, from: usize, to: usize) -> Result<JsValue, JsError> {
         js(Ok(self.0.view(from, to)))
     }
@@ -1058,6 +1068,8 @@ mod tests {
         session.select(4, 4).unwrap();
         session.set_code_info(2, "  py`thon\n").unwrap();
         assert_eq!(session.markdown(), "a\n\n```python\nfn a() {}\n```\n");
+        // The fence of the block with the caret says so too.
+        assert_eq!(session.text(), "a\n```python\nfn a() {}\n```");
         session.set_code_info(4, "").unwrap();
         assert_eq!(session.markdown(), "a\n\n```\nfn a() {}\n```\n");
         session.command("undo").unwrap();

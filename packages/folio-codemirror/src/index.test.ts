@@ -148,6 +148,8 @@ describe('folio in CodeMirror', () => {
     const markers = view.contentDOM.querySelectorAll('.cm-folio-code_block .cm-folio-marker');
     expect(Array.from(markers, (marker) => marker.textContent)).toEqual(['```rust', '```']);
     expect(view.contentDOM.querySelector('.cm-folio-box-top .cm-folio-code-language')?.textContent).toBe('rust');
+    // A note that opens with code starts with the caret in the code.
+    expect(open('```\nx\n```').view.state.selection.main.head).toBe(4);
     // Without its closing fence the block is text, and with it code again.
     const end = view.state.doc.length;
     view.dispatch({ changes: { from: end - 1, to: end }, selection: { anchor: end - 1 }, userEvent: 'delete' });
