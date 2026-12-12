@@ -1,0 +1,82 @@
+/**
+ * One call that makes a Folio editor: it loads the core, opens a note and
+ * puts a CodeMirror view on it. A host such as mindstream-notes needs no
+ * more than this and its `FolioHost`.
+ */
+import type { Extension } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
+import init, { FolioEditor } from '../wasm/folio_web.js';
+import { applyAnswer } from './core';
+import { type FolioOptions, folioState } from './index';
+import { type Peer, setPeers } from './presence';
+
+export interface CreateOptions extends FolioOptions {
+  parent: HTMLElement;
+  /** The note as Markdown. Leave it out for a replica that gets its
+   *  content from another one through `applyUpdate`. */
+  markdown?: string;
+  /** More CodeMirror extensions, such as a theme. */
+  extensions?: Extension;
+  /** The document changed: `local` for the user's own change, not for one
+   *  from `applyUpdate`. A host saves here and sends updates to others. */
+  onChange?(local: boolean): void;
+}
+
+export interface Folio {
+  view: EditorView;
+  /** The note as Markdown, as it would be saved. */
+  markdown(): string;
+  /** What a replica with `remoteState` lacks, or everything. These are
+   *  Yjs updates. */
+  encodeUpdate(remoteState?: Uint8Array): Uint8Array;
+  stateVector(): Uint8Array;
+  /** Take in an update from another replica. */
+  applyUpdate(update: Uint8Array): void;
+  setPeers(peers: Peer[]): void;
+  focus(): void;
+  destroy(): void;
+}
+
+let loading: Promise<unknown> | undefined;
+
+/** Load the core. `createFolio` does this. A host calls it to load early,
+ *  or with the URL of the Wasm file when its bundler does not find it. */
+export function loadFolio(wasm?: string | URL): Promise<unknown> {
+  loading ??= init(wasm === undefined ? undefined : { module_or_path: wasm });
+  return loading;
+}
+
+export async function createFolio(options: CreateOptions): Promise<Folio> {
+  await loadFolio();
+  const core = options.markdown === undefined ? FolioEditor.replica() : new FolioEditor(options.markdown);
+  let remote = false;
+  const view = new EditorView({
+    parent: options.parent,
+    state: folioState(core, options, [
+      options.extensions ?? [],
+      EditorView.updateListener.of((update) => {
+        if (update.docChanged) options.onChange?.(!remote);
+      })
+    ])
+  });
+  return {
+    view,
+    markdown: () => core.markdown(),
+    encodeUpdate: (remoteState) => core.encodeUpdate(remoteState),
+    stateVector: () => core.stateVector(),
+    applyUpdate(update) {
+      remote = true;
+      try {
+        applyAnswer(view, core.applyUpdate(update), false);
+      } finally {
+        remote = false;
+      }
+    },
+    setPeers: (peers) => setPeers(view, peers),
+    focus: () => view.focus(),
+    destroy() {
+      view.destroy();
+      core.free();
+    }
+  };
+}

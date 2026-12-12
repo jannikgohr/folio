@@ -1,0 +1,68 @@
+# folio-codemirror
+
+The Folio editor in CodeMirror 6. The core, built to Wasm from `crates/folio-web`, owns the note and decides every edit. This package shows the core's text in one CodeMirror view, hands it what the user does and applies the answer. No TypeScript here changes the document.
+
+## Use
+
+```ts
+import { createFolio } from 'folio-codemirror';
+
+const folio = await createFolio({
+  parent: element,
+  markdown: note,
+  host,
+  onChange(local) {
+    if (local) save(folio.markdown());
+  }
+});
+```
+
+`createFolio` loads the Wasm on its first call. Vite finds the file through `import.meta.url`. Another bundler may need `loadFolio(url)` first. A replica that takes its content from another one leaves out `markdown` and calls `applyUpdate` with an update from the other side. The updates are Yjs updates, so a Yjs provider can carry them.
+
+`folio(core, options)` and `folioState` give the same editor as CodeMirror extensions, for a host that builds its own `EditorView`.
+
+## Host
+
+Every member of `FolioHost` is optional.
+
+| Member | What the editor asks | Without it |
+| --- | --- | --- |
+| `complete(kind, query)` | Items for `[[`, `@`, and the host's own `/` items | Only the built-in `/` items |
+| `storeFile(file)` | Keep a pasted or dropped picture and give its `src` | Files are not taken |
+| `imageUrl(src)` | The URL that shows an image | A `src` with a scheme or a leading `/` is its own URL |
+| `renderMath(source, display, element)` | Draw LaTeX | KaTeX, loaded with the first formula |
+| `renderDiagram(source, element)` | Draw a `mermaid` block | pele, loaded with the first diagram |
+| `highlight(info, code, ready)` | Tokens of a code block | CodeMirror's parsers from `@codemirror/language-data` |
+| `openLink(href)` | Follow a link the user Ctrl- or Cmd-clicked | A new tab |
+| `presence(selection)` | The user's selection changed, as bytes for peers | Nothing |
+
+## Menus and bars
+
+The completion menu, the selection toolbar, the link popover, the find bar and the table menus are surfaces. The editor works out what each shows and what its buttons do, and a surface only draws. The package draws them with plain DOM. A host passes its own in `options.surfaces` to draw them with its components. Each has one method, `update(state, actions, view)`, called with `null` when it closes. `src/surface.ts` has the types. `openFind(view)` and `openLink(view)` open the bar and the popover from a host's own buttons.
+
+## Collaborators
+
+`presence` gives the user's selection as bytes that stick to the text. Send them to the others, for example as a field of the y-protocols awareness state, and give each editor the others' bytes with `setPeers` or `folio.setPeers`:
+
+```ts
+folio.setPeers([{ id: clientId, name: 'Ada', color: '#db2777', selection }]);
+```
+
+A peer whose bytes refer to text this replica has not received yet shows once the update arrives.
+
+## Styling
+
+The editor reads `--folio-*` CSS variables with light defaults: `--folio-surface`, `--folio-border`, `--folio-link`, `--folio-accent`, `--folio-code-background`, `--folio-mono` and the `--folio-token-*` colors of code. pele reads `--pele-*` variables. The demo sets both for a dark theme. Block handles stand to the left of the text, so give `.cm-content` at least 28px of left padding.
+
+## Develop
+
+```sh
+pnpm install
+pnpm build:wasm   # the core into wasm/, after every change to the Rust side
+pnpm test
+pnpm check
+pnpm demo         # the demo at localhost
+pnpm build:demo   # a static build in dist/, with relative paths
+```
+
+Tests run in happy-dom. It reports selection changes of a focused editor in the middle of an update, which CodeMirror refuses, so tests that need focus pretend it instead of calling `focus()`.
