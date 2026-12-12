@@ -171,6 +171,12 @@ describe('menus', () => {
     expect(core.markdown()).toBe('```python title\nfn a() {}\n```\n');
     expect(surfaces.language.state).toBeNull();
     expect(button().textContent).toBe('python');
+    // Plain text takes the words behind the language along.
+    const again = surfaces.language.shown();
+    button().click();
+    await again;
+    surfaces.language.actions.apply('');
+    expect(core.markdown()).toBe('```\nfn a() {}\n```\n');
   });
 
   it('copy the code of a code block', () => {
