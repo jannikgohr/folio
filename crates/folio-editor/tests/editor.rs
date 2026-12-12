@@ -567,3 +567,11 @@ fn a_selection_across_a_table_stays_where_it_is() {
     assert!(!editor.move_selection_to(&at(&last, 1)).unwrap());
     assert_eq!(markdown(&editor), "a\n\n| x |\n| --- |\n| y |\n\nb\n\nc\n");
 }
+
+#[test]
+fn pasted_blocks_leave_the_caret_in_text() {
+    let mut editor = load("|");
+    editor.paste("```\nc\n```\n\n> q").unwrap();
+    editor.insert("x").unwrap();
+    assert_eq!(markdown(&editor), "```\nc\n```\n\n> qx\n");
+}
