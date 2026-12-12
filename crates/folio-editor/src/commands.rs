@@ -644,12 +644,22 @@ impl Editor {
     }
 
     /// Start a new paragraph behind the block that has the caret, whatever
-    /// the block is. This is the way out of a code block or a table.
+    /// the block is. This is the way out of a code block or a table. At the
+    /// end of a paragraph or heading that ends a quote it goes behind the quote.
     pub fn exit_block(&mut self) -> Result<()> {
         self.change(false, |editor| {
-            let (id, _) = editor.caret()?;
+            let (id, offset) = editor.caret()?;
             let outline = Outline::of(&editor.doc);
-            editor.paragraph_after(outline.outer(outline.row(&id)?))
+            let row = outline.outer(outline.row(&id)?);
+            let quote = row.parent.as_ref().and_then(|parent| outline.row(parent).ok());
+            let at_end = (row.is(kind::PARAGRAPH) || row.is(kind::HEADING))
+                && offset == editor.doc.inline(&id).map_or(0, |text| text.len());
+            match quote {
+                Some(quote) if quote.is(kind::QUOTE) && at_end && outline.sibling(row, 1).is_none() => {
+                    editor.paragraph_after(quote)
+                }
+                _ => editor.paragraph_after(row),
+            }
         })
     }
 

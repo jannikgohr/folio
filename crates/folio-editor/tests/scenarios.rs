@@ -123,6 +123,14 @@ fn there_are_ways_out_of_a_code_block() {
         ("```\na|b\n```", &[Enter, Enter, Enter], "```\na\n\n\n|b\n```"),
         ("```\n|\n```", &[Backspace], "|"),
         ("- a|\n- b", &[CtrlEnter], "- a\n\n|\n\n- b"),
+        // At the end of a quote it leaves the quote, elsewhere it stays in.
+        ("> a\n>\n> b|", &[CtrlEnter], "> a\n>\n> b\n\n|"),
+        ("> a|\n>\n> b", &[CtrlEnter], "> a\n>\n> |\n>\n> b"),
+        ("> b|c", &[CtrlEnter], "> bc\n>\n> |"),
+        ("> a|", &[Type("b"), CtrlEnter], "> ab\n\n|"),
+        ("> ```\n> a|\n> ```", &[CtrlEnter], "> ```\n> a\n> ```\n>\n> |"),
+        ("> - a|", &[CtrlEnter], "> - a\n>\n> |"),
+        ("> a\n>\n> # b|", &[CtrlEnter], "> a\n>\n> # b\n\n|"),
         // And a way in front of one.
         ("```\na|b\n```", &[CtrlShiftEnter], "|\n\n```\nab\n```"),
         ("```\na|b\n```", &[CtrlShiftEnter, Undo], "```\na|b\n```"),

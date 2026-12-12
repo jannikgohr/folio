@@ -143,7 +143,7 @@ The selection is a pair of positions, anchor and head, which may be in different
 | Tab, Shift+Tab | Makes the block the last child of the one before, or moves it out behind its parent | On the way out the siblings below come along as children, so no line moves on the screen |
 | Move up, move down | Swaps the block with a sibling | A table cell stays where it is |
 | In a table | Tab and Shift+Tab go to the next and the previous cell, Enter to the cell below | Behind the last cell and below the last row the table grows by a row. Backspace and Delete do not join cells |
-| Ctrl+Enter | Starts a paragraph behind the block | This is the way out of a code block or a table from anywhere in it |
+| Ctrl+Enter | Starts a paragraph behind the block, or behind the quote at its end | This is the way out of a code block or a table from anywhere in it, and out of a quote without an empty line first |
 | Ctrl+Shift+Enter | Starts a paragraph in front of the block | The way to write above code or a table that opens the document |
 
 Down on the last line of a code block that ends the document also starts a paragraph below it, and Up on the first line of one that opens the document starts a paragraph above it. A table does the same from its last and its first row. The line this makes goes again with Delete or Backspace while it is empty. Backspace in an empty code block turns it into a paragraph. Tiptap leaves code the same three ways, and Typora uses Ctrl+Enter.
