@@ -13,8 +13,9 @@ import {
   type ViewUpdate,
   WidgetType
 } from '@codemirror/view';
-import { applyAnswer, type CoreBlock, type CoreDecoration, type FolioCore } from './core';
+import { applyAnswer, type CoreBlock, type CoreCallout, type CoreDecoration, type FolioCore } from './core';
 import type { Drawn, FolioHost } from './host';
+import { icon } from './icons';
 
 /** Draw again, after something the decorations depend on arrived, such as
  *  a language for highlighting. */
@@ -103,13 +104,17 @@ export class Formula extends WidgetType {
     readonly source: string,
     readonly display: boolean,
     readonly host: Required<FolioHost>,
-    readonly preview = false
+    readonly preview = false,
+    readonly callout?: CoreCallout
   ) {
     super();
   }
   eq(other: Formula) {
     return (
-      other.source === this.source && other.display === this.display && other.preview === this.preview
+      other.source === this.source &&
+      other.display === this.display &&
+      other.preview === this.preview &&
+      sameCallout(other.callout, this.callout)
     );
   }
   toDOM(view: EditorView) {
@@ -120,6 +125,7 @@ export class Formula extends WidgetType {
     if (this.source.trim()) void this.host.renderMath(this.source, this.display, element);
     else element.textContent = this.display ? 'Empty formula' : '';
     if (this.display && !this.preview) enter(view, element);
+    paintCallout(element, this.callout);
     if (this.display) return element;
     // LanguageTool reads nothing in place of the skipped formula, and a
     // sentence that ends in one then reads as "a line: ." to it.
@@ -147,12 +153,15 @@ export class Diagram extends WidgetType {
   constructor(
     readonly source: string,
     readonly host: Required<FolioHost>,
-    readonly preview = false
+    readonly preview = false,
+    readonly callout?: CoreCallout
   ) {
     super();
   }
   eq(other: Diagram) {
-    return other.source === this.source && other.preview === this.preview;
+    return (
+      other.source === this.source && other.preview === this.preview && sameCallout(other.callout, this.callout)
+    );
   }
   toDOM(view: EditorView) {
     const element = document.createElement('div');
@@ -162,6 +171,7 @@ export class Diagram extends WidgetType {
     if (this.source.trim()) drawn.set(element, Promise.resolve(this.host.renderDiagram(this.source, element)));
     else element.textContent = 'Empty diagram';
     if (!this.preview) enter(view, element);
+    paintCallout(element, this.callout);
     return element;
   }
   destroy(dom: HTMLElement) {
@@ -236,6 +246,76 @@ class TaskBox extends WidgetType {
   }
 }
 
+/** Draw a block widget as part of the callout around it, or of none. */
+export function paintCallout(element: HTMLElement, callout: CoreCallout | undefined) {
+  element.classList.toggle('cm-folio-callout', callout !== undefined);
+  element.classList.toggle('cm-folio-callout-first', callout?.first === true);
+  element.classList.toggle('cm-folio-callout-last', callout?.last === true);
+  if (callout) {
+    element.dataset.callout = callout.kind;
+    element.dataset.calloutTone = callout.tone;
+    element.style.setProperty('--folio-callout-depth', String(callout.depth));
+    element.style.setProperty('--folio-callout-quotes', String(callout.quotes));
+  } else {
+    delete element.dataset.callout;
+    delete element.dataset.calloutTone;
+  }
+}
+
+export function sameCallout(a: CoreCallout | undefined, b: CoreCallout | undefined) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** The icon that stands for a callout's `[!type]` away from the caret. A
+ *  click puts the caret behind the type, which shows the marker. Right
+ *  behind `]` a typed letter would end the callout. */
+class CalloutIcon extends WidgetType {
+  constructor(
+    readonly name: string,
+    readonly length: number
+  ) {
+    super();
+  }
+  eq(other: CalloutIcon) {
+    return other.name === this.name && other.length === this.length;
+  }
+  toDOM(view: EditorView) {
+    const span = document.createElement('span');
+    span.className = 'cm-folio-callout-icon';
+    const svg = icon(this.name);
+    if (svg) span.append(svg);
+    span.addEventListener('mousedown', (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const from = view.posAtDOM(span);
+      const marker = view.state.doc.sliceString(from, from + this.length);
+      clickAt(view, event, from + Math.max(marker.indexOf(']'), 0));
+    });
+    return span;
+  }
+  ignoreEvent(event: Event) {
+    return event.type === 'mousedown';
+  }
+}
+
+/** The title a callout without one gets from its type. */
+class CalloutTitle extends WidgetType {
+  constructor(readonly title: string) {
+    super();
+  }
+  eq(other: CalloutTitle) {
+    return other.title === this.title;
+  }
+  toDOM() {
+    const span = document.createElement('span');
+    span.className = 'cm-folio-callout-title cm-folio-callout-default-title';
+    span.textContent = this.title;
+    return span;
+  }
+}
+
+const calloutTitle = Decoration.mark({ class: 'cm-folio-callout-title' });
+
 /** Marks whose text is code or a formula, which no spellchecker should
  *  check. */
 export const unchecked = new Set(['cm-folio-mark-code', 'cm-folio-atom-math']);
@@ -262,6 +342,18 @@ function lineDecoration(block: CoreBlock, edge: string) {
   const attributes: Record<string, string> = {
     style: `--folio-depth: ${block.depth}; --folio-quotes: ${block.quotes}`
   };
+  const { callout } = block;
+  if (callout) {
+    classes.push('cm-folio-callout');
+    if (callout.first && edge.includes('cm-folio-first')) classes.push('cm-folio-callout-first');
+    // While a formula or a diagram is edited, its picture below its source
+    // closes the callout.
+    const preview = block.active && (block.kind === 'math' || block.info?.trim().split(/\s/)[0] === 'mermaid');
+    if (callout.last && edge.includes('cm-folio-last') && !preview) classes.push('cm-folio-callout-last');
+    attributes['data-callout'] = callout.kind;
+    attributes['data-callout-tone'] = callout.tone;
+    attributes.style += `; --folio-callout-depth: ${callout.depth}; --folio-callout-quotes: ${callout.quotes}`;
+  }
   if (block.info && edge.includes('cm-folio-first')) attributes['data-info'] = block.info.split(/\s/)[0];
   if (block.kind === 'code_block' || block.kind === 'math') {
     classes.push(skipped);
@@ -317,8 +409,14 @@ function atomWidget(atom: CoreDecoration, label: string, host: Required<FolioHos
 function viewAt(core: FolioCore, from: number, to: number, base: number) {
   const model = core.view(from + base, to + base);
   if (base === 0) return model;
+  // The table around a cell draws the callout the cell is in.
   return {
-    blocks: model.blocks.map((block) => ({ ...block, from: block.from - base, to: block.to - base })),
+    blocks: model.blocks.map((block) => ({
+      ...block,
+      from: block.from - base,
+      to: block.to - base,
+      callout: undefined
+    })),
     decorations: model.decorations.map((decoration) => ({
       ...decoration,
       from: decoration.from - base,
@@ -370,6 +468,19 @@ function decorations(core: FolioCore, host: Required<FolioHost>, view: EditorVie
         case 'marker':
           ranges.push(marker.range(decoration.from, decoration.to));
           break;
+        case 'icon': {
+          const widget = new CalloutIcon(decoration.value ?? '', decoration.to - decoration.from);
+          ranges.push(Decoration.replace({ widget }).range(decoration.from, decoration.to));
+          break;
+        }
+        case 'title':
+          if (decoration.to > decoration.from) ranges.push(calloutTitle.range(decoration.from, decoration.to));
+          break;
+        case 'default-title': {
+          const widget = new CalloutTitle(decoration.value ?? '');
+          ranges.push(Decoration.widget({ widget, side: 1 }).range(decoration.from));
+          break;
+        }
         case 'mark':
         case 'atom':
           if (decoration.to > decoration.from) {
@@ -407,6 +518,11 @@ export function looks(core: FolioCore, host: Required<FolioHost>, base: () => nu
   );
 }
 
+const calloutBox =
+  'linear-gradient(to right, transparent var(--folio-callout-x), var(--folio-callout-color) var(--folio-callout-x), var(--folio-callout-color) calc(var(--folio-callout-x) + 3px), color-mix(in srgb, var(--folio-callout-color) 10%, transparent) calc(var(--folio-callout-x) + 3px))';
+const rule =
+  'linear-gradient(var(--folio-rule, rgba(127, 127, 127, 0.35)), var(--folio-rule, rgba(127, 127, 127, 0.35)))';
+
 export const theme = EditorView.baseTheme({
   '.cm-folio-marker': { opacity: '0.45' },
   '.cm-folio-mark-strong': { fontWeight: '700' },
@@ -443,7 +559,7 @@ export const theme = EditorView.baseTheme({
   '.cm-folio-code_block, .cm-folio-block.cm-folio-math': {
     fontFamily: 'var(--folio-mono, ui-monospace, monospace)',
     fontSize: '0.9em',
-    background: 'var(--folio-code-background, rgba(127, 127, 127, 0.1))',
+    backgroundColor: 'var(--folio-code-background, rgba(127, 127, 127, 0.1))',
     paddingRight: '0.75em'
   },
   '.cm-folio-code_block.cm-folio-first, .cm-folio-block.cm-folio-math.cm-folio-first': {
@@ -461,6 +577,53 @@ export const theme = EditorView.baseTheme({
     fontSize: '0.75em',
     opacity: '0.5'
   },
+  // A callout is a box over the lines of its quote. Its left edge stands
+  // where the quote's indentation starts.
+  '.cm-folio-callout': {
+    '--folio-callout-color': 'var(--folio-callout-info, #2563eb)',
+    '--folio-callout-x':
+      'calc(var(--folio-callout-depth) * 1.5em + (var(--folio-callout-quotes) - 1) * 1em)',
+    backgroundImage: calloutBox
+  },
+  // A divider in a callout keeps its rule over the box, from the text on.
+  '.cm-folio-callout.cm-folio-divider': {
+    backgroundImage: `${rule}, ${calloutBox}`,
+    backgroundSize: 'calc(100% - var(--folio-callout-x) - 1em) 1px, 100% 100%',
+    backgroundPosition: 'right center, 0 0',
+    backgroundRepeat: 'no-repeat'
+  },
+  '.cm-folio-callout[data-callout-tone=accent]': {
+    '--folio-callout-color': 'var(--folio-callout-accent, #7c3aed)'
+  },
+  '.cm-folio-callout[data-callout-tone=success]': {
+    '--folio-callout-color': 'var(--folio-callout-success, #16a34a)'
+  },
+  '.cm-folio-callout[data-callout-tone=warning]': {
+    '--folio-callout-color': 'var(--folio-callout-warning, #d97706)'
+  },
+  '.cm-folio-callout[data-callout-tone=danger]': {
+    '--folio-callout-color': 'var(--folio-callout-danger, #dc2626)'
+  },
+  '.cm-folio-callout[data-callout-tone=neutral]': {
+    '--folio-callout-color': 'var(--folio-callout-neutral, #6b7280)'
+  },
+  // The background leaves a gap above and below the box, so two callouts
+  // in a row stay apart.
+  '.cm-folio-callout-first, .cm-folio-callout-last': { backgroundRepeat: 'no-repeat' },
+  '.cm-folio-callout-first': { paddingTop: '0.7em', backgroundPosition: '0 0.3em' },
+  '.cm-folio-callout-last': { paddingBottom: '0.7em', backgroundSize: '100% calc(100% - 0.3em)' },
+  '.cm-folio-callout-first.cm-folio-callout-last': { backgroundSize: '100% calc(100% - 0.6em)' },
+  '.cm-folio-callout-title': { color: 'var(--folio-callout-color)', fontWeight: '600' },
+  '.cm-folio-callout-default-title': { marginLeft: '0.4em' },
+  '.cm-folio-callout-icon': {
+    display: 'inline-block',
+    width: '1em',
+    height: '1em',
+    verticalAlign: '-0.125em',
+    color: 'var(--folio-callout-color)',
+    cursor: 'text'
+  },
+  '.cm-folio-callout-icon svg': { display: 'block', width: '100%', height: '100%' },
   '.cm-folio-formula': { padding: '0 0.1em' },
   '.cm-folio-math-block, .cm-folio-diagram': {
     display: 'flex',
@@ -495,8 +658,7 @@ export const theme = EditorView.baseTheme({
   '.cm-folio-formula.cm-folio-render-error': { display: 'inline', whiteSpace: 'normal' },
   '.cm-folio-image': { maxWidth: '100%', verticalAlign: 'bottom' },
   '.cm-folio-divider': {
-    backgroundImage:
-      'linear-gradient(var(--folio-rule, rgba(127, 127, 127, 0.35)), var(--folio-rule, rgba(127, 127, 127, 0.35)))',
+    backgroundImage: rule,
     backgroundSize: '100% 1px',
     backgroundPosition: 'center',
     backgroundRepeat: 'no-repeat'

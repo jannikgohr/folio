@@ -14,15 +14,18 @@ import { cellsOf, type TableContext, TableWidget } from './tables';
 function blockWidgets(core: FolioCore, host: Required<FolioHost>, tables: TableContext, state: EditorState) {
   const ranges: Range<Decoration>[] = [];
   for (const widget of core.widgets()) {
+    const { callout } = widget;
     if (widget.kind === 'table') {
       const cells = cellsOf(core, state, widget.from, widget.to);
-      const table = new TableWidget(cells, widget.to - widget.from, tables);
+      const table = new TableWidget(cells, widget.to - widget.from, tables, callout);
       ranges.push(Decoration.replace({ widget: table, block: true }).range(widget.from, widget.to));
       continue;
     }
     const source = state.doc.sliceString(widget.from, widget.to);
     const make = (preview: boolean) =>
-      widget.kind === 'math' ? new Formula(source, true, host, preview) : new Diagram(source, host, preview);
+      widget.kind === 'math'
+        ? new Formula(source, true, host, preview, callout)
+        : new Diagram(source, host, preview, callout);
     if (widget.active) {
       ranges.push(Decoration.widget({ widget: make(true), block: true, side: 1 }).range(widget.to));
     } else {

@@ -8,7 +8,11 @@ import { applyAnswer, createFolio, type FolioHost, folioState, setPeers } from '
 initSync({ module: readFileSync(resolve(__dirname, '../wasm/folio_web_bg.wasm')) });
 
 const views: EditorView[] = [];
-afterEach(() => views.splice(0).forEach((view) => view.destroy()));
+afterEach(() => {
+  views.splice(0).forEach((view) => view.destroy());
+  // A click that focused an editor leaves the document's selection behind.
+  document.getSelection()?.removeAllRanges();
+});
 
 function open(markdown: string, host: FolioHost = {}) {
   const core = new FolioEditor(markdown);
@@ -69,6 +73,16 @@ describe('folio in CodeMirror', () => {
     expect(view.contentDOM.textContent).toContain('a b c');
     caret(view, 4);
     expect(view.contentDOM.textContent).toContain('a **b** c');
+  });
+
+  it('shows a callout icon in place of its marker until a click on it', () => {
+    const { view } = open('> [!tip] Title\n> body\n\nnext');
+    caret(view, view.state.doc.length);
+    expect(view.contentDOM.textContent).not.toContain('[!tip]');
+    const icon = view.contentDOM.querySelector('.cm-folio-callout-icon') as HTMLElement;
+    icon.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    expect(view.state.selection.main.head).toBe('[!tip'.length);
+    expect(view.contentDOM.textContent).toContain('[!tip] Title');
   });
 
   it('ticks a task through its box', () => {

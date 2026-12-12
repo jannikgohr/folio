@@ -7,10 +7,17 @@
  */
 import { Annotation, EditorState, Prec, type Transaction, type TransactionSpec } from '@codemirror/state';
 import { EditorView, keymap, WidgetType } from '@codemirror/view';
-import { applyAnswer, type CoreDecoration, type CoreUpdate, fromCore, type FolioCore } from './core';
+import {
+  applyAnswer,
+  type CoreCallout,
+  type CoreDecoration,
+  type CoreUpdate,
+  fromCore,
+  type FolioCore
+} from './core';
 import type { FolioHost } from './host';
 import { icon, tableIcons } from './icons';
-import { looks, theme, uncheck, unchecked } from './looks';
+import { looks, paintCallout, theme, uncheck, unchecked } from './looks';
 import { type FolioSurfaces, subViews, type TableMenuActions } from './surface';
 
 /** Marks a change of a cell's editor that comes from the main editor. */
@@ -79,10 +86,11 @@ export class TableWidget extends WidgetType {
   constructor(
     readonly cells: TableCell[],
     readonly length: number,
-    readonly context: TableContext
+    readonly context: TableContext,
+    readonly callout?: CoreCallout
   ) {
     super();
-    this.key = JSON.stringify(cells) + length;
+    this.key = JSON.stringify([cells, callout]) + length;
     this.rows = Math.max(0, ...cells.map((cell) => cell.row + 1));
     this.columns = Math.max(0, ...cells.map((cell) => cell.column + 1));
   }
@@ -114,6 +122,7 @@ export class TableWidget extends WidgetType {
     // The DOM outlives this widget when an update reuses it.
     wrap.addEventListener('mousedown', (event) => mounted.get(wrap)?.widget.press(view, wrap, event));
     this.fill(view, wrap, state);
+    paintCallout(wrap, this.callout);
     return wrap;
   }
 
@@ -122,6 +131,7 @@ export class TableWidget extends WidgetType {
     if (!state || state.widget.rows !== this.rows || state.widget.columns !== this.columns) return false;
     state.widget = this;
     this.fill(view, dom, state);
+    paintCallout(dom, this.callout);
     return true;
   }
 
