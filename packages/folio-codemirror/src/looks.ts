@@ -185,6 +185,51 @@ export class Diagram extends WidgetType {
   }
 }
 
+/** The fence above or below the code or math block at the caret. Its
+ *  text is the Markdown of the fence, which the block's text leaves out. A
+ *  click on it puts the caret at that end of the block. */
+export class Fence extends WidgetType {
+  constructor(
+    readonly text: string,
+    readonly bottom: boolean,
+    readonly depth: number,
+    readonly quotes: number,
+    readonly callout?: CoreCallout,
+    /** The code block's buttons, on its top fence. */
+    readonly tools?: WidgetType
+  ) {
+    super();
+  }
+  eq(other: Fence) {
+    return (
+      other.text === this.text &&
+      other.bottom === this.bottom &&
+      other.depth === this.depth &&
+      other.quotes === this.quotes &&
+      sameCallout(other.callout, this.callout) &&
+      (other.tools === this.tools || (!!other.tools && !!this.tools && other.tools.eq(this.tools)))
+    );
+  }
+  toDOM(view: EditorView) {
+    const element = document.createElement('div');
+    element.className = `cm-folio-fence ${this.bottom ? 'cm-folio-fence-bottom' : 'cm-folio-fence-top'}`;
+    element.style.setProperty('--folio-depth', String(this.depth));
+    element.style.setProperty('--folio-quotes', String(this.quotes));
+    const text = document.createElement('span');
+    text.className = 'cm-folio-marker';
+    text.textContent = this.text;
+    element.append(text);
+    if (this.tools) element.append(this.tools.toDOM(view));
+    uncheck(element);
+    enter(view, element);
+    paintCallout(element, this.callout);
+    return element;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
 /** A click on a picture that stands for a block puts the caret into the
  *  block, which shows its source then. */
 function enter(view: EditorView, element: HTMLElement) {
@@ -334,6 +379,11 @@ export function uncheck(element: HTMLElement) {
 const hidden = Decoration.replace({});
 const marker = Decoration.mark({ class: 'cm-folio-marker' });
 
+/** The block shows its fences, since it has the caret. */
+export function fenced(block: { kind: string; active: boolean }) {
+  return block.active && (block.kind === 'code_block' || block.kind === 'math');
+}
+
 function lineDecoration(block: CoreBlock, edge: string) {
   const classes = ['cm-folio-block', `cm-folio-${block.kind}`];
   if (block.level) classes.push(`cm-folio-h${block.level}`);
@@ -346,10 +396,8 @@ function lineDecoration(block: CoreBlock, edge: string) {
   if (callout) {
     classes.push('cm-folio-callout');
     if (callout.first && edge.includes('cm-folio-first')) classes.push('cm-folio-callout-first');
-    // While a formula or a diagram is edited, its picture below its source
-    // closes the callout.
-    const preview = block.active && (block.kind === 'math' || block.info?.trim().split(/\s/)[0] === 'mermaid');
-    if (callout.last && edge.includes('cm-folio-last') && !preview) classes.push('cm-folio-callout-last');
+    // The fence of a code or math block at the caret closes the callout.
+    if (callout.last && edge.includes('cm-folio-last') && !fenced(block)) classes.push('cm-folio-callout-last');
     attributes['data-callout'] = callout.kind;
     attributes['data-callout-tone'] = callout.tone;
     attributes.style += `; --folio-callout-depth: ${callout.depth}; --folio-callout-quotes: ${callout.quotes}`;
@@ -445,7 +493,8 @@ function decorations(
       seen.add(block.from);
       lines(view, block, ranges);
       highlight(view, block, host, ranges);
-      if (tools && block.kind === 'code_block') {
+      // The block at the caret has its buttons on its top fence.
+      if (tools && block.kind === 'code_block' && !block.active) {
         const widget = tools(block.info?.trim().split(/\s/)[0] ?? '');
         ranges.push(Decoration.widget({ widget, side: -1 }).range(block.from));
       }
@@ -577,13 +626,14 @@ export const theme = EditorView.baseTheme({
     fontFamily: 'var(--folio-mono, ui-monospace, monospace)',
     fontSize: '0.9em',
     backgroundColor: 'var(--folio-code-background, rgba(127, 127, 127, 0.1))',
-    paddingRight: '0.75em'
-  },
-  '.cm-folio-code_block.cm-folio-first, .cm-folio-block.cm-folio-math.cm-folio-first': {
-    paddingTop: '0.4em',
+    paddingRight: '0.75em',
     position: 'relative'
   },
-  '.cm-folio-code_block.cm-folio-last, .cm-folio-block.cm-folio-math.cm-folio-last': {
+  // The fences of a block at the caret take this padding.
+  '.cm-folio-code_block.cm-folio-first:not(.cm-folio-active), .cm-folio-block.cm-folio-math.cm-folio-first:not(.cm-folio-active)': {
+    paddingTop: '0.4em'
+  },
+  '.cm-folio-code_block.cm-folio-last:not(.cm-folio-active), .cm-folio-block.cm-folio-math.cm-folio-last:not(.cm-folio-active)': {
     paddingBottom: '0.4em'
   },
   // A callout is a box over the lines of its quote. Its left edge stands
@@ -633,6 +683,17 @@ export const theme = EditorView.baseTheme({
     cursor: 'text'
   },
   '.cm-folio-callout-icon svg': { display: 'block', width: '100%', height: '100%' },
+  '.cm-folio-fence': {
+    position: 'relative',
+    fontFamily: 'var(--folio-mono, ui-monospace, monospace)',
+    fontSize: '0.9em',
+    backgroundColor: 'var(--folio-code-background, rgba(127, 127, 127, 0.1))',
+    paddingLeft: 'calc(var(--folio-depth) * 1.5em + var(--folio-quotes) * 1em)',
+    cursor: 'text',
+    whiteSpace: 'pre'
+  },
+  '.cm-folio-fence-top': { paddingTop: '0.4em' },
+  '.cm-folio-fence-bottom': { paddingBottom: '0.4em' },
   '.cm-folio-formula': { padding: '0 0.1em' },
   '.cm-folio-math-block, .cm-folio-diagram': {
     display: 'flex',
@@ -642,9 +703,9 @@ export const theme = EditorView.baseTheme({
     overflowX: 'auto'
   },
   '.cm-folio-diagram svg': { maxWidth: '100%', height: 'auto' },
-  '.cm-line:where(.cm-placeholder), .cm-folio-bullet:where(.cm-placeholder), .cm-folio-mark-code:where(.cm-placeholder), .cm-folio-atom-math:where(.cm-placeholder), .cm-folio-formula:where(.cm-placeholder), .cm-folio-math-block:where(.cm-placeholder), .cm-folio-diagram:where(.cm-placeholder)':
+  '.cm-line:where(.cm-placeholder), .cm-folio-bullet:where(.cm-placeholder), .cm-folio-mark-code:where(.cm-placeholder), .cm-folio-atom-math:where(.cm-placeholder), .cm-folio-formula:where(.cm-placeholder), .cm-folio-math-block:where(.cm-placeholder), .cm-folio-diagram:where(.cm-placeholder), .cm-folio-fence:where(.cm-placeholder)':
     { color: 'inherit', verticalAlign: 'baseline', userSelect: 'auto' },
-  '.cm-line:where(.cm-placeholder)': { display: 'block' },
+  '.cm-line:where(.cm-placeholder), .cm-folio-fence:where(.cm-placeholder)': { display: 'block' },
   '.cm-folio-stand-in': { display: 'none' },
   '.cm-folio-mark-code:where(.cm-placeholder), .cm-folio-atom-math:where(.cm-placeholder), .cm-folio-formula:where(.cm-placeholder)': {
     display: 'inline'

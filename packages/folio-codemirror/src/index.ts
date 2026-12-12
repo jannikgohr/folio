@@ -159,7 +159,7 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
     lineSelection(),
     looks(core, host, undefined, code.tools),
     code.picker,
-    widgets(core, host, { core, host, surfaces, passKey }),
+    widgets(core, host, { core, host, surfaces, passKey }, code.tools),
     EditorView.lineWrapping,
     theme,
     surfaceTheme,
