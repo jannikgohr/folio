@@ -30,6 +30,7 @@ enum Key {
     DeleteWordLeft,
     Paste(&'static str),
     Cut,
+    SelectAll,
     /// One of the actions the table menus offer at the caret.
     Table(usize),
 }
@@ -67,6 +68,7 @@ fn press(editor: &mut Editor, key: Key) {
             editor.delete_selection().unwrap();
             editor.paste(&text).unwrap();
         }
+        SelectAll => editor.select_all().unwrap(),
         Table(pick) => {
             let mut actions = editor.table_actions(folio_editor::TableAxis::Row);
             actions.extend(editor.table_actions(folio_editor::TableAxis::Column));
@@ -387,6 +389,10 @@ fn keys_move_through_a_table() {
         // Behind a table Backspace goes into its last cell.
         ("| a |\n| --- |\n\n‸", &[Backspace], "| a‸ |\n| --- |"),
         ("| a |\n| --- |\n\n‸x", &[Backspace], "| a‸ |\n| --- |\n\nx"),
+        // In an empty table either key takes the table.
+        ("| ‸ |  |\n| --- | --- |\n|  |  |", &[Backspace], "|"),
+        ("x\n\n|  |  |\n| --- | --- |\n|  | ‸ |", &[Delete], "x\n\n|"),
+        ("| a |\n| --- |\n\n‸", &[Backspace, Backspace, Backspace], "|"),
     ]);
 }
 
@@ -400,6 +406,39 @@ fn a_selection_takes_text_out_of_a_table_but_no_cells() {
         ),
         ("| a«b | c |\n| --- | --- |\n| d‸e | f |", &[Type("z")], "| az‸ |  |\n| --- | --- |\n| e | f |"),
     ]);
+}
+
+#[test]
+fn a_selection_over_a_whole_table_takes_the_table() {
+    check(&[
+        ("x«y\n\n| a | b |\n| --- | --- |\n\nz‸w", &[Backspace], "x|w"),
+        // From the start of its first cell or to the end of its last.
+        ("| «a | b |\n| --- | --- |\n\nz‸w", &[Backspace], "|w"),
+        ("x«y\n\n| a | b‸ |\n| --- | --- |\n\nz", &[Backspace], "x|\n\nz"),
+        ("p\n\n| «a |\n| --- |\n\n| b‸ |\n| --- |\n\nq", &[Backspace], "p\n\n|\n\nq"),
+    ]);
+}
+
+#[test]
+fn deleting_the_whole_document_leaves_an_empty_paragraph() {
+    check(&[
+        ("# «T\n\n- a\n- [ ] b\n\n| c |\n| --- |\n\n```\nd‸\n```", &[Backspace], "|"),
+        ("- «a\n\n1. b|", &[Delete], "|"),
+        ("---\n\n> a\n\nb|", &[SelectAll, Backspace], "|"),
+        ("| «a |\n| --- |\n\n# b‸", &[Backspace], "|"),
+        // A document of one block.
+        ("# T|", &[SelectAll, Backspace], "|"),
+        ("- «a|", &[Backspace], "|"),
+        ("> «a|", &[Backspace], "|"),
+        ("| «a‸ |\n| --- |", &[Backspace], "|"),
+        // Blocks without text at the edges stay when the selection leaves them out.
+        ("---\n\n«a\n\nb|\n\n---", &[Backspace], "---\n\n|\n\n---"),
+    ]);
+}
+
+#[test]
+fn a_cut_table_comes_back_with_a_paste() {
+    check(&[("x«y\n\n| a | b |\n| --- | --- |\n\nz‸w", &[Cut], "xy\n\n| a | b |\n| --- | --- |\n\nz‸w")]);
 }
 
 #[test]

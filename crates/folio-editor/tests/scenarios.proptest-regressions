@@ -11,3 +11,4 @@ cc c133798f3111cdfdc3c59c0939d77a6fa392543326ab73e2bba3688a4d9acfd5 # shrinks to
 cc 982c773ce11ef5cb920431409ca253794e54ac80e35cc5b21a2a74434333385e # shrinks to steps = [Key(true, Down), Select(true, (0, 0), (2, 0)), Key(true, CtrlEnter), Key(false, Type("a"))]
 cc 55318e7f2d7c13c29d986ed093dbf6e39a8a1313f46f2709e14f2356bf1ac9a4 # shrinks to steps = [Key(false, Type("é")), Key(false, WordLeft), Key(false, Backspace)]
 cc f0571449404524b1585979341eb124939b8b1b6cf089e1182035b72422957d0d # shrinks to steps = [Key(false, CtrlShiftEnter), Key(false, Paste("```\nc\n```\n\n> q")), Key(false, Enter), Key(false, Enter), Key(false, Backspace), Key(false, SelectWordRight), Key(false, Type("a"))]
+cc fbdbafbd232f6ad090b66314e321672b30cf124fed7f5532193d4dc5f2a87d3d # shrinks to steps = [Key(false, Paste("| t |\n|---|\n| u |")), Select(false, (0, 2), (5, 0)), Key(false, Type("a"))]

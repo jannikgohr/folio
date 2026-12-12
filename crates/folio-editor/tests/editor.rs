@@ -620,3 +620,13 @@ fn pasted_blocks_leave_the_caret_in_text() {
     editor.insert("x").unwrap();
     assert_eq!(markdown(&editor), "```\nc\n```\n\n> qx\n");
 }
+
+#[test]
+fn deleting_the_language_of_an_empty_code_block_keeps_the_block() {
+    let mut editor = load("```rust\n|\n```");
+    let text = editor.buffer().unwrap().text().to_owned();
+    let at = text.find("rust").unwrap();
+    editor.set_selection(BufferSelection { anchor: at, head: at + 4 }).unwrap();
+    editor.backspace().unwrap();
+    assert_eq!(markdown(&editor), "```\n```\n");
+}
