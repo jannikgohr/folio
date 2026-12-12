@@ -229,8 +229,7 @@ impl Editor {
     }
 
     /// Whether the caret is in a block that holds no text, such as a
-    /// divider. Text typed or pasted there goes into a paragraph behind
-    /// it.
+    /// divider. Text pasted there goes into a paragraph behind it.
     fn in_textless_block(&self) -> bool {
         !self.has_range()
             && self.caret().is_ok_and(|(id, _)| {
@@ -240,12 +239,6 @@ impl Editor {
 
     /// Type text over the selection.
     pub fn insert(&mut self, text: &str) -> Result<()> {
-        if self.in_textless_block() {
-            return self.one_step(|editor| {
-                editor.exit_block()?;
-                editor.insert(text)
-            });
-        }
         if self.has_range() && self.far_anchor.is_some() {
             self.delete_selection()?;
         }
@@ -674,10 +667,11 @@ impl Editor {
             if text_kind(&editor.doc, &row.kind) != TextKind::Rich {
                 let buffer = editor.buffer.as_mut().ok_or(EditorError::NoFocus)?;
                 let range = buffer.selection().range();
-                if buffer.is_fenced() && range.start == buffer.text().len() {
+                let divider = buffer.is_divider();
+                if (buffer.is_fenced() && range.start == buffer.text().len()) || (divider && range.end > 0) {
                     return editor.paragraph_after(row);
                 }
-                if buffer.is_fenced() && range.end == 0 {
+                if (buffer.is_fenced() || divider) && range.end == 0 {
                     let new = editor.doc.edit(Origin::Local, |edit| {
                         edit.insert_block(row.parent(), row.index, NewBlock::new(kind::PARAGRAPH))
                     })?;
@@ -720,14 +714,6 @@ impl Editor {
                 }
                 if at_end && editor.table_from_line(row, &typed)? {
                     return Ok(());
-                }
-                if matches!(typed.as_str(), "---" | "***" | "___") && at_end {
-                    let new = editor.doc.edit(Origin::Local, |edit| {
-                        edit.set_inline(&id, &Inline::new())?;
-                        edit.set_kind(&id, kind::DIVIDER)?;
-                        edit.insert_block(row.parent(), row.index + 1, NewBlock::new(kind::PARAGRAPH))
-                    })?;
-                    return editor.place_caret(&new, 0);
                 }
             }
 

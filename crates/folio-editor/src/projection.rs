@@ -278,12 +278,15 @@ impl Projection {
                 let caret = self.position(editor, first, start);
                 editor.select(&Selection::caret(caret))?;
             }
-            // Code that just opened has fences in its buffer that its line
-            // did not show yet.
+            // Code or a divider that just opened has fences or a line in
+            // its buffer that its line did not show yet.
             let (before, after) = match editor.buffer() {
                 Some(buffer) if buffer.is_fenced() && buffer.text() != self.lines[first].text => {
                     let text = buffer.text();
                     (text[..buffer.content_start()].to_owned(), text[buffer.content_end()..].to_owned())
+                }
+                Some(buffer) if buffer.is_divider() && buffer.text() != self.lines[first].text => {
+                    (buffer.text().to_owned(), String::new())
                 }
                 _ => (String::new(), String::new()),
             };
@@ -835,6 +838,19 @@ mod tests {
         assert_eq!(view.text, "a\n```\nxzy\n```");
         assert_eq!(view.selection, (8, 8));
         assert_eq!(editor.syntax().export(&editor.doc().tree().to_blocks()), "a\n\n```\nxzy\n```\n");
+    }
+
+    #[test]
+    fn a_divider_shows_its_line_at_the_caret() {
+        let (mut editor, mut projection, mut view) = open("|");
+        for mark in ["-", "-", "-"] {
+            view.typed(&mut editor, &mut projection, mark);
+        }
+        assert_eq!((view.text.as_str(), projection.lines()[0].info.kind.as_str()), ("---", kind::DIVIDER));
+        view.typed(&mut editor, &mut projection, "\n");
+        assert_eq!((view.text.as_str(), view.selection), ("\n", (1, 1)));
+        view.select(&mut editor, &mut projection, 0, 0);
+        assert_eq!((view.text.as_str(), view.selection), ("---\n", (3, 3)));
     }
 
     #[test]
