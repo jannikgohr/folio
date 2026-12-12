@@ -128,7 +128,7 @@ describe('folio in CodeMirror', () => {
     expect(view.contentDOM.textContent).toBe('a$$x^2$$[x^2]');
     expect(drawn).toContain('true:x^2');
     caret(view, 0);
-    expect(view.contentDOM.querySelector('.cm-folio-fence')).toBeNull();
+    expect(view.state.doc.toString()).toBe('a\nx^2');
   });
 
   it('draws the markers of code and of a formula at the caret inside their chip', () => {
@@ -141,14 +141,19 @@ describe('folio in CodeMirror', () => {
     expect(Array.from(markers, (marker) => marker.textContent)).toEqual(['$', '$']);
   });
 
-  it('shows the fences of the code block at the caret, with its buttons on top', () => {
+  it('puts the fences of the code block at the caret into its text', () => {
     const { view } = open('a\n\n```rust\nfn a() {}\n```');
     caret(view, 2);
-    const fences = view.contentDOM.querySelectorAll('.cm-folio-fence');
-    const texts = Array.from(fences, (fence) => fence.querySelector('.cm-folio-marker')?.textContent);
-    expect(texts).toEqual(['```rust', '```']);
-    expect(fences[0].querySelector('.cm-folio-code-language')?.textContent).toBe('rust');
-    expect(view.contentDOM.querySelectorAll('.cm-folio-code-tools').length).toBe(1);
+    expect(view.state.doc.toString()).toBe('a\n```rust\nfn a() {}\n```');
+    const markers = view.contentDOM.querySelectorAll('.cm-folio-code_block .cm-folio-marker');
+    expect(Array.from(markers, (marker) => marker.textContent)).toEqual(['```rust', '```']);
+    expect(view.contentDOM.querySelector('.cm-folio-box-top .cm-folio-code-language')?.textContent).toBe('rust');
+    // Without its closing fence the block is text, and with it code again.
+    const end = view.state.doc.length;
+    view.dispatch({ changes: { from: end - 1, to: end }, selection: { anchor: end - 1 }, userEvent: 'delete' });
+    expect(view.contentDOM.querySelector('.cm-folio-code_block')).toBeNull();
+    type(view, '`');
+    expect(view.contentDOM.querySelector('.cm-folio-code_block')).not.toBeNull();
   });
 
   it('selects a line with a triple click and leaves the next block closed', () => {
@@ -173,7 +178,8 @@ describe('folio in CodeMirror', () => {
     expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 2 + source.length });
     caret(view, 0);
     view.dom.querySelector('.cm-folio-math-block')?.dispatchEvent(new MouseEvent('mousedown', shift));
-    expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 3 + source.length });
+    // The head is in the formula, behind the opening fence that shows now.
+    expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 6 + source.length });
   });
 
   it('draws a formula in a line and a Mermaid block through the host', () => {

@@ -5,6 +5,7 @@
 import { EditorView, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view';
 import { applyAnswer, type FolioCore } from './core';
 import { icon } from './icons';
+import { inner } from './looks';
 import type { Anchor, FolioSurfaces, LanguageActions, LanguageState } from './surface';
 
 let named: Promise<LanguageState['languages']> | undefined;
@@ -82,7 +83,7 @@ function button(className: string, title: string) {
   made.type = 'button';
   made.className = `cm-folio-code-tool ${className}`;
   made.title = title;
-  // The caret stays where it is, also on a fence, which moves it.
+  // The caret stays where it is.
   made.addEventListener('mousedown', (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -118,7 +119,8 @@ class Tools extends WidgetType {
     copy.addEventListener('click', async () => {
       const block = blockAt(this.core, view.posAtDOM(tools));
       if (!block) return;
-      await navigator.clipboard.writeText(view.state.sliceDoc(block.from, block.to));
+      const { from, to } = inner(view.state.doc, block);
+      await navigator.clipboard.writeText(view.state.sliceDoc(from, to));
       copy.replaceChildren(icon('check')!);
       setTimeout(() => copy.replaceChildren(icon('copy')!), 1500);
     });
