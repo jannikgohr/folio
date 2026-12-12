@@ -85,6 +85,19 @@ pub struct LineInfo {
     pub number: Option<i64>,
     /// Whether a task is done. `None` for anything but a task.
     pub checked: Option<bool>,
+    /// The info string of a code block, which starts with its language.
+    pub info: Option<String>,
+    /// Where a table cell is in its table.
+    pub cell: Option<Cell>,
+}
+
+/// Where a table cell is: row 0 is the head. `align` is the alignment of
+/// its column, `l`, `c`, `r` or `-`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub row: u32,
+    pub column: u32,
+    pub align: char,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -518,9 +531,18 @@ fn walk<'a>(
             Some(AttrValue::Bool(checked)) if is_item => Some(*checked),
             _ => None,
         };
+        let info = match node.attrs.get(attr::INFO) {
+            Some(AttrValue::Str(info)) if node.kind == kind::CODE_BLOCK => Some(info.clone()),
+            _ => None,
+        };
+        let line =
+            LineInfo { kind: node.kind.clone(), depth, quotes, level, number, checked, info, cell: None };
+        if node.kind == kind::TABLE {
+            table(node, line, out);
+            continue;
+        }
         if text_kind(schema, &node.kind) != TextKind::None || node.children.is_empty() {
-            let info = LineInfo { kind: node.kind.clone(), depth, quotes, level, number, checked };
-            out.push((node, info));
+            out.push((node, line));
         }
         let (depth, quotes) = match node.kind.as_str() {
             kind::LIST_ITEM => (depth + 1, quotes),
@@ -528,6 +550,40 @@ fn walk<'a>(
             _ => (depth, quotes),
         };
         walk(&node.children, depth, quotes, schema, out);
+    }
+}
+
+/// The cells of a table, row by row. A table without cells gets a line of
+/// its own, so that it can be seen and deleted.
+fn table<'a>(node: &'a Node, info: LineInfo, out: &mut Vec<(&'a Node, LineInfo)>) {
+    let align: Vec<char> = match node.attrs.get(attr::ALIGN) {
+        Some(AttrValue::Str(align)) => align.chars().collect(),
+        _ => Vec::new(),
+    };
+    let before = out.len();
+    for (row, cells) in node.children.iter().enumerate() {
+        for (column, cell) in cells.children.iter().enumerate() {
+            let place = Cell {
+                row: row as u32,
+                column: column as u32,
+                align: align.get(column).copied().unwrap_or('-'),
+            };
+            let kind = cell.kind.clone();
+            out.push((
+                cell,
+                LineInfo {
+                    kind,
+                    cell: Some(place),
+                    level: None,
+                    number: None,
+                    checked: None,
+                    ..info.clone()
+                },
+            ));
+        }
+    }
+    if out.len() == before {
+        out.push((node, info));
     }
 }
 

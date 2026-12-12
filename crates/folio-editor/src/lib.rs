@@ -27,7 +27,7 @@ pub use folio_markdown::{InlineSyntax, Syntax};
 pub use host::{Assets, Checker, Formula, Highlighter, MathRenderer, Picture, SoftKeyboard, Token};
 pub use input::InputState;
 pub use look::{Decoration, Look, decorate};
-pub use projection::{Change, Line, LineInfo, Projection, Unit, Update};
+pub use projection::{Cell, Change, Line, LineInfo, Projection, Unit, Update};
 pub use search::{FindBar, Match, SearchOptions};
 pub use slash::BlockCommand;
 pub use table::{TableAction, TableAxis, TableMenu, TablePosition};

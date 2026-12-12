@@ -6,6 +6,8 @@
 //! for the view, line by line.
 
 use folio_editor::{Change, Editor, EditorError, Look, Projection, Syntax, Unit, Update, decorate};
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
@@ -38,19 +40,40 @@ pub struct BlockView {
     pub level: Option<u8>,
     pub number: Option<i64>,
     pub checked: Option<bool>,
+    /// The info string of a code block, which starts with its language.
+    pub info: Option<String>,
+    /// Where a table cell is in its table: row 0 is the head.
+    pub row: Option<u32>,
+    pub column: Option<u32>,
+    /// The alignment of a cell's column: `l`, `c`, `r` or `-`.
+    pub align: Option<char>,
     /// The block has the caret, so it shows its markers.
     pub active: bool,
 }
 
 /// How a stretch of text looks: `hidden`, `replaced`, `marker`, `mark` or
 /// `atom`. `value` is the replacement text, the mark's name or the atom's
-/// kind.
+/// kind, and `attrs` are an atom's attributes, such as an image's `src`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DecorationView {
     pub from: usize,
     pub to: usize,
     pub look: &'static str,
     pub value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attrs: Option<BTreeMap<String, String>>,
+}
+
+/// A block the view draws as a picture or a grid instead of as lines:
+/// `math`, `diagram` for a Mermaid code block, or `table`. A table runs
+/// from its first cell to its last.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WidgetView {
+    pub from: usize,
+    pub to: usize,
+    pub kind: &'static str,
+    /// The caret is in it.
+    pub active: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -197,27 +220,68 @@ impl Session {
                 level: info.level,
                 number: info.number,
                 checked: info.checked,
+                info: info.info.clone(),
+                row: info.cell.map(|cell| cell.row),
+                column: info.cell.map(|cell| cell.column),
+                align: info.cell.map(|cell| cell.align),
                 active: is_active,
             });
             let parsed = self.projection.parsed(&self.editor, index);
             for decoration in decorate(&parsed, selection) {
-                let (look, value) = match decoration.look {
-                    Look::Hidden => ("hidden", None),
-                    Look::Replaced(text) => ("replaced", Some(text)),
-                    Look::Marker => ("marker", None),
-                    Look::Mark(name) => ("mark", Some(name)),
-                    Look::Atom(kind) => ("atom", Some(kind)),
+                let (look, value, attrs) = match decoration.look {
+                    Look::Hidden => ("hidden", None, None),
+                    Look::Replaced(text) => ("replaced", Some(text), None),
+                    Look::Marker => ("marker", None, None),
+                    Look::Mark(name) => ("mark", Some(name), None),
+                    Look::Atom(atom) => ("atom", Some(atom.kind), Some(atom.attrs)),
                 };
                 view.decorations.push(DecorationView {
                     from: start + self.projection.place(index, decoration.range.start),
                     to: start + self.projection.place(index, decoration.range.end),
                     look,
                     value,
+                    attrs,
                 });
             }
         }
         view.decorations.sort_by_key(|decoration| (decoration.from, decoration.to));
         view
+    }
+
+    /// The blocks of the whole document that the view draws as widgets.
+    pub fn widgets(&self) -> Vec<WidgetView> {
+        let starts = self.projection.starts();
+        let active = self.editor.buffer().map(|buffer| buffer.block());
+        let mut widgets: Vec<WidgetView> = Vec::new();
+        for (index, line) in self.projection.lines().iter().enumerate() {
+            let info = &line.info;
+            let kind = match info.kind.as_str() {
+                folio_model::kind::MATH => "math",
+                folio_model::kind::CODE_BLOCK
+                    if info.info.as_deref().and_then(|info| info.split_whitespace().next())
+                        == Some("mermaid") =>
+                {
+                    "diagram"
+                }
+                folio_model::kind::TABLE_CELL => "table",
+                _ => continue,
+            };
+            let (from, to) = (starts[index], starts[index] + line.len);
+            let is_active = active == Some(&line.block);
+            match widgets.last_mut() {
+                Some(table)
+                    if kind == "table"
+                        && table.kind == "table"
+                        && table.to + 1 == from
+                        && info.cell.is_some_and(|cell| cell.row + cell.column > 0) =>
+                {
+                    table.to = to;
+                    table.active |= is_active;
+                }
+                _ => widgets.push(WidgetView { from, to, kind, active: is_active }),
+            }
+        }
+        widgets
     }
 
     /// Answer after the editor changed outside the view.
@@ -256,7 +320,8 @@ pub struct FolioEditor(Session);
 
 fn js<T: Serialize>(value: Result<T, String>) -> Result<JsValue, JsError> {
     let value = value.map_err(|error| JsError::new(&error))?;
-    serde_wasm_bindgen::to_value(&value).map_err(|error| JsError::new(&error.to_string()))
+    let serializer = serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true);
+    value.serialize(&serializer).map_err(|error| JsError::new(&error.to_string()))
 }
 
 #[wasm_bindgen]
@@ -315,6 +380,10 @@ impl FolioEditor {
         js(Ok(self.0.view(from, to)))
     }
 
+    pub fn widgets(&self) -> Result<JsValue, JsError> {
+        js(Ok(self.0.widgets()))
+    }
+
     #[wasm_bindgen(js_name = stateVector)]
     pub fn state_vector(&self) -> Vec<u8> {
         self.0.state_vector()
@@ -361,6 +430,42 @@ mod tests {
         assert_eq!(kinds, [("heading", true), ("list_item", false)]);
         let looks: Vec<_> = view.decorations.iter().map(|decoration| decoration.look).collect();
         assert_eq!(looks, ["marker", "hidden", "mark", "hidden"]);
+    }
+
+    #[test]
+    fn the_view_tells_code_cells_and_atoms_apart() {
+        let session =
+            Session::open("```rust\nfn a() {}\n```\n\n| a | b |\n|:-|-:|\n| c | d |\n\n![alt](pic.png)");
+        let view = session.view(0, session.text().encode_utf16().count());
+        assert_eq!(view.blocks[0].info.as_deref(), Some("rust"));
+        let cells: Vec<_> =
+            view.blocks[1..5].iter().map(|block| (block.row, block.column, block.align)).collect();
+        assert_eq!(cells[1], (Some(0), Some(1), Some('r')));
+        assert_eq!(cells[2], (Some(1), Some(0), Some('l')));
+        let image = view.decorations.iter().find(|decoration| decoration.look == "atom").unwrap();
+        assert_eq!(image.attrs.as_ref().unwrap()["src"], "pic.png");
+    }
+
+    #[test]
+    fn math_diagrams_and_tables_are_widgets() {
+        let mut session = Session::open(
+            "$$\nx\n$$\n\n```mermaid\ngraph LR\n```\n\n| a | b |\n|-|-|\n| c | d |\n\n| e |\n|-|\n\nend",
+        );
+        session.select(0, 0).unwrap();
+        let widgets: Vec<_> = session
+            .widgets()
+            .into_iter()
+            .map(|widget| (widget.from, widget.to, widget.kind, widget.active))
+            .collect();
+        assert_eq!(
+            widgets,
+            [
+                (0, 1, "math", true),
+                (2, 10, "diagram", false),
+                (11, 18, "table", false),
+                (19, 20, "table", false)
+            ]
+        );
     }
 
     #[test]
