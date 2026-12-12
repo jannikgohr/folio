@@ -30,13 +30,15 @@ export interface CompletionItem {
   label: string;
   /** A second line, such as a note's folder. */
   detail?: string;
+  /** The name of a Lucide icon to show in front of the label. */
+  icon?: string;
   markdown: string;
 }
 
 export interface CompletionState {
   kind: CompletionKind;
   query: string;
-  items: { label: string; detail?: string }[];
+  items: { label: string; detail?: string; icon?: string }[];
   /** The item Enter picks. */
   highlight: number;
   anchor: Anchor;
@@ -108,7 +110,8 @@ export interface FindActions {
 
 export interface TableMenuState {
   axis: 'row' | 'column';
-  items: { action: string; label: string }[];
+  /** `icon` is the name of a Lucide icon. */
+  items: { action: string; label: string; icon?: string }[];
   anchor: Anchor;
 }
 

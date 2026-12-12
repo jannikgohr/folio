@@ -3,6 +3,7 @@
  * components replaces them. They are styled with `--folio-*` variables.
  */
 import { EditorView } from '@codemirror/view';
+import { icon } from './icons';
 import type {
   Anchor,
   CompletionActions,
@@ -31,7 +32,9 @@ function element<K extends keyof HTMLElementTagNameMap>(
   return made;
 }
 
-/** A box that floats in the editor, below an anchor or above it. */
+/** A box that floats in the editor, next to an anchor. It goes on the side
+ *  it prefers when it fits there, else on the side with more room, and it
+ *  stays inside the window. A box taller than the room scrolls. */
 class Floating {
   box: HTMLElement;
   constructor(className: string) {
@@ -42,17 +45,24 @@ class Floating {
     });
   }
   show(view: EditorView, anchor: Anchor, above: boolean) {
+    const gap = 6;
+    const margin = 8;
     if (!this.box.isConnected) view.dom.appendChild(this.box);
+    this.box.style.maxHeight = '';
+    const frameWindow = view.dom.ownerDocument.defaultView!;
+    const screen = { width: frameWindow.visualViewport?.width ?? frameWindow.innerWidth, height: frameWindow.visualViewport?.height ?? frameWindow.innerHeight };
     const frame = view.dom.getBoundingClientRect();
-    const width = this.box.offsetWidth;
-    const left = Math.max(0, Math.min(anchor.left - frame.left, frame.width - width));
-    this.box.style.left = `${left}px`;
-    // Above the anchor only where the window has room for it.
-    if (above && anchor.top - this.box.offsetHeight - 6 >= 0) {
-      this.box.style.top = `${anchor.top - frame.top - this.box.offsetHeight - 6}px`;
-    } else {
-      this.box.style.top = `${anchor.bottom - frame.top + 4}px`;
-    }
+    const { offsetWidth: width, offsetHeight: height } = this.box;
+    const room = { above: anchor.top - gap - margin, below: screen.height - anchor.bottom - gap - margin };
+    const fits = height <= (above ? room.above : room.below);
+    const up = fits ? above : room.above > room.below;
+    const space = Math.max(up ? room.above : room.below, 80);
+    if (height > space) this.box.style.maxHeight = `${space}px`;
+    const shown = Math.min(height, space);
+    const top = up ? anchor.top - gap - shown : anchor.bottom + gap;
+    const left = Math.max(margin, Math.min(anchor.left, screen.width - width - margin));
+    this.box.style.top = `${top - frame.top}px`;
+    this.box.style.left = `${left - frame.left}px`;
   }
   hide() {
     this.box.remove();
@@ -73,8 +83,12 @@ class CompletionMenu implements Surface<CompletionState, CompletionActions> {
       const option = element('div', 'cm-folio-menu-item');
       option.setAttribute('role', 'option');
       option.setAttribute('aria-selected', String(index === state.highlight));
-      option.appendChild(element('span', 'cm-folio-menu-label', item.label));
-      if (item.detail) option.appendChild(element('span', 'cm-folio-menu-detail', item.detail));
+      const glyph = icon(item.icon);
+      if (glyph) option.appendChild(glyph);
+      const text = element('span', 'cm-folio-menu-text');
+      text.appendChild(element('span', 'cm-folio-menu-label', item.label));
+      if (item.detail) text.appendChild(element('span', 'cm-folio-menu-detail', item.detail));
+      option.appendChild(text);
       option.addEventListener('mousemove', () => {
         if (index !== state.highlight) actions.highlight(index);
       });
@@ -274,7 +288,10 @@ class TableMenu implements Surface<TableMenuState, TableMenuActions> {
     list.replaceChildren();
     list.setAttribute('role', 'menu');
     for (const item of state.items) {
-      const entry = element('div', 'cm-folio-menu-item', item.label);
+      const entry = element('div', 'cm-folio-menu-item');
+      const glyph = icon(item.icon);
+      if (glyph) entry.appendChild(glyph);
+      entry.appendChild(element('span', 'cm-folio-menu-label', item.label));
       entry.setAttribute('role', 'menuitem');
       entry.addEventListener('click', () => actions.run(item.action));
       list.appendChild(entry);
@@ -309,14 +326,23 @@ export const surfaceTheme = EditorView.baseTheme({
     fontSize: '0.9rem'
   },
   '&dark .cm-folio-floating, &dark .cm-folio-find': { background: 'var(--folio-surface, #1f1f1f)' },
-  '.cm-folio-menu': { minWidth: '12em', maxHeight: '18em', overflowY: 'auto', padding: '4px' },
+  '.cm-folio-menu': {
+    minWidth: '12em',
+    maxHeight: '18em',
+    overflowY: 'auto',
+    padding: '4px',
+    boxSizing: 'border-box'
+  },
   '.cm-folio-menu-item': {
     padding: '4px 8px',
     borderRadius: '4px',
     cursor: 'pointer',
     display: 'flex',
-    flexDirection: 'column'
+    alignItems: 'center',
+    gap: '8px'
   },
+  '.cm-folio-menu-text': { display: 'flex', flexDirection: 'column', minWidth: '0' },
+  '.cm-folio-icon': { flex: 'none', opacity: '0.75' },
   '.cm-folio-menu-item[aria-selected="true"], .cm-folio-menu-item[role="menuitem"]:hover': {
     background: 'var(--folio-highlight, rgba(37, 99, 235, 0.12))'
   },

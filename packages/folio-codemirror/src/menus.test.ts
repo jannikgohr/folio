@@ -81,6 +81,7 @@ describe('menus', () => {
     const state = await shown;
     expect(state.kind).toBe('slash');
     expect(state.items.map((item) => item.label)).toContain('Heading 2');
+    expect(state.items.find((item) => item.label === 'Heading 2')?.icon).toBe('heading-2');
     const next = surfaces.completion.shown();
     key(view, 'ArrowDown');
     expect((await next).highlight).toBe(1);
