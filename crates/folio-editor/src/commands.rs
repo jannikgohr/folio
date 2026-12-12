@@ -193,8 +193,24 @@ impl Editor {
         })
     }
 
+    /// Whether the caret is in a block that holds no text, such as a
+    /// divider. Text typed or pasted there goes into a paragraph behind
+    /// it.
+    fn in_textless_block(&self) -> bool {
+        !self.has_range()
+            && self.caret().is_ok_and(|(id, _)| {
+                self.doc.kind(&id).is_some_and(|kind| text_kind(&self.doc, &kind) == TextKind::None)
+            })
+    }
+
     /// Type text over the selection.
     pub fn insert(&mut self, text: &str) -> Result<()> {
+        if self.in_textless_block() {
+            return self.one_step(|editor| {
+                editor.exit_block()?;
+                editor.insert(text)
+            });
+        }
         if self.has_range() && self.far_anchor.is_some() {
             self.delete_selection()?;
         }
@@ -1095,6 +1111,12 @@ impl Editor {
     /// into the block as text. Anything more splits the block and goes
     /// between the halves as blocks.
     pub fn paste(&mut self, markdown: &str) -> Result<()> {
+        if self.in_textless_block() {
+            return self.one_step(|editor| {
+                editor.exit_block()?;
+                editor.paste(markdown)
+            });
+        }
         if self.has_range() {
             self.delete_selection()?;
         }
