@@ -534,6 +534,12 @@ impl Session {
         self.finish(done)
     }
 
+    /// A number that grows with every change to the document, deletions
+    /// included, which the state vector does not show.
+    pub fn version(&self) -> u64 {
+        self.editor.doc().version()
+    }
+
     /// The selection as bytes that another replica reads with
     /// [`Session::remote_selection`]. They stick to the text, so they stay
     /// true while others edit. `None` without a selection.
@@ -571,8 +577,9 @@ impl Session {
     /// Move the text at `from..to`, such as a picture, to `target`, as one
     /// step for undo. A target inside the text moves nothing.
     pub fn move_text(&mut self, from: usize, to: usize, target: usize) -> Result<ViewUpdate, String> {
-        if self.projection.lines().is_empty() {
-            return Err("the document has no lines yet".to_owned());
+        let end = self.projection.starts().last().map_or(0, |end| end.saturating_sub(1));
+        if self.projection.lines().is_empty() || from > to || to > end || target > end {
+            return Err(format!("no text to move at {from}..{to} to {target}"));
         }
         if (from..=to).contains(&target) {
             return self.select(target, target);
@@ -827,6 +834,12 @@ impl FolioEditor {
         self.0.presence()
     }
 
+    /// See [`Session::version`]. A double holds it exactly for as many
+    /// changes as a note will see.
+    pub fn version(&self) -> f64 {
+        self.0.version() as f64
+    }
+
     #[wasm_bindgen(js_name = remoteSelection)]
     pub fn remote_selection(&self, bytes: &[u8]) -> Result<JsValue, JsError> {
         js(Ok(self.0.remote_selection(bytes)))
@@ -1058,6 +1071,13 @@ mod tests {
         let update = session.move_text(7, 22, 0).unwrap();
         follow(&mut view, &update);
         assert_eq!(view, session.text());
+    }
+
+    #[test]
+    fn a_move_out_of_the_text_moves_nothing() {
+        let mut session = Session::open("abcdef");
+        assert!(session.move_text(1, 99, 0).is_err());
+        assert_eq!(session.markdown(), "abcdef\n");
     }
 
     #[test]
