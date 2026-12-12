@@ -193,12 +193,54 @@ Typing on a divider used to leave the text in the block's buffer, where the docu
 
 ### Slice 3: mindstream integration
 
+What mindstream-notes uses of Milkdown, and what Folio still lacks for it, as of mindstream `5294c952`. Most of it goes through `NoteEditor.svelte`.
+
+Storage and sync:
+
 - Folio notes are payload schema 3 of the note kind `markdown`, created only in a vault that opted in. New notes there are Folio notes, existing ones convert on request, one at a time or all at once
-- Note links keep the form `[Title](mindstream://note/<id>)` through a syntax rule mindstream supplies. Runs of blank lines become `<br>` paragraphs on conversion, so spacing survives. Folio's canonical spelling is accepted once
-- The backend links the Folio crates and writes the body from the state
+- Note links keep the form `[Title](mindstream://note/<id>)`, and mentions `[@name](mindstream://user/<name>)`. Runs of blank lines become `<br>` paragraphs on conversion, so spacing survives. Folio's canonical spelling is accepted once
+- The backend links the Folio crates and writes the body from the state. Today `storage-core/src/yrs_doc.rs` (whether a note has content, its live strings), `sync-core/src/sync/apply/notes.rs`, the asset sweep and `bring_shown_assets` in `storage-core/src/sharing.rs` read the `prosemirror` fragment that y-prosemirror writes. The last two have to find `asset:mindstream/<id>` in Folio's image atoms
+- A note without state is seeded from its body the same way on every device, so two seeds merge into one copy. mindstream does that with a fixed client id. `FolioEditor(markdown)` takes a random client id and random block ids, so Folio needs a seed with a fixed client id and ids that follow from the content, or the seed happens in one place only
+- The room's provider takes a `Y.Doc` and its awareness. With Folio it takes the update bytes, the state vector and the presence bytes of `createFolio` instead. Saves stay as they are: a local edit and an update from the room save, state just pulled from SQLite does not
 - Before a conversion either way the device keeps a history snapshot and the exact previous state for 30 days. A Folio note can be turned back into a classic note until Milkdown is gone
+
+The editor's API, in `folio-codemirror`:
+
+- Read-only, for notes in the trash, view-only shares and the history view. It changes while a note is open, when a note goes to the trash or comes back, or a share's rights change. Commands, table cells, dropped files and replacing in the find bar all have to respect it, while updates from peers still come in
+- Replacing the note with new Markdown by the smallest change, so text a peer is editing elsewhere survives. History restore, browser recovery and the onboarding editor need it, outside undo: the history has an undo of its own for a restore. The core has it as `Editor::sync_markdown`; `folio-web` and `Folio` do not offer it yet
+- `insertMarkdown` on `Folio`, for templates and the plugin effect `insertMarkdown`. The core has it as `paste`
+- `run(command)` on `Folio`, for mindstream's command bus. The `commands` surface's `run` already does this for a toolbar. Also an option that leaves Mod-B, Mod-I, Mod-Z and the other keys to the host, whose bindings the user can change, in the main view and in the editor of a table cell. The native menu's Undo asks the bus for `editor.markdown.undo`, which the catalogue no longer has, and falls back to `execCommand('undo')`. That has to reach `run('undo')`
+- The headings of the note, with their level and place, and a way to scroll to one, for the outline. It queries `h1` to `h6` in the DOM today, which a CodeMirror view does not have, and lines out of view are not drawn. `NoteEditor.svelte` also hides the note's title above the text when the note opens with a heading of level 1 that says the same
+- Focus at the start and at the end of the note. A click below the last block puts the caret at the end
+- A placeholder in an empty note
+- Undo that survives the webview unloading a hidden window. mindstream snapshots prosemirror-history for that. Folio's undo lives in the Wasm core and goes with it. Either the core writes and reads its undo stack, or that is dropped
+- Options to turn off math, Mermaid, auto-pairing, callouts and, on a phone, block handles. mindstream switches the first four with settings, and callouts can come on while a note is open. The core has `set_auto_pair`, which `folio-web` does not offer. The browser's spell check is on or off by a setting in the browser build. In the apps it is always off, along with autocorrect, since mindstream's own checkers do that work
+- `imageUrl` is synchronous, but mindstream resolves `asset:mindstream/<id>` to a blob URL asynchronously and again after a sync brought the file. A cache in the host and the `redraw` effect cover the main view. Cells of a table that do not have the caret keep what they drew and do not redraw yet
+- Files: mindstream tells pictures by their extension where the type is missing, and takes files dropped on the pane around the text. Folio looks at the type only and takes drops on its own view
+- A slash item for a picture, with the file picker the toolbar's `image` has. A Mermaid item can be Markdown from the host
+
+Links, mentions and checkers:
+
+- A host hook for the look of a link by its address: the text it shows, a class, an icon and attributes. mindstream shows a note link as `[[current title]]` with the note's id, a mark for a note in the trash or gone, and the user's own mentions in another style. A setting opens a note link on a plain click, where Folio asks for Ctrl or Cmd
+- Text checkers in the web view. The core has diagnostics with fixes, `folio-web` does not hand them out. mindstream gives segments of prose with U+FFFC for what is not text, takes findings late and in parts, underlines them and opens a menu with fixes on a right click. The LanguageTool plugin is one such checker
+
+On the mindstream side:
+
+- `NoteEditor.svelte` is built around `createFolio`. The y-prosemirror parts go: the seed, the watch for unknown content, the undo snapshot and the presence of the source pane
+- mindstream's components become surfaces: its toolbars through `commands`, `FindBar` through `find`, the wikilink and mention menus through `completion`. The selection toolbar is off on phones
+- `host.complete` gives the notes for `[[` and the people for `@`, who come from the note's share. Settings turn wikilinks and mentions off one by one
 - No source or split mode for Folio notes. Plugin note kinds keep theirs
-- Text checkers, the plugin effect `insertMarkdown`, completion and assets through the host traits
+- Milkdown runs in more places than the note: the read-only view of the history and of plugin docs, the diff view of the history, the onboarding editor, the builder of demo notes, which makes state and body without a view and needs the seed above, and the renderer of Kanban descriptions, which can stay on remark
+- About 160 lines of `app.css` style `.milkdown`, `.ProseMirror` and `--crepe-color-*`. They move to the `--folio-*` variables
+- Tests that find the editor by `.ProseMirror` or `.milkdown-*`: about 15 browser specs, the app and multi-device specs, and the unit tests of the toolbar commands and the Markdown actions
+
+Still to decide:
+
+- Folio's own mention: a typed `@name` becomes Folio's mention atom, while mindstream writes mentions as links. Turn the atom off for mindstream, or take it over
+- Pasting rich text. Folio pastes Markdown, so HTML from a browser arrives as plain text
+- What reads the saved body: backlinks look for `](mindstream://note/`, the word count and the words a history version adds come from regular expressions in Rust with a copy in TypeScript, and the exports parse it with remark. Whether they still work with `<br>` paragraphs, `<div data-block>` and the tags of marks without syntax
+- mindstream's Code block key turns the line into code and its toolbar button puts a new block in. Folio has both: the slash command turns the block, the `code_block` tool puts one in. Which one the key and the button run
+- The diff view of the history: a diff of the Markdown, or a view of Folio's own
 
 ### Default and cutover
 
