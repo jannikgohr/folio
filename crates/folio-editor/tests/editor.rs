@@ -543,6 +543,11 @@ fn a_move_that_would_lose_its_target_changes_nothing() {
     editor.select(&folio_editor::Selection { anchor: at(0, 1), head: at(2, 2) }).unwrap();
     assert!(!editor.move_selection_to(&at(2, 4)).unwrap());
     assert_eq!(markdown(&editor), "one\n\ntwo\n\nthree\n");
+    // A block the delete leaves alone is a target.
+    editor.select(&folio_editor::Selection { anchor: at(0, 1), head: at(1, 1) }).unwrap();
+    assert!(editor.move_selection_to(&at(2, 5)).unwrap());
+    assert_eq!(markdown(&editor), "owo\n\nthreene\n\nt\n");
+    assert!(editor.undo());
     // Inside the selection there is nowhere to go.
     editor.select(&folio_editor::Selection { anchor: at(1, 0), head: at(1, 3) }).unwrap();
     assert!(!editor.move_selection_to(&at(1, 1)).unwrap());
