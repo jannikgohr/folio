@@ -26,6 +26,9 @@ pub enum BlockCommand {
     /// Put a table of two columns in the place of an empty paragraph, or
     /// behind the block.
     Table,
+    /// Put an empty block in the place of an empty paragraph, or behind
+    /// the block, and the caret into it.
+    Insert { kind: String, attrs: Attrs },
 }
 
 /// The built-in items whose label or other names match the query.
@@ -85,7 +88,7 @@ impl Editor {
         Ok(true)
     }
 
-    fn run_command(&mut self, command: &BlockCommand) -> Result<(), EditorError> {
+    pub(crate) fn run_command(&mut self, command: &BlockCommand) -> Result<(), EditorError> {
         let (id, offset) = self.caret()?;
         let outline = Outline::of(&self.doc);
         let row = outline.row(&id)?;
@@ -103,6 +106,9 @@ impl Editor {
             }
             BlockCommand::Divider => Block::new(kind::DIVIDER),
             BlockCommand::Table => crate::table::empty_table(2),
+            BlockCommand::Insert { kind, attrs } => {
+                Block { attrs: attrs.clone(), ..Block::new(kind.as_str()) }
+            }
         };
         // An empty paragraph gives its place to the new block. Any other
         // block keeps its place and the new one follows it.
@@ -122,8 +128,9 @@ impl Editor {
             let new = edit.insert_tree(row.parent(), index, &block)?;
             let mut after = None;
             match command {
-                // A table takes the caret, so the paragraph can go.
-                BlockCommand::Table if empty => edit.remove_block(&id)?,
+                // A table or a new block takes the caret, so the paragraph
+                // can go.
+                BlockCommand::Table | BlockCommand::Insert { .. } if empty => edit.remove_block(&id)?,
                 // Behind a divider at the end there has to be a place to
                 // go on writing.
                 BlockCommand::Divider if !empty && is_last => {
@@ -144,6 +151,7 @@ impl Editor {
                     None => Ok(()),
                 }
             }
+            BlockCommand::Insert { .. } => self.place_caret(&new, 0),
             _ if empty => self.place_caret(&id, 0),
             _ => {
                 let next = after.or_else(|| {

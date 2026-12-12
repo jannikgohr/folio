@@ -1,7 +1,7 @@
 //! The selection toolbar and the link popover.
 
 use folio_editor::scenario::{load, show};
-use folio_editor::{LinkPopover, ToolbarItem};
+use folio_editor::{LinkPopover, Tool, ToolState, ToolbarItem};
 
 fn active(scenario: &str) -> Vec<ToolbarItem> {
     load(scenario).toolbar().into_iter().filter(|(_, active)| *active).map(|(item, _)| item).collect()
@@ -121,4 +121,150 @@ fn an_image_goes_in_at_the_caret() {
     let mut editor = load("```\n|\n```");
     editor.insert_image("x.png", "").unwrap();
     assert_eq!(show(&editor), "```\n![](x.png)|\n```\n");
+}
+
+/// Press a button of the host's toolbar and show the document.
+fn press(scenario: &str, tool: Tool) -> String {
+    let mut editor = load(scenario);
+    assert!(editor.run_tool(tool).unwrap(), "{tool:?} in {scenario:?}");
+    assert!(editor.doc().tree().is_valid(editor.doc().schema()));
+    let done = show(&editor).trim_end().to_owned();
+    // One step for undo.
+    assert!(editor.undo());
+    assert_eq!(show(&editor).trim_end(), scenario);
+    done
+}
+
+fn on(scenario: &str) -> Vec<&'static str> {
+    let editor = load(scenario);
+    Tool::ALL.into_iter().filter(|tool| editor.tool_state(*tool).active).map(Tool::name).collect()
+}
+
+fn off(scenario: &str) -> Vec<&'static str> {
+    let editor = load(scenario);
+    Tool::ALL.into_iter().filter(|tool| !editor.tool_state(*tool).enabled).map(Tool::name).collect()
+}
+
+#[test]
+fn the_tools_say_what_is_on_and_what_applies() {
+    assert_eq!(on("some |text"), ["paragraph"]);
+    assert_eq!(on("## a|"), ["heading_2"]);
+    assert_eq!(on("- [ ] **b|old**"), ["strong", "task_list"]);
+    assert_eq!(on("1. a|"), ["numbered_list"]);
+    assert_eq!(on("- a|"), ["bullet_list"]);
+    assert_eq!(on("«**a**| [b](https://c.d)"), ["strong", "paragraph"]);
+    assert_eq!(on("[b|](https://c.d)"), ["link", "paragraph"]);
+    assert_eq!(on("```mermaid\n|\n```"), ["diagram"]);
+    assert_eq!(on("$$\n|x\n$$"), ["math_block"]);
+    // Only all of a selection has a mark or a link.
+    assert_eq!(on("«[b](https://c.d) c|"), ["paragraph"]);
+    // Inside bold text the key does nothing at a caret.
+    assert_eq!(load("**b|old**").tool_state(Tool::Bold), ToolState { enabled: false, active: true });
+
+    // Bold and then italic at the caret, before anything is typed.
+    let mut editor = load("a |b");
+    editor.run_tool(Tool::Bold).unwrap();
+    assert_eq!(show(&editor), "a **|**b\n");
+    assert!(editor.tool_state(Tool::Bold).active);
+    assert!(!editor.tool_state(Tool::Italic).active);
+    editor.run_tool(Tool::Italic).unwrap();
+    assert_eq!(show(&editor), "a ***|***b\n");
+    assert!(editor.tool_state(Tool::Bold).active && editor.tool_state(Tool::Italic).active);
+    editor.run_tool(Tool::Bold).unwrap();
+    assert_eq!(show(&editor), "a *|*b\n");
+    assert!(!editor.tool_state(Tool::Bold).active && editor.tool_state(Tool::Italic).active);
+    // Italic twice at either end of bold text comes back to where it was.
+    for (start, pressed) in [("**bold**| and", "**bold***|* and\n"), ("a |**bold**", "a *|***bold**\n")] {
+        let mut editor = load(start);
+        editor.run_tool(Tool::Italic).unwrap();
+        assert_eq!(show(&editor), pressed);
+        assert!(editor.tool_state(Tool::Italic).active && !editor.tool_state(Tool::Bold).active);
+        editor.run_tool(Tool::Italic).unwrap();
+        assert_eq!(show(&editor).trim_end(), start);
+    }
+
+    // Nothing to undo yet, nothing that takes marks or a picture in code,
+    // and no link without a selection or a link at the caret.
+    assert_eq!(off("a|"), ["undo", "redo", "link"]);
+    assert_eq!(
+        off("```\n|\n```"),
+        [
+            "undo",
+            "redo",
+            "strong",
+            "em",
+            "strike",
+            "code",
+            "link",
+            "image",
+            "paragraph",
+            "heading_1",
+            "heading_2",
+            "heading_3",
+            "heading_4",
+            "heading_5",
+            "heading_6",
+            "bullet_list",
+            "numbered_list",
+            "task_list"
+        ]
+    );
+    // A table cell takes marks, but no other block.
+    assert_eq!(
+        off("| ‸a | b |\n| --- | --- |"),
+        [
+            "undo",
+            "redo",
+            "link",
+            "paragraph",
+            "heading_1",
+            "heading_2",
+            "heading_3",
+            "heading_4",
+            "heading_5",
+            "heading_6",
+            "bullet_list",
+            "numbered_list",
+            "task_list",
+            "code_block",
+            "math_block",
+            "diagram",
+            "table"
+        ]
+    );
+    let mut editor = load("a|");
+    editor.run_tool(Tool::Heading(1)).unwrap();
+    assert!(editor.tool_state(Tool::Undo).enabled);
+    assert!(!editor.tool_state(Tool::Redo).enabled);
+    editor.run_tool(Tool::Undo).unwrap();
+    assert!(editor.tool_state(Tool::Redo).enabled);
+}
+
+#[test]
+fn a_tool_turns_the_block_and_back() {
+    assert_eq!(press("so|me", Tool::Heading(2)), "## so|me");
+    assert_eq!(press("## so|me", Tool::Heading(2)), "so|me");
+    assert_eq!(press("## so|me", Tool::Heading(4)), "#### so|me");
+    assert_eq!(press("a|", Tool::BulletList), "- a|");
+    assert_eq!(press("- a|", Tool::BulletList), "a|");
+    assert_eq!(press("- a|", Tool::NumberedList), "1. a|");
+    assert_eq!(press("1. a|", Tool::TaskList), "- [ ] a|");
+    assert_eq!(press("- [x] a|", Tool::TaskList), "a|");
+    assert_eq!(press("# a|", Tool::Paragraph), "a|");
+    assert!(!load("a|").run_tool(Tool::Paragraph).unwrap());
+    // A mark at the caret puts its markers there.
+    assert_eq!(press("a |b", Tool::Bold), "a **|**b");
+}
+
+#[test]
+fn a_tool_puts_a_block_in_without_losing_text() {
+    // An empty paragraph gives its place away.
+    assert_eq!(press("a\n\n|", Tool::CodeBlock), "a\n\n```\n|\n```");
+    assert_eq!(press("|", Tool::Diagram), "```mermaid\n|\n```");
+    // A block with text stays and the new one follows.
+    assert_eq!(press("so|me\n\nb", Tool::MathBlock), "some\n\n$$\n|\n$$\n\nb");
+    assert_eq!(press("# a|", Tool::CodeBlock), "# a\n\n```\n|\n```");
+    assert_eq!(press("a|", Tool::Table), "a\n\n| ‸ |  |\n| --- | --- |\n|  |  |");
+    // In code a second block follows the first.
+    assert_eq!(press("```\nx|\n```", Tool::CodeBlock), "```\nx\n```\n\n```\n|\n```");
 }

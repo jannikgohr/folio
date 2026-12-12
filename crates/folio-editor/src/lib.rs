@@ -17,6 +17,7 @@ mod slash;
 mod sync;
 mod table;
 mod toolbar;
+mod tools;
 
 pub use buffer::{BlockBuffer, BufferSelection, EditorError, Refresh};
 pub use callout::{Callout, Tone};
@@ -34,3 +35,4 @@ pub use search::{FindBar, Match, SearchOptions};
 pub use slash::{BlockCommand, slash_items};
 pub use table::{TableAction, TableAxis, TableMenu, TablePosition};
 pub use toolbar::{LinkPopover, ToolbarItem};
+pub use tools::{Tool, ToolState};
