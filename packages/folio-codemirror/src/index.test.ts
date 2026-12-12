@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { EditorView } from '@codemirror/view';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
-import { applyAnswer, type FolioHost, folioState } from './index';
+import { applyAnswer, type FolioHost, folioState, setPeers } from './index';
 
 initSync({ module: readFileSync(resolve(__dirname, '../wasm/folio_web_bg.wasm')) });
 
@@ -165,5 +165,21 @@ describe('folio in CodeMirror', () => {
     await done;
     expect(stored).toEqual(['cat.png']);
     expect(core.markdown()).toBe('a![](assets/cat.png)\n');
+  });
+
+  it('shows the caret and selection of a peer where its text went', () => {
+    let sent: Uint8Array | undefined;
+    const left = open('hello world', { presence: (selection) => (sent = selection) });
+    const replica = FolioEditor.replica();
+    const right = new EditorView({ state: folioState(replica, { check: true }), parent: document.body });
+    views.push(right);
+    applyAnswer(right, replica.applyUpdate(left.core.encodeUpdate(undefined)));
+    left.view.dispatch({ selection: { anchor: 6, head: 11 } });
+    setPeers(right, [{ id: 1, name: 'Ada', color: 'red', selection: sent }]);
+    expect(right.contentDOM.querySelector('.cm-folio-peer-name')?.textContent).toBe('Ada');
+    expect(right.contentDOM.querySelector('.cm-folio-peer-selection')?.textContent).toBe('world');
+    caret(right, 0);
+    type(right, 'oh, ');
+    expect(right.contentDOM.querySelector('.cm-folio-peer-selection')?.textContent).toBe('world');
   });
 });

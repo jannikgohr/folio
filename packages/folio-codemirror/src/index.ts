@@ -15,6 +15,7 @@ import { files } from './files';
 import { handles } from './handles';
 import { looks, theme } from './looks';
 import { menus, menuTheme, passKey } from './menus';
+import { presence } from './presence';
 import { tableTheme } from './tables';
 import { widgets } from './widgets';
 import type { FolioSurfaces } from './surface';
@@ -24,6 +25,7 @@ export { defaultSurfaces } from './defaults';
 export type { FolioHost, HighlightSpan } from './host';
 export { redraw } from './looks';
 export { openFind, openLink } from './menus';
+export { type Peer, setPeers } from './presence';
 export type * from './surface';
 
 function run(core: FolioCore, name: string) {
@@ -120,6 +122,7 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
     handOver(core),
     menus(core, host, surfaces),
     handles(core),
+    presence(core, host),
     keys(core),
     files(core, host),
     clipboard(core),

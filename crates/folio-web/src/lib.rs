@@ -9,7 +9,7 @@ use folio_editor::{
     Action, Change, Editor, EditorError, Look, Match, Projection, SearchOptions, Syntax, TableAction,
     TableAxis, TriggerKind, Unit, Update, decorate, slash_items,
 };
-use folio_model::{Affinity, BlockId, Position, kind};
+use folio_model::{Affinity, BlockId, Position, StickyPosition, kind};
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -130,6 +130,13 @@ const TABLE_ACTIONS: [TableAction; 15] = [
     TableAction::DeleteColumn,
     TableAction::DeleteTable,
 ];
+
+/// A selection in the view's text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SelectionView {
+    pub anchor: usize,
+    pub head: usize,
+}
 
 /// A stretch of the view's text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -524,6 +531,34 @@ impl Session {
         self.finish(done)
     }
 
+    /// The selection as bytes that another replica reads with
+    /// [`Session::remote_selection`]. They stick to the text, so they stay
+    /// true while others edit. `None` without a selection.
+    pub fn presence(&self) -> Option<Vec<u8>> {
+        let selection = self.editor.selection()?;
+        let doc = self.editor.doc();
+        let anchor = doc.stick(&selection.anchor).ok()?.encode();
+        let head = doc.stick(&selection.head).ok()?.encode();
+        let mut bytes = (anchor.len() as u32).to_le_bytes().to_vec();
+        bytes.extend(anchor);
+        bytes.extend(head);
+        Some(bytes)
+    }
+
+    /// Where the selection of another replica is in the view's text, from
+    /// what its [`Session::presence`] gave. `None` when its text is gone.
+    pub fn remote_selection(&self, bytes: &[u8]) -> Option<SelectionView> {
+        let (len, rest) = bytes.split_first_chunk::<4>()?;
+        let len = u32::from_le_bytes(*len) as usize;
+        let place = |bytes: &[u8]| {
+            let position = self.editor.doc().resolve(&StickyPosition::decode(bytes)?)?;
+            self.place_of(&position.block, position.offset, position.affinity)
+        };
+        let head = place(rest.get(len..)?)?;
+        let anchor = place(rest.get(..len)?).unwrap_or(head);
+        Some(SelectionView { anchor, head })
+    }
+
     /// Put an image at the caret, in the place of what is selected.
     pub fn insert_image(&mut self, src: &str, alt: &str) -> Result<ViewUpdate, String> {
         let done = self.editor.insert_image(src, alt);
@@ -779,6 +814,15 @@ impl FolioEditor {
         js(self.0.table_run(action))
     }
 
+    pub fn presence(&self) -> Option<Vec<u8>> {
+        self.0.presence()
+    }
+
+    #[wasm_bindgen(js_name = remoteSelection)]
+    pub fn remote_selection(&self, bytes: &[u8]) -> Result<JsValue, JsError> {
+        js(Ok(self.0.remote_selection(bytes)))
+    }
+
     #[wasm_bindgen(js_name = insertImage)]
     pub fn insert_image(&mut self, src: &str, alt: &str) -> Result<JsValue, JsError> {
         js(self.0.insert_image(src, alt))
@@ -969,6 +1013,20 @@ mod tests {
         session.table_run("InsertRowBelow").unwrap();
         assert_eq!(session.markdown(), "| a | b |\n| --- | --- |\n| c | d |\n|  |  |\n");
         assert!(session.table_run("Nonsense").is_err());
+    }
+
+    #[test]
+    fn a_selection_travels_to_another_replica_and_follows_its_text() {
+        let mut a = Session::open("hello world\n\nnext");
+        let mut b = Session::replica();
+        b.apply_update(&a.encode_update(None).unwrap()).unwrap();
+        a.select(6, 11).unwrap();
+        let presence = a.presence().unwrap();
+        assert_eq!(b.remote_selection(&presence), Some(SelectionView { anchor: 6, head: 11 }));
+        b.select(0, 0).unwrap();
+        b.input(0, 0, ">> ", 3, 3).unwrap();
+        assert_eq!(b.remote_selection(&presence), Some(SelectionView { anchor: 9, head: 14 }));
+        assert_eq!(b.remote_selection(&[0, 1]), None);
     }
 
     #[test]
