@@ -134,7 +134,9 @@ impl Editor {
     }
 
     pub(crate) fn has_range(&self) -> bool {
-        self.selection().is_some_and(|selection| !selection.is_caret())
+        // A range in a fence has no length in the content.
+        let in_buffer = self.buffer.as_ref().is_some_and(|buffer| !buffer.selection().range().is_empty());
+        in_buffer || self.selection().is_some_and(|selection| !selection.is_caret())
     }
 
     /// The selection with its ends in reading order.
@@ -1129,6 +1131,8 @@ impl Editor {
                 return Ok(());
             }
             editor.doc.edit(Origin::Local, |edit| edit.set_attr(id, attr::INFO, value))?;
+            // The opening fence in the buffer names the language too.
+            editor.refresh();
             Ok(())
         })
     }
@@ -1173,7 +1177,10 @@ impl Editor {
                 editor.paste(markdown)
             });
         }
-        if self.has_range() {
+        // Plain text, such as code, takes the paste over its selection in
+        // one edit, so a fence that is pasted over stays whole.
+        let plain = self.far_anchor.is_none() && self.caret().is_ok_and(|(id, _)| !self.is_rich(&id));
+        if self.has_range() && !plain {
             self.delete_selection()?;
         }
         let (id, offset) = self.caret()?;
