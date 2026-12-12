@@ -11,6 +11,7 @@ pub use block::import::import;
 pub use file::{SaveError, load, save};
 
 pub use inline::atom;
+pub use inline::fence::{Fence, parse_fenced, serialize_fenced};
 pub use inline::map::OffsetMap;
 pub use inline::parse::{
     Construct, ConstructKind, LinkRefs, ParsedInline, parse_inline, parse_inline_with, parse_plain,
