@@ -61,7 +61,7 @@ impl Outline {
         Outline { rows }
     }
 
-    fn find(&self, id: &BlockId) -> Result<usize> {
+    pub(crate) fn find(&self, id: &BlockId) -> Result<usize> {
         self.rows
             .iter()
             .position(|row| &row.id == id)
@@ -125,7 +125,7 @@ impl Editor {
     }
 
     /// The selection with its ends in reading order.
-    fn ordered_selection(&self, outline: &Outline) -> Result<(Position, Position)> {
+    pub(crate) fn ordered_selection(&self, outline: &Outline) -> Result<(Position, Position)> {
         let Selection { anchor, head } = self.selection().ok_or(EditorError::NoFocus)?;
         let key =
             |position: &Position| Ok::<_, EditorError>((outline.find(&position.block)?, position.offset));
