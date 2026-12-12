@@ -14,6 +14,22 @@ type Result<T> = std::result::Result<T, EditorError>;
 /// A block, its content and the units of it that a selection covers.
 pub(crate) type Part = (BlockId, Inline, std::ops::Range<usize>);
 
+/// Whether there are parts and all of them have the mark.
+pub(crate) fn parts_have(parts: &[Part], name: &str) -> bool {
+    !parts.is_empty()
+        && parts.iter().all(|(_, content, range)| {
+            content.units()[range.clone()].iter().all(|unit| unit.marks.contains_key(name))
+        })
+}
+
+/// The markers of a mark around the caret in a block's text.
+struct Markers {
+    marker: &'static str,
+    caret: usize,
+    empty_pair: bool,
+    inside: bool,
+}
+
 /// One block and where it sits.
 #[derive(Clone, Debug)]
 pub(crate) struct Row {
@@ -1081,11 +1097,7 @@ impl Editor {
     /// Whether all of the selection has the mark, blanks at its ends
     /// aside. Without a selection nothing has.
     pub fn has_mark(&self, name: &str) -> bool {
-        let parts = self.selected_parts().unwrap_or_default();
-        !parts.is_empty()
-            && parts.iter().all(|(_, content, range)| {
-                content.units()[range.clone()].iter().all(|unit| unit.marks.contains_key(name))
-            })
+        parts_have(&self.selected_parts().unwrap_or_default(), name)
     }
 
     /// Put a mark over the selection, or take it away with `None`. Blanks
@@ -1163,28 +1175,11 @@ impl Editor {
     /// and what is typed next has the mark. The same key again takes an
     /// empty pair away.
     fn toggle_markers(&mut self, name: &str) -> Result<bool> {
-        let marker = match name {
-            folio_model::mark::STRONG => "**",
-            folio_model::mark::EM => "*",
-            folio_model::mark::STRIKE => "~~",
-            folio_model::mark::CODE => "`",
-            _ => return Ok(false),
-        };
-        let buffer = self.buffer.as_ref().ok_or(EditorError::NoFocus)?;
-        if !self.is_rich(buffer.block()) {
+        let Some(Markers { marker, caret, empty_pair, inside }) = self.markers(name)? else {
             return Ok(false);
-        }
-        let caret = buffer.selection().head;
-        let text = buffer.text();
-        let empty_pair = text[..caret].ends_with(marker) && text[caret..].starts_with(marker);
+        };
         // Inside text that has the mark already, more markers would only
         // break it up.
-        let units = buffer.parsed().content.units();
-        let inside = buffer.parsed().map.sources().zip(&units).any(|(source, unit)| {
-            source.start < caret && caret <= source.end && unit.marks.contains_key(name)
-        }) && buffer.parsed().map.sources().zip(&units).any(|(source, unit)| {
-            source.start >= caret && unit.marks.contains_key(name) && source.start - caret <= marker.len()
-        });
         if inside && !empty_pair {
             return Ok(false);
         }
@@ -1201,7 +1196,53 @@ impl Editor {
         })
     }
 
-    fn is_rich(&self, id: &BlockId) -> bool {
+    /// Whether the mark's key does something at the caret, and whether the
+    /// caret is in text with the mark or between an empty pair of its
+    /// markers.
+    pub(crate) fn caret_mark(&self, name: &str) -> (bool, bool) {
+        match self.markers(name) {
+            Ok(Some(Markers { empty_pair, inside, .. })) => (empty_pair || !inside, empty_pair || inside),
+            _ => (false, false),
+        }
+    }
+
+    /// The markers of a mark around the caret. `None` for a mark without
+    /// markers or a block that takes no marks.
+    fn markers(&self, name: &str) -> Result<Option<Markers>> {
+        let marker = match name {
+            folio_model::mark::STRONG => "**",
+            folio_model::mark::EM => "*",
+            folio_model::mark::STRIKE => "~~",
+            folio_model::mark::CODE => "`",
+            _ => return Ok(None),
+        };
+        let buffer = self.buffer.as_ref().ok_or(EditorError::NoFocus)?;
+        if !self.is_rich(buffer.block()) {
+            return Ok(None);
+        }
+        let caret = buffer.selection().head;
+        let text = buffer.text();
+        // `**|**` is an empty pair of bold, not of italic, and `***|***` of
+        // both. The shorter run says which, since the other may also open
+        // or close a mark, as in `**bold***|*` and `*|***bold**`.
+        let ch = marker.chars().next().unwrap_or_default();
+        let before = text[..caret].chars().rev().take_while(|c| *c == ch).count();
+        let after = text[caret..].chars().take_while(|c| *c == ch).count();
+        let pair = before.min(after);
+        let empty_pair = match name {
+            folio_model::mark::EM => pair % 2 == 1,
+            _ => pair >= marker.len(),
+        };
+        let units = buffer.parsed().content.units();
+        let inside = buffer.parsed().map.sources().zip(&units).any(|(source, unit)| {
+            source.start < caret && caret <= source.end && unit.marks.contains_key(name)
+        }) && buffer.parsed().map.sources().zip(&units).any(|(source, unit)| {
+            source.start >= caret && unit.marks.contains_key(name) && source.start - caret <= marker.len()
+        });
+        Ok(Some(Markers { marker, caret, empty_pair, inside }))
+    }
+
+    pub(crate) fn is_rich(&self, id: &BlockId) -> bool {
         let kind = self.doc.kind(id).unwrap_or_default();
         text_kind(&self.doc, &kind) == TextKind::Rich
     }
