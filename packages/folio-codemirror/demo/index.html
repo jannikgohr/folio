@@ -102,6 +102,72 @@
       .pane:empty {
         display: none;
       }
+      .bar {
+        position: sticky;
+        top: 0;
+        z-index: 5;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 12px;
+        padding: 6px 8px;
+        max-width: calc(1400px - 32px);
+        margin: 16px max(16px, calc((100% - 1368px) / 2)) 0;
+        background: var(--paper);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+      }
+      .bar[hidden] {
+        display: none;
+      }
+      .bar .group {
+        display: flex;
+        gap: 2px;
+      }
+      .bar button {
+        display: grid;
+        place-items: center;
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        border: 0;
+        border-radius: 6px;
+        background: none;
+        color: var(--text);
+        cursor: pointer;
+      }
+      .bar button:hover:not(:disabled) {
+        background: var(--line);
+      }
+      .bar button[aria-pressed='true'] {
+        background: var(--line);
+        color: var(--folio-link);
+      }
+      .bar button:disabled {
+        opacity: 0.35;
+        cursor: default;
+      }
+      /* Above the keyboard on a touch screen, scrolled sideways. */
+      .touch .bar {
+        position: fixed;
+        top: auto;
+        left: 8px;
+        right: 8px;
+        bottom: 0;
+        margin: 0 0 8px;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
+      }
+      .touch .bar button {
+        width: 40px;
+        height: 40px;
+        flex: none;
+      }
+      .touch .pane .cm-content {
+        padding-bottom: 96px;
+      }
       .pane .cm-editor {
         height: 100%;
       }
@@ -156,6 +222,7 @@
         <span id="status" role="status">Loading</span>
       </nav>
     </header>
+    <div class="bar" id="bar" hidden></div>
     <main>
       <div class="pane" id="left"></div>
       <div class="pane" id="right"></div>
@@ -173,6 +240,7 @@
         <li><kbd>Ctrl</kbd>+<kbd>Enter</kbd>: leave a code block or a table</li>
         <li><kbd>```</kbd> and <kbd>Enter</kbd>: code, <kbd>$$</kbd> and <kbd>Enter</kbd>: math</li>
         <li>Paste or drop a picture to put it in</li>
+        <li>On a touch screen the toolbar stands above the keyboard, and selected text gets the system's menu</li>
       </ul>
     </details>
     <details>

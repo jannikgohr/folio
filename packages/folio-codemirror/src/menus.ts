@@ -172,7 +172,8 @@ class Selection {
   constructor(
     readonly view: EditorView,
     readonly core: FolioCore,
-    readonly surfaces: FolioSurfaces
+    readonly surfaces: FolioSurfaces,
+    readonly showToolbar: boolean
   ) {
     this.toolbarActions = {
       press: (mark) => {
@@ -204,7 +205,8 @@ class Selection {
 
   drawToolbar() {
     const { from, to } = this.view.state.selection.main;
-    const buttons = from === to || this.dragging || this.linkOpen || !focused(this.view) ? [] : this.core.toolbar();
+    const hidden = !this.showToolbar || from === to || this.dragging || this.linkOpen || !focused(this.view);
+    const buttons = hidden ? [] : this.core.toolbar();
     if (buttons.length === 0) {
       if (this.toolbarShown) this.surfaces.toolbar.update(null, this.toolbarActions, this.view);
       this.toolbarShown = false;
@@ -386,9 +388,14 @@ class Find {
 }
 
 /** The surfaces' controllers of an editor. */
-export function menus(core: FolioCore, host: Required<FolioHost>, surfaces: FolioSurfaces): Extension {
+export function menus(
+  core: FolioCore,
+  host: Required<FolioHost>,
+  surfaces: FolioSurfaces,
+  selectionToolbar: boolean
+): Extension {
   const completion = ViewPlugin.define((view) => new Completion(view, core, host, surfaces));
-  const selection = ViewPlugin.define((view) => new Selection(view, core, surfaces), {
+  const selection = ViewPlugin.define((view) => new Selection(view, core, surfaces, selectionToolbar), {
     eventHandlers: {
       mousedown() {
         this.dragging = true;

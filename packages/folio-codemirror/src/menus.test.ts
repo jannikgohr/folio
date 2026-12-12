@@ -5,11 +5,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
 import {
   applyAnswer,
+  type CommandsActions,
+  type CommandsState,
   type CompletionActions,
   type CompletionState,
   type FindActions,
   type FindState,
   type FolioHost,
+  type FolioOptions,
   folioState,
   type LanguageActions,
   type LanguageState,
@@ -45,17 +48,18 @@ class Recorder<State, Actions> implements Surface<State, Actions> {
   }
 }
 
-function open(markdown: string, host: FolioHost = {}) {
+function open(markdown: string, host: FolioHost = {}, options: FolioOptions = {}) {
   const surfaces = {
     completion: new Recorder<CompletionState, CompletionActions>(),
     toolbar: new Recorder<ToolbarState, ToolbarActions>(),
     link: new Recorder<LinkState, LinkActions>(),
     find: new Recorder<FindState, FindActions>(),
-    language: new Recorder<LanguageState, LanguageActions>()
+    language: new Recorder<LanguageState, LanguageActions>(),
+    commands: new Recorder<CommandsState, CommandsActions>()
   };
   const core = new FolioEditor(markdown);
   const view = new EditorView({
-    state: folioState(core, { check: true, host, surfaces }),
+    state: folioState(core, { check: true, host, surfaces, ...options }),
     parent: document.body
   });
   views.push(view);
@@ -118,6 +122,38 @@ describe('menus', () => {
     expect(state.buttons.map((button) => button.mark)).toEqual(['strong', 'em', 'strike', 'code', 'link']);
     surfaces.toolbar.actions.press('strong');
     expect(core.markdown()).toBe('a **word** here\n');
+  });
+
+  it('leave a selection to the system when the toolbar is off', async () => {
+    const { view, surfaces } = open('a word here', {}, { selectionToolbar: false });
+    view.dispatch({ selection: { anchor: 2, head: 6 } });
+    // The toolbar would be shown in this measure or an earlier one.
+    await new Promise<void>((resolve) => view.requestMeasure({ read: () => {}, write: resolve }));
+    expect(surfaces.toolbar.state).toBeNull();
+  });
+
+  it("tell the host's toolbar what applies and run its buttons", () => {
+    const { core, view, surfaces } = open('a word\n\n```\ncode\n```');
+    view.dispatch({ selection: { anchor: 2 } });
+    expect(surfaces.commands.state).toMatchObject({
+      paragraph: { enabled: true, active: true },
+      heading_2: { enabled: true, active: false },
+      undo: { enabled: false },
+      // The host keeps no files.
+      image: { enabled: false }
+    });
+    surfaces.commands.actions.run('heading_2');
+    expect(core.markdown()).toMatch(/^## a word\n/);
+    expect(surfaces.commands.state).toMatchObject({ heading_2: { active: true }, undo: { enabled: true } });
+    surfaces.commands.actions.run('heading_2');
+    expect(core.markdown()).toMatch(/^a word\n/);
+    // Code takes no marks and does not turn into a heading.
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    expect(surfaces.commands.state).toMatchObject({
+      strong: { enabled: false },
+      heading_1: { enabled: false },
+      code_block: { enabled: true, active: true }
+    });
   });
 
   it('make the selection a link through the popover', async () => {

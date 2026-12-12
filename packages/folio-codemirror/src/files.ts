@@ -10,7 +10,7 @@ import { draggedPicture, dropPicture, pictureType } from './looks';
 
 /** Keep the files with the host and put an image for each where the
  *  caret was when they came, even if it moved while the host kept them. */
-async function insertFiles(view: EditorView, core: FolioCore, host: Required<FolioHost>, files: File[]) {
+export async function insertFiles(view: EditorView, core: FolioCore, host: Required<FolioHost>, files: File[]) {
   let place = core.presence();
   for (const file of files) {
     const src = await host.storeFile(file);

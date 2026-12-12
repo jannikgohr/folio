@@ -40,6 +40,10 @@ Every member of `FolioHost` is optional.
 
 The completion menu, the selection toolbar, the link popover, the find bar, the table menus and the language picker of code blocks are surfaces. The editor works out what each shows and what its buttons do, and a surface only draws. The package draws them with plain DOM. A host passes its own in `options.surfaces` to draw them with its components. Each has one method, `update(state, actions, view)`, called with `null` when it closes. `src/surface.ts` has the types. Items of the slash and table menus name a Lucide icon in `icon`, which the plain menus draw with the `lucide` package and a host can draw with its own. `openFind(view)` and `openLink(view)` open the bar and the popover from a host's own buttons.
 
+A host draws its own toolbars, such as a bar above the note or one above a phone's keyboard, through the `commands` surface. The package draws none. Its state has an entry for each `FolioCommand` with `enabled` and `active`, and `actions.run(command)` presses one: `undo`, `redo`, the marks `strong`, `em`, `strike` and `code`, `link`, `paragraph`, `heading_1` to `heading_6`, `bullet_list`, `numbered_list`, `task_list`, `code_block`, `math_block`, `diagram`, `table` and `image`. A block button on a block of its kind turns it back into a paragraph. A code block, math block, diagram or table follows a block with text instead of changing it. `image` asks for a picture file and needs `storeFile`. Buttons should keep the editor's focus, for example with `preventDefault` on `mousedown`, so a phone keeps its keyboard. `demo/toolbar.ts` has an example.
+
+`selectionToolbar: false` turns off the toolbar over selected text. On a phone the system then shows its own menu there to copy and paste.
+
 ## Collaborators
 
 `presence` gives the user's selection as bytes that stick to the text. Send them to the others, for example as a field of the y-protocols awareness state, and give each editor the others' bytes with `setPeers` or `folio.setPeers`:
