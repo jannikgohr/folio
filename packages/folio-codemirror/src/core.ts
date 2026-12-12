@@ -38,13 +38,30 @@ export interface CoreBlock {
   /** The alignment of a cell's column. */
   align?: 'l' | 'c' | 'r' | '-';
   active: boolean;
+  /** The callout the block is in: a quote whose first line starts with
+   *  `[!type]`. */
+  callout?: CoreCallout;
+}
+
+export interface CoreCallout {
+  /** The type, in lower case. */
+  kind: string;
+  tone: 'info' | 'accent' | 'success' | 'warning' | 'danger' | 'neutral';
+  /** The block is the callout's first, whose first line is the title. */
+  first: boolean;
+  last: boolean;
+  /** How many list items and quotes hold the callout's quote, counting
+   *  the quote itself. */
+  depth: number;
+  quotes: number;
 }
 
 export interface CoreDecoration {
   from: number;
   to: number;
-  look: 'hidden' | 'replaced' | 'marker' | 'mark' | 'atom';
-  /** The replacement text, the mark's name or the atom's kind. */
+  look: 'hidden' | 'replaced' | 'marker' | 'mark' | 'atom' | 'icon' | 'title' | 'default-title';
+  /** The replacement text, the mark's name, the atom's kind, a callout's
+   *  icon by its Lucide name or the title a callout without one shows. */
   value?: string;
   /** An atom's attributes, such as an image's `src` or a formula's
    *  `source`. */
@@ -62,6 +79,8 @@ export interface CoreWidget {
   to: number;
   kind: 'math' | 'diagram' | 'table';
   active: boolean;
+  /** The callout it is in. */
+  callout?: CoreCallout;
 }
 
 /** The trigger of a menu at the caret, and the stretch a picked item

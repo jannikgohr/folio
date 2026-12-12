@@ -1,7 +1,7 @@
 /**
- * Icons for the items of the plain menus, from Lucide. The menus' states
- * name an icon by its Lucide name, so a host can draw the same icon with
- * its own Lucide package.
+ * Icons for the items of the plain menus and for callouts, from Lucide.
+ * The core and the menus' states name an icon by its Lucide name, so a
+ * host can draw the same icon with its own Lucide package.
  */
 import {
   ArrowDown,
@@ -12,16 +12,24 @@ import {
   BetweenHorizontalStart,
   BetweenVerticalEnd,
   BetweenVerticalStart,
+  Bug,
+  Check,
+  CircleCheck,
+  CircleQuestionMark,
+  ClipboardList,
   createElement,
+  Flame,
   GripHorizontal,
   GripVertical,
   Heading1,
   Heading2,
   Heading3,
   type IconNode,
+  Info,
   List,
   ListOrdered,
   ListTodo,
+  Pencil,
   Pilcrow,
   Quote,
   RemoveFormatting,
@@ -32,7 +40,10 @@ import {
   TextAlignCenter,
   TextAlignEnd,
   TextAlignStart,
-  Trash
+  Trash,
+  TriangleAlert,
+  X,
+  Zap
 } from 'lucide';
 
 const icons: Record<string, IconNode> = {
@@ -44,14 +55,22 @@ const icons: Record<string, IconNode> = {
   'between-horizontal-start': BetweenHorizontalStart,
   'between-vertical-end': BetweenVerticalEnd,
   'between-vertical-start': BetweenVerticalStart,
+  bug: Bug,
+  check: Check,
+  'circle-check': CircleCheck,
+  'circle-question-mark': CircleQuestionMark,
+  'clipboard-list': ClipboardList,
+  flame: Flame,
   'grip-horizontal': GripHorizontal,
   'grip-vertical': GripVertical,
   'heading-1': Heading1,
   'heading-2': Heading2,
   'heading-3': Heading3,
+  info: Info,
   list: List,
   'list-ordered': ListOrdered,
   'list-todo': ListTodo,
+  pencil: Pencil,
   pilcrow: Pilcrow,
   quote: Quote,
   'remove-formatting': RemoveFormatting,
@@ -62,7 +81,10 @@ const icons: Record<string, IconNode> = {
   'text-align-center': TextAlignCenter,
   'text-align-end': TextAlignEnd,
   'text-align-start': TextAlignStart,
-  trash: Trash
+  trash: Trash,
+  'triangle-alert': TriangleAlert,
+  x: X,
+  zap: Zap
 };
 
 /** The icon of a built-in slash command, by its label. */

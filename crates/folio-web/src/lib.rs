@@ -6,7 +6,7 @@
 //! for the view, line by line.
 
 use folio_editor::{
-    Action, Change, Editor, EditorError, Look, Match, Projection, SearchOptions, Selection, Syntax,
+    Action, Callout, Change, Editor, EditorError, Look, Match, Projection, SearchOptions, Selection, Syntax,
     TableAction, TableAxis, TriggerKind, Unit, Update, decorate, slash_items,
 };
 use folio_model::{Affinity, BlockId, Position, StickyPosition, kind};
@@ -53,11 +53,33 @@ pub struct BlockView {
     pub align: Option<char>,
     /// The block has the caret, so it shows its markers.
     pub active: bool,
+    /// The callout the block is in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub callout: Option<CalloutView>,
 }
 
-/// How a stretch of text looks: `hidden`, `replaced`, `marker`, `mark` or
-/// `atom`. `value` is the replacement text, the mark's name or the atom's
-/// kind, and `attrs` are an atom's attributes, such as an image's `src`.
+/// The callout a block is in, and where in it the block is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CalloutView {
+    /// The type, in lower case.
+    pub kind: String,
+    /// `info`, `accent`, `success`, `warning`, `danger` or `neutral`.
+    pub tone: &'static str,
+    /// The block is the callout's first, whose first line is the title.
+    pub first: bool,
+    /// The block is the callout's last.
+    pub last: bool,
+    /// How many list items and quotes hold the callout's quote, counting
+    /// the quote itself.
+    pub depth: u32,
+    pub quotes: u32,
+}
+
+/// How a stretch of text looks: `hidden`, `replaced`, `marker`, `mark`,
+/// `atom`, or for a callout's first line `icon`, `title` and
+/// `default-title`. `value` is the replacement text, the mark's name, the
+/// atom's kind, the icon's Lucide name or the default title, and `attrs`
+/// are an atom's attributes, such as an image's `src`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DecorationView {
     pub from: usize,
@@ -78,6 +100,9 @@ pub struct WidgetView {
     pub kind: &'static str,
     /// The caret is in it.
     pub active: bool,
+    /// The callout it is in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub callout: Option<CalloutView>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -293,7 +318,8 @@ impl Session {
         let starts = self.projection.starts();
         let active = self.editor.buffer().map(|buffer| buffer.block().clone());
         let mut view = View::default();
-        for (index, line) in self.projection.lines().iter().enumerate() {
+        let lines = self.projection.lines();
+        for (index, line) in lines.iter().enumerate() {
             let start = starts[index];
             let end = start + line.len;
             if end < from {
@@ -306,6 +332,7 @@ impl Session {
             let selection =
                 is_active.then(|| self.editor.buffer().map(|buffer| buffer.selection().range())).flatten();
             let info = &line.info;
+            let callout = self.callout_at(index);
             view.blocks.push(BlockView {
                 from: start,
                 to: end,
@@ -320,15 +347,23 @@ impl Session {
                 column: info.cell.as_ref().map(|cell| cell.column),
                 align: info.cell.as_ref().map(|cell| cell.align),
                 active: is_active,
+                callout: callout.as_ref().map(|(view, _)| view.clone()),
             });
             let parsed = self.projection.parsed(&self.editor, index);
-            for decoration in decorate(&parsed, selection) {
+            let mut decorations = decorate(&parsed, selection.clone());
+            if let Some((_, callout)) = callout.filter(|(view, _)| view.first) {
+                decorations.extend(callout.decorate(selection));
+            }
+            for decoration in decorations {
                 let (look, value, attrs) = match decoration.look {
                     Look::Hidden => ("hidden", None, None),
                     Look::Replaced(text) => ("replaced", Some(text), None),
                     Look::Marker => ("marker", None, None),
                     Look::Mark(name) => ("mark", Some(name), None),
                     Look::Atom(atom) => ("atom", Some(atom.kind), Some(atom.attrs)),
+                    Look::Icon(name) => ("icon", Some(name), None),
+                    Look::Title => ("title", None, None),
+                    Look::DefaultTitle(title) => ("default-title", Some(title), None),
                 };
                 view.decorations.push(DecorationView {
                     from: start + self.projection.place(index, decoration.range.start),
@@ -343,11 +378,29 @@ impl Session {
         view
     }
 
+    /// The callout a line is in, as the view draws it, and the callout.
+    fn callout_at(&self, index: usize) -> Option<(CalloutView, Callout)> {
+        let lines = self.projection.lines();
+        let (head, callout) = self.projection.callout(&self.editor, index)?;
+        let next = (index + 1 < lines.len()).then(|| self.projection.callout(&self.editor, index + 1));
+        let view = CalloutView {
+            kind: callout.kind.clone(),
+            tone: callout.tone().name(),
+            first: head == index,
+            last: next.flatten().is_none_or(|(next, _)| next != head),
+            depth: lines[head].info.depth,
+            quotes: lines[head].info.quotes,
+        };
+        Some((view, callout))
+    }
+
     /// The blocks of the whole document that the view draws as widgets.
     pub fn widgets(&self) -> Vec<WidgetView> {
         let starts = self.projection.starts();
         let active = self.editor.buffer().map(|buffer| buffer.block());
         let mut widgets: Vec<WidgetView> = Vec::new();
+        // The line each widget ends on.
+        let mut ends: Vec<usize> = Vec::new();
         let mut table: Option<&BlockId> = None;
         for (index, line) in self.projection.lines().iter().enumerate() {
             let info = &line.info;
@@ -369,10 +422,22 @@ impl Session {
                 Some(last) if cell_of.is_some() && cell_of == table => {
                     last.to = to;
                     last.active |= is_active;
+                    *ends.last_mut().unwrap() = index;
                 }
-                _ => widgets.push(WidgetView { from, to, kind, active: is_active }),
+                _ => {
+                    let callout = self.callout_at(index).map(|(view, _)| view);
+                    widgets.push(WidgetView { from, to, kind, active: is_active, callout });
+                    ends.push(index);
+                }
             }
             table = cell_of;
+        }
+        // A table's callout ends where its last cell's does. Asking once per
+        // table keeps a big table from parsing the callout's title per cell.
+        for (widget, end) in widgets.iter_mut().zip(ends) {
+            if let Some(callout) = &mut widget.callout {
+                callout.last = self.callout_at(end).is_some_and(|(view, _)| view.last);
+            }
         }
         widgets
     }
@@ -920,6 +985,43 @@ mod tests {
         assert_eq!(kinds, [("heading", true), ("list_item", false)]);
         let looks: Vec<_> = view.decorations.iter().map(|decoration| decoration.look).collect();
         assert_eq!(looks, ["marker", "hidden", "mark", "hidden"]);
+    }
+
+    #[test]
+    fn the_view_draws_a_callout_over_the_blocks_of_its_quote() {
+        let mut session = Session::open("> [!WARNING]- Mind\n> body\n>\n> more\n\nafter");
+        session.select(27, 27).unwrap();
+        let view = session.view(0, session.text().encode_utf16().count());
+        let callouts: Vec<_> = view
+            .blocks
+            .iter()
+            .map(|block| block.callout.as_ref().map(|callout| (callout.tone, callout.first, callout.last)))
+            .collect();
+        assert_eq!(callouts, [Some(("warning", true, false)), Some(("warning", false, true)), None]);
+        let looks = |view: &View| {
+            view.decorations
+                .iter()
+                .map(|decoration| (decoration.from, decoration.to, decoration.look, decoration.value.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            looks(&view),
+            [(0, 11, "icon", Some("triangle-alert".to_owned())), (11, 16, "title", None)]
+        );
+        // At the caret the marker shows, and in the body it hides again.
+        session.select(2, 2).unwrap();
+        assert_eq!(looks(&session.view(0, 20))[0], (0, 11, "marker", None));
+        session.select(19, 19).unwrap();
+        assert_eq!(looks(&session.view(0, 20))[0].2, "icon");
+
+        // A block drawn as a widget is part of the callout too.
+        let session = Session::open("> [!tip]\n>\n> $$\n> x\n> $$\n\nafter");
+        let callouts: Vec<_> = session
+            .widgets()
+            .into_iter()
+            .map(|widget| widget.callout.map(|callout| (callout.tone, callout.first, callout.last)))
+            .collect();
+        assert_eq!(callouts, [Some(("accent", false, true))]);
     }
 
     #[test]
