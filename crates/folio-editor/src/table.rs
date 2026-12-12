@@ -164,6 +164,18 @@ impl Editor {
         self.place_caret(&paragraph, 0)
     }
 
+    /// Remove the table with the caret when none of its cells has text.
+    /// Returns whether it did.
+    pub(crate) fn remove_empty_table(&mut self, outline: &Outline) -> Result<bool> {
+        let Some(place) = self.table_place(outline) else { return Ok(false) };
+        let mut cells = place.rows.iter().flat_map(|row| &row.children);
+        if !cells.all(|cell| self.doc.inline(cell).is_none_or(|text| text.is_empty())) {
+            return Ok(false);
+        }
+        self.remove_table(&place)?;
+        Ok(true)
+    }
+
     /// Remove the row with the caret. The last row takes the table with
     /// it.
     pub fn table_delete_row(&mut self) -> Result<()> {

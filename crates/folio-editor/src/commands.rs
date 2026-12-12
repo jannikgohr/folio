@@ -199,9 +199,13 @@ impl Editor {
     /// Select the whole document.
     pub fn select_all(&mut self) -> Result<()> {
         let outline = Outline::of(&self.doc);
-        let mut texts = outline.rows.iter().filter(|row| text_kind(&self.doc, &row.kind) != TextKind::None);
-        let Some(first) = texts.next() else { return Ok(()) };
-        let last = texts.next_back().unwrap_or(first);
+        // From the first block that is text or a leaf, such as a divider,
+        // to the last block.
+        let first = outline
+            .rows
+            .iter()
+            .find(|row| text_kind(&self.doc, &row.kind) != TextKind::None || row.children.is_empty());
+        let (Some(first), Some(last)) = (first, outline.rows.last()) else { return Ok(()) };
         self.select(&Selection {
             anchor: Position::new(first.id.clone(), 0, folio_model::Affinity::After),
             head: Position::new(last.id.clone(), u32::MAX, folio_model::Affinity::After),
@@ -343,9 +347,9 @@ impl Editor {
         let parent = row.parent.as_ref().and_then(|parent| outline.row(parent).ok());
 
         // A cell stays a cell. Joining it to its neighbor would take the
-        // table apart.
+        // table apart. An empty table goes as a whole.
         if row.is(kind::TABLE_CELL) {
-            return Ok(());
+            return self.remove_empty_table(&outline).map(drop);
         }
         if row.is(kind::HEADING) {
             return self.turn_into_at(row, kind::PARAGRAPH, Attrs::new());
@@ -432,6 +436,9 @@ impl Editor {
             let (id, offset) = editor.caret()?;
             let outline = Outline::of(&editor.doc);
             let at = outline.find(&id)?;
+            if editor.remove_empty_table(&outline)? {
+                return Ok(());
+            }
             let Some(next) = outline.rows.get(at + 1) else { return Ok(()) };
             // Nothing is joined into a cell or out of one.
             if outline.rows[at].is(kind::TABLE_CELL) || next.is(kind::TABLE_CELL) {
@@ -472,55 +479,102 @@ impl Editor {
             return Ok(());
         }
         self.change(false, |editor| {
-            if editor.far_anchor.is_none() {
+            let in_buffer = |editor: &mut Editor| {
                 let buffer = editor.buffer.as_mut().ok_or(EditorError::NoFocus)?;
                 let range = buffer.selection().range();
-                return buffer.replace(&mut editor.doc, range, "");
+                buffer.replace(&mut editor.doc, range, "")
+            };
+            // In one block only a document of that one block, other than a
+            // paragraph, needs more than its text deleted.
+            let one_block = editor.far_anchor.is_none();
+            let roots = &editor.doc.tree().blocks;
+            if one_block
+                && (roots.len() > 1 || roots.first().is_some_and(|root| root.kind == kind::PARAGRAPH))
+            {
+                return in_buffer(editor);
             }
             let outline = Outline::of(&editor.doc);
             let (start, end) = editor.ordered_selection(&outline)?;
             let (first, last) = (outline.find(&start.block)?, outline.find(&end.block)?);
-            let in_table =
-                |row: &Row| row.is(kind::TABLE) || row.is(kind::TABLE_ROW) || row.is(kind::TABLE_CELL);
-            if outline.rows[first..=last].iter().any(in_table) {
-                // With a table in the selection only text goes. Removing
-                // blocks would leave rows of different lengths.
-                let mut kept: Vec<(&BlockId, Inline)> = Vec::new();
-                for (at, row) in outline.rows.iter().enumerate().take(last + 1).skip(first) {
-                    let Some(content) = edit_text(&editor.doc, row) else { continue };
-                    let from = if at == first { start.offset } else { 0 };
-                    let to = if at == last { end.offset } else { u32::MAX };
-                    let mut rest = content.slice(0..from);
-                    rest.append(&content.slice(to..u32::MAX));
-                    kept.push((&row.id, rest));
+            let len = |at: usize| editor.doc.inline(&outline.rows[at].id).map_or(0, |text| text.len());
+            let has_text = |row: &Row| text_kind(&editor.doc, &row.kind) != TextKind::None;
+            // The selection takes the whole document when it runs from the
+            // start of the first leaf to the end of the last block.
+            let ancestors: Vec<&BlockId> = std::iter::successors(Some(&outline.rows[first]), |row| {
+                row.parent.as_ref().and_then(|parent| outline.row(parent).ok())
+            })
+            .map(|row| &row.id)
+            .collect();
+            let whole = outline.rows[..first].iter().all(|row| ancestors.contains(&&row.id))
+                && last + 1 == outline.rows.len()
+                && start.offset == 0
+                && end.offset >= len(last);
+            // In an empty block every selection maps to its start, so one
+            // over its markers stays a buffer edit.
+            if one_block && (!whole || len(last) == 0) {
+                return in_buffer(editor);
+            }
+            // A table the selection covers end to end goes like any block.
+            // One it only reaches into keeps its cells, and only text goes,
+            // since removing cells would leave rows of different lengths.
+            let mut covered = (first, last);
+            for (at, span, whole_table) in editor.reached_tables(&outline, &start, &end)? {
+                if !whole_table {
+                    return editor.delete_text_only(&outline, &start, &end);
                 }
-                editor.doc.edit(Origin::Local, |edit| {
-                    kept.iter().try_for_each(|(id, content)| edit.set_inline(id, content))
-                })?;
-                return editor.place_caret(&start.block, start.offset);
+                covered = (covered.0.min(at), covered.1.max(span));
             }
-            // A selection that starts in a block without text, such as a
-            // divider, takes that block along, and the last block keeps
-            // what follows the selection.
-            let (keep, start) = match text_kind(&editor.doc, &outline.rows[first].kind) {
-                TextKind::None => (last, Position::new(end.block.clone(), 0, start.affinity)),
-                _ => (first, start),
+            let (first, last) = if whole { (0, outline.rows.len() - 1) } else { covered };
+            // The block that keeps the start of the first block and the end
+            // of the last. A selection that starts in a block without text,
+            // such as a divider, takes that block along, and the last block
+            // keeps what follows the selection. Without such a block an
+            // empty paragraph takes the place of the selection.
+            let keeps = |row: &Row| has_text(row) && !row.is(kind::TABLE_CELL);
+            let kept = if whole {
+                None
+            } else if keeps(&outline.rows[first]) {
+                Some((first, start.clone()))
+            } else if keeps(&outline.rows[last]) {
+                Some((last, Position::new(end.block.clone(), 0, start.affinity)))
+            } else {
+                None
             };
-            let mut joined = editor.doc.inline(&start.block).unwrap_or_default().slice(0..start.offset);
-            joined.append(&editor.doc.inline(&end.block).unwrap_or_default().slice(end.offset..u32::MAX));
-            if text_kind(&editor.doc, &outline.rows[keep].kind) != TextKind::Rich {
-                joined = joined.without_marks();
-            }
-            let gone: Vec<&Row> =
-                outline.rows[first..=last].iter().filter(|row| row.id != start.block).collect();
+            let joined = kept.as_ref().map(|(keep, start)| {
+                let mut joined = editor.doc.inline(&start.block).unwrap_or_default().slice(0..start.offset);
+                joined.append(&editor.doc.inline(&end.block).unwrap_or_default().slice(end.offset..u32::MAX));
+                if text_kind(&editor.doc, &outline.rows[*keep].kind) != TextKind::Rich {
+                    joined = joined.without_marks();
+                }
+                joined
+            });
+            let gone: Vec<&Row> = outline.rows[first..=last]
+                .iter()
+                .filter(|row| kept.as_ref().is_none_or(|(_, start)| row.id != start.block))
+                .collect();
             let gone = gone.as_slice();
             // Blocks behind the selection whose parent goes away. They
-            // follow the first block, in their old order.
+            // follow the block that stays, in their old order.
             let orphans = outline.rows[last + 1..].iter().filter(|row| {
                 row.parent.as_ref().is_some_and(|parent| gone.iter().any(|gone| &gone.id == parent))
             });
-            let home = &outline.rows[keep];
-            editor.doc.edit(Origin::Local, |edit| {
+            // What stays takes the place where the selection starts, since
+            // the parent of the last block may go.
+            let home = &outline.rows[first];
+            let caret = editor.doc.edit(Origin::Local, |edit| {
+                let caret = match &kept {
+                    Some((keep, start)) => {
+                        if *keep != first {
+                            edit.move_block(&start.block, home.parent(), home.index)?;
+                        }
+                        start.clone()
+                    }
+                    None => {
+                        let paragraph =
+                            edit.insert_block(home.parent(), home.index, NewBlock::new(kind::PARAGRAPH))?;
+                        Position::new(paragraph, 0, folio_model::Affinity::After)
+                    }
+                };
                 for (offset, orphan) in orphans.enumerate() {
                     edit.move_block(&orphan.id, home.parent(), home.index + 1 + offset as u32)?;
                 }
@@ -531,11 +585,61 @@ impl Editor {
                         Err(error) => return Err(error.into()),
                     }
                 }
-                edit.set_inline(&start.block, &joined)?;
-                Ok::<_, EditorError>(())
+                if let Some(joined) = &joined {
+                    edit.set_inline(&caret.block, joined)?;
+                }
+                Ok::<_, EditorError>(caret)
             })?;
-            editor.place_caret(&start.block, start.offset)
+            editor.place_caret(&caret.block, caret.offset)
         })
+    }
+
+    /// The tables a selection across blocks reaches: the row of each, the
+    /// row of its last cell, and whether the selection takes it from the
+    /// start of its first cell to the end of its last.
+    fn reached_tables(
+        &self,
+        outline: &Outline,
+        start: &Position,
+        end: &Position,
+    ) -> Result<Vec<(usize, usize, bool)>> {
+        let (first, last) = (outline.find(&start.block)?, outline.find(&end.block)?);
+        let len = |at: usize| self.doc.inline(&outline.rows[at].id).map_or(0, |text| text.len());
+        let from_start = |at: usize| first < at || (first == at && start.offset == 0);
+        let to_end = |at: usize| last > at || (last == at && end.offset >= len(at));
+        let tables = outline.rows.iter().enumerate().filter(|(_, row)| row.is(kind::TABLE));
+        Ok(tables
+            .filter_map(|(at, _)| {
+                let span = at
+                    + outline.rows[at + 1..].iter().take_while(|row| outline.outer(row).id != row.id).count();
+                if span < first || at > last {
+                    return None;
+                }
+                let mut cells = (at..=span).filter(|&cell| outline.rows[cell].is(kind::TABLE_CELL));
+                let (head, tail) = (cells.next(), cells.next_back());
+                let whole = head.is_none_or(from_start) && tail.or(head).is_none_or(to_end);
+                Some((at, span, whole))
+            })
+            .collect())
+    }
+
+    /// Delete the text of a selection that reaches into a table, and leave
+    /// every block where it is.
+    fn delete_text_only(&mut self, outline: &Outline, start: &Position, end: &Position) -> Result<()> {
+        let (first, last) = (outline.find(&start.block)?, outline.find(&end.block)?);
+        let mut kept: Vec<(&BlockId, Inline)> = Vec::new();
+        for (at, row) in outline.rows.iter().enumerate().take(last + 1).skip(first) {
+            let Some(content) = edit_text(&self.doc, row) else { continue };
+            let from = if at == first { start.offset } else { 0 };
+            let to = if at == last { end.offset } else { u32::MAX };
+            let mut rest = content.slice(0..from);
+            rest.append(&content.slice(to..u32::MAX));
+            kept.push((&row.id, rest));
+        }
+        self.doc.edit(Origin::Local, |edit| {
+            kept.iter().try_for_each(|(id, content)| edit.set_inline(id, content))
+        })?;
+        self.place_caret(&start.block, start.offset)
     }
 
     /// Split the block at the caret, or leave a list or quote from an
@@ -1150,18 +1254,28 @@ impl Editor {
         let (Ok(first), Ok(last)) = (outline.find(&start.block), outline.find(&end.block)) else {
             return String::new();
         };
-        let blocks: Vec<folio_model::Block> = outline.rows[first..=last]
-            .iter()
-            .enumerate()
-            .map(|(at, row)| {
-                let from = if at == 0 { start.offset } else { 0 };
-                let to = if at == last - first { end.offset } else { u32::MAX };
-                folio_model::Block {
+        // A table the selection covers goes whole, with its rows and cells.
+        let Ok(tables) = self.reached_tables(&outline, &start, &end) else { return String::new() };
+        let tables: Vec<(usize, usize)> =
+            tables.into_iter().filter(|(_, _, whole)| *whole).map(|(at, span, _)| (at, span)).collect();
+        let first = tables.iter().fold(first, |first, (at, _)| first.min(*at));
+        let tree = self.doc.tree();
+        let blocks: Vec<folio_model::Block> = (first..=last)
+            .filter_map(|at| {
+                let row = &outline.rows[at];
+                if let Some((table, _)) = tables.iter().find(|(table, span)| (*table..=*span).contains(&at)) {
+                    return (*table == at)
+                        .then(|| tree.find(&row.id).map(folio_model::Block::from))
+                        .flatten();
+                }
+                let from = if row.id == start.block { start.offset } else { 0 };
+                let to = if row.id == end.block { end.offset } else { u32::MAX };
+                Some(folio_model::Block {
                     kind: row.kind.clone(),
                     attrs: row.attrs.clone(),
                     text: self.doc.inline(&row.id).unwrap_or_default().slice(from..to),
                     children: Vec::new(),
-                }
+                })
             })
             .collect();
         self.syntax.export(&blocks).trim_end().to_owned()
