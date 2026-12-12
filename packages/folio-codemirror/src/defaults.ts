@@ -1,0 +1,374 @@
+/**
+ * Plain surfaces, drawn with the DOM into the editor. A host with its own
+ * components replaces them. They are styled with `--folio-*` variables.
+ */
+import { EditorView } from '@codemirror/view';
+import type {
+  Anchor,
+  CompletionActions,
+  CompletionState,
+  FindActions,
+  FindOptions,
+  FindState,
+  FolioSurfaces,
+  LinkActions,
+  LinkState,
+  Surface,
+  TableMenuActions,
+  TableMenuState,
+  ToolbarActions,
+  ToolbarState
+} from './surface';
+
+function element<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className: string,
+  text?: string
+): HTMLElementTagNameMap[K] {
+  const made = document.createElement(tag);
+  made.className = className;
+  if (text !== undefined) made.textContent = text;
+  return made;
+}
+
+/** A box that floats in the editor, below an anchor or above it. */
+class Floating {
+  box: HTMLElement;
+  constructor(className: string) {
+    this.box = element('div', `cm-folio-floating ${className}`);
+    // A press on a surface keeps the focus where it is.
+    this.box.addEventListener('mousedown', (event) => {
+      if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
+    });
+  }
+  show(view: EditorView, anchor: Anchor, above: boolean) {
+    if (!this.box.isConnected) view.dom.appendChild(this.box);
+    const frame = view.dom.getBoundingClientRect();
+    const width = this.box.offsetWidth;
+    const left = Math.max(0, Math.min(anchor.left - frame.left, frame.width - width));
+    this.box.style.left = `${left}px`;
+    // Above the anchor only where the window has room for it.
+    if (above && anchor.top - this.box.offsetHeight - 6 >= 0) {
+      this.box.style.top = `${anchor.top - frame.top - this.box.offsetHeight - 6}px`;
+    } else {
+      this.box.style.top = `${anchor.bottom - frame.top + 4}px`;
+    }
+  }
+  hide() {
+    this.box.remove();
+  }
+}
+
+class CompletionMenu implements Surface<CompletionState, CompletionActions> {
+  floating = new Floating('cm-folio-menu');
+  update(state: CompletionState | null, actions: CompletionActions, view: EditorView) {
+    if (!state) return this.floating.hide();
+    const list = this.floating.box;
+    list.replaceChildren();
+    list.setAttribute('role', 'listbox');
+    if (state.items.length === 0) {
+      list.appendChild(element('div', 'cm-folio-menu-empty', 'Nothing found'));
+    }
+    state.items.forEach((item, index) => {
+      const option = element('div', 'cm-folio-menu-item');
+      option.setAttribute('role', 'option');
+      option.setAttribute('aria-selected', String(index === state.highlight));
+      option.appendChild(element('span', 'cm-folio-menu-label', item.label));
+      if (item.detail) option.appendChild(element('span', 'cm-folio-menu-detail', item.detail));
+      option.addEventListener('mousemove', () => {
+        if (index !== state.highlight) actions.highlight(index);
+      });
+      option.addEventListener('click', () => actions.pick(index));
+      list.appendChild(option);
+    });
+    this.floating.show(view, state.anchor, false);
+    list.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
+  }
+  destroy() {
+    this.floating.hide();
+  }
+}
+
+class Toolbar implements Surface<ToolbarState, ToolbarActions> {
+  floating = new Floating('cm-folio-toolbar');
+  update(state: ToolbarState | null, actions: ToolbarActions, view: EditorView) {
+    if (!state) return this.floating.hide();
+    const bar = this.floating.box;
+    bar.replaceChildren();
+    bar.setAttribute('role', 'toolbar');
+    for (const button of state.buttons) {
+      const press = element('button', `cm-folio-tool cm-folio-tool-${button.mark}`, button.label);
+      press.type = 'button';
+      press.setAttribute('aria-pressed', String(button.active));
+      press.addEventListener('click', () => actions.press(button.mark));
+      bar.appendChild(press);
+    }
+    this.floating.show(view, state.anchor, true);
+  }
+  destroy() {
+    this.floating.hide();
+  }
+}
+
+class LinkPopover implements Surface<LinkState, LinkActions> {
+  floating = new Floating('cm-folio-link');
+  input = element('input', 'cm-folio-input');
+  open = false;
+  update(state: LinkState | null, actions: LinkActions, view: EditorView) {
+    if (!state) {
+      this.open = false;
+      return this.floating.hide();
+    }
+    const box = this.floating.box;
+    box.replaceChildren();
+    this.input.placeholder = 'https://';
+    this.input.setAttribute('aria-label', 'Link address');
+    if (!this.open) this.input.value = state.href;
+    this.input.onkeydown = (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        actions.apply(this.input.value);
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        actions.cancel();
+      } else if (event.key === 'Delete' && state.existing && this.input.value === '') {
+        event.preventDefault();
+        actions.remove();
+      }
+    };
+    box.appendChild(this.input);
+    const apply = element('button', 'cm-folio-tool', 'Apply');
+    apply.type = 'button';
+    apply.addEventListener('click', () => actions.apply(this.input.value));
+    box.appendChild(apply);
+    if (state.existing) {
+      const remove = element('button', 'cm-folio-tool', 'Remove');
+      remove.type = 'button';
+      remove.addEventListener('click', () => actions.remove());
+      box.appendChild(remove);
+    }
+    this.floating.show(view, state.anchor, false);
+    if (!this.open) {
+      this.open = true;
+      this.input.focus();
+      this.input.select();
+    }
+  }
+  destroy() {
+    this.floating.hide();
+  }
+}
+
+const optionLabels: [keyof FindOptions, string, string][] = [
+  ['caseSensitive', 'Aa', 'Match case'],
+  ['wholeWord', 'W', 'Whole word'],
+  ['regex', '.*', 'Regular expression'],
+  ['preserveCase', 'AB', 'Keep the case when replacing']
+];
+
+class FindBar implements Surface<FindState, FindActions> {
+  bar = element('div', 'cm-folio-find');
+  query = element('input', 'cm-folio-input');
+  replacement = element('input', 'cm-folio-input');
+  count = element('span', 'cm-folio-find-count');
+  options = element('span', 'cm-folio-find-options');
+  open = false;
+  actions?: FindActions;
+
+  constructor() {
+    this.query.placeholder = 'Find';
+    this.query.setAttribute('aria-label', 'Find');
+    this.replacement.placeholder = 'Replace';
+    this.replacement.setAttribute('aria-label', 'Replace');
+    this.query.addEventListener('input', () => this.actions?.search(this.query.value));
+    this.replacement.addEventListener('input', () => this.actions?.setReplacement(this.replacement.value));
+    this.query.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        this.actions?.step(!event.shiftKey);
+      } else if (event.key === 'Tab' && !event.shiftKey) {
+        event.preventDefault();
+        this.replacement.focus();
+      }
+    });
+    this.replacement.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        if (event.ctrlKey || event.metaKey) this.actions?.replaceAll();
+        else this.actions?.replace();
+      } else if (event.key === 'Tab' && event.shiftKey) {
+        event.preventDefault();
+        this.query.focus();
+      }
+    });
+    this.bar.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        this.actions?.close();
+      }
+    });
+    const button = (label: string, title: string, run: () => void) => {
+      const press = element('button', 'cm-folio-tool', label);
+      press.type = 'button';
+      press.title = title;
+      press.addEventListener('click', run);
+      return press;
+    };
+    const find = element('div', 'cm-folio-find-row');
+    find.append(
+      this.query,
+      this.count,
+      this.options,
+      button('↑', 'Previous match', () => this.actions?.step(false)),
+      button('↓', 'Next match', () => this.actions?.step(true)),
+      button('×', 'Close', () => this.actions?.close())
+    );
+    const replace = element('div', 'cm-folio-find-row');
+    replace.append(
+      this.replacement,
+      button('Replace', 'Replace this match', () => this.actions?.replace()),
+      button('All', 'Replace every match', () => this.actions?.replaceAll())
+    );
+    this.bar.setAttribute('role', 'search');
+    this.bar.append(find, replace);
+  }
+
+  update(state: FindState | null, actions: FindActions, view: EditorView) {
+    this.actions = actions;
+    if (!state) {
+      this.open = false;
+      this.bar.remove();
+      return;
+    }
+    if (!this.bar.isConnected) view.dom.appendChild(this.bar);
+    if (this.query.value !== state.query) this.query.value = state.query;
+    if (this.replacement.value !== state.replacement) this.replacement.value = state.replacement;
+    this.count.textContent =
+      state.query === '' ? '' : `${state.current === undefined ? 0 : state.current + 1} of ${state.matches}`;
+    this.options.replaceChildren(
+      ...optionLabels.map(([key, label, title]) => {
+        const press = element('button', 'cm-folio-tool', label);
+        press.type = 'button';
+        press.title = title;
+        press.setAttribute('aria-pressed', String(state.options[key]));
+        press.addEventListener('click', () => actions.setOptions({ [key]: !state.options[key] }));
+        return press;
+      })
+    );
+    if (!this.open) {
+      this.open = true;
+      this.query.focus();
+      this.query.select();
+    }
+  }
+  destroy() {
+    this.bar.remove();
+  }
+}
+
+class TableMenu implements Surface<TableMenuState, TableMenuActions> {
+  floating = new Floating('cm-folio-menu');
+  update(state: TableMenuState | null, actions: TableMenuActions, view: EditorView) {
+    if (!state) return this.floating.hide();
+    const list = this.floating.box;
+    list.replaceChildren();
+    list.setAttribute('role', 'menu');
+    for (const item of state.items) {
+      const entry = element('div', 'cm-folio-menu-item', item.label);
+      entry.setAttribute('role', 'menuitem');
+      entry.addEventListener('click', () => actions.run(item.action));
+      list.appendChild(entry);
+    }
+    this.floating.show(view, state.anchor, false);
+  }
+  destroy() {
+    this.floating.hide();
+  }
+}
+
+/** A fresh set of the plain surfaces, for one editor. */
+export function defaultSurfaces(): FolioSurfaces {
+  return {
+    completion: new CompletionMenu(),
+    toolbar: new Toolbar(),
+    link: new LinkPopover(),
+    find: new FindBar(),
+    tableMenu: new TableMenu()
+  };
+}
+
+export const surfaceTheme = EditorView.baseTheme({
+  '.cm-folio-floating': {
+    position: 'absolute',
+    zIndex: '20',
+    background: 'var(--folio-surface, #fff)',
+    color: 'var(--folio-surface-text, inherit)',
+    border: '1px solid var(--folio-border, rgba(127, 127, 127, 0.3))',
+    borderRadius: '6px',
+    boxShadow: '0 4px 16px rgba(0, 0, 0, 0.12)',
+    fontSize: '0.9rem'
+  },
+  '&dark .cm-folio-floating, &dark .cm-folio-find': { background: 'var(--folio-surface, #1f1f1f)' },
+  '.cm-folio-menu': { minWidth: '12em', maxHeight: '18em', overflowY: 'auto', padding: '4px' },
+  '.cm-folio-menu-item': {
+    padding: '4px 8px',
+    borderRadius: '4px',
+    cursor: 'pointer',
+    display: 'flex',
+    flexDirection: 'column'
+  },
+  '.cm-folio-menu-item[aria-selected="true"], .cm-folio-menu-item[role="menuitem"]:hover': {
+    background: 'var(--folio-highlight, rgba(37, 99, 235, 0.12))'
+  },
+  '.cm-folio-menu-detail': { fontSize: '0.8em', opacity: '0.6' },
+  '.cm-folio-menu-empty': { padding: '4px 8px', opacity: '0.6' },
+  '.cm-folio-toolbar, .cm-folio-link': { display: 'flex', gap: '2px', padding: '3px' },
+  '.cm-folio-tool': {
+    font: 'inherit',
+    border: 'none',
+    background: 'transparent',
+    color: 'inherit',
+    padding: '2px 8px',
+    borderRadius: '4px',
+    cursor: 'pointer',
+    minWidth: '2em'
+  },
+  '.cm-folio-tool:hover': { background: 'var(--folio-highlight, rgba(37, 99, 235, 0.12))' },
+  '.cm-folio-tool[aria-pressed="true"]': {
+    background: 'var(--folio-active, rgba(37, 99, 235, 0.22))'
+  },
+  '.cm-folio-tool-strong': { fontWeight: '700' },
+  '.cm-folio-tool-em': { fontStyle: 'italic' },
+  '.cm-folio-tool-strike': { textDecoration: 'line-through' },
+  '.cm-folio-tool-code': { fontFamily: 'var(--folio-mono, ui-monospace, monospace)' },
+  '.cm-folio-input': {
+    font: 'inherit',
+    padding: '3px 6px',
+    border: '1px solid var(--folio-border, rgba(127, 127, 127, 0.3))',
+    borderRadius: '4px',
+    background: 'transparent',
+    color: 'inherit',
+    minWidth: '0',
+    flex: '1'
+  },
+  '.cm-folio-find': {
+    position: 'absolute',
+    top: '6px',
+    right: '6px',
+    zIndex: '20',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '4px',
+    padding: '6px',
+    width: 'min(28em, calc(100% - 12px))',
+    boxSizing: 'border-box',
+    background: 'var(--folio-surface, #fff)',
+    border: '1px solid var(--folio-border, rgba(127, 127, 127, 0.3))',
+    borderRadius: '6px',
+    boxShadow: '0 4px 16px rgba(0, 0, 0, 0.12)',
+    fontSize: '0.85rem'
+  },
+  '.cm-folio-find-row': { display: 'flex', gap: '2px', alignItems: 'center' },
+  '.cm-folio-find-count': { fontSize: '0.85em', opacity: '0.6', padding: '0 4px', whiteSpace: 'nowrap' },
+  '.cm-folio-find-options': { display: 'flex' }
+});

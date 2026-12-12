@@ -2,7 +2,7 @@
 // the other as a Yjs update.
 import { EditorView } from '@codemirror/view';
 import init, { FolioEditor } from '../wasm/folio_web.js';
-import { applyAnswer, folioState } from '../src/index';
+import { applyAnswer, type FolioHost, folioState } from '../src/index';
 import sample from './sample.md?raw';
 
 
@@ -14,6 +14,25 @@ function largeNote() {
   }
   return note;
 }
+
+const notes = ['Inbox', 'Ideas', 'Reading list', 'Projects/Folio', 'Projects/Mindstream'];
+const people = ['ada', 'grace', 'linus', 'margaret'];
+
+/** A host with a few notes for `[[` and a few people for `@`. */
+const host: FolioHost = {
+  complete(kind, query) {
+    const found = (names: string[]) => names.filter((name) => name.toLowerCase().includes(query.toLowerCase()));
+    if (kind === 'wikilink') {
+      return found(notes).map((note) => ({
+        label: note.split('/').pop()!,
+        detail: note.includes('/') ? note.slice(0, note.lastIndexOf('/')) : undefined,
+        markdown: `[[${note}]]`
+      }));
+    }
+    if (kind === 'mention') return found(people).map((name) => ({ label: `@${name}`, markdown: `@${name}` }));
+    return [];
+  }
+};
 
 async function main() {
   await init();
@@ -35,7 +54,7 @@ async function main() {
     [left, right, 'left'],
     [right, left, 'right']
   ] as const) {
-    const state = folioState(core, { check: !large }, [
+    const state = folioState(core, { check: !large, host }, [
       EditorView.updateListener.of((update) => {
         if (update.docChanged) queueMicrotask(() => share(core, other));
       })

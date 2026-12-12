@@ -64,6 +64,27 @@ export interface CoreWidget {
   active: boolean;
 }
 
+/** The trigger of a menu at the caret, and the stretch a picked item
+ *  replaces. */
+export interface CoreTrigger {
+  kind: 'wikilink' | 'mention' | 'slash';
+  query: string;
+  from: number;
+  to: number;
+}
+
+export interface CoreRange {
+  from: number;
+  to: number;
+}
+
+export interface CoreFindOptions {
+  caseSensitive?: boolean;
+  wholeWord?: boolean;
+  regex?: boolean;
+  preserveCase?: boolean;
+}
+
 /** What this package calls on `FolioEditor` from `folio-web`. */
 export interface FolioCore {
   text(): string;
@@ -76,6 +97,22 @@ export interface FolioCore {
   view(from: number, to: number): CoreView;
   widgets(): CoreWidget[];
   holds(text: string): boolean;
+  trigger(): CoreTrigger | undefined;
+  slashItems(query: string): string[];
+  commitTrigger(markdown: string): CoreUpdate;
+  commitSlash(label: string): CoreUpdate;
+  dismissTrigger(): void;
+  toolbar(): { mark: string; label: string; active: boolean }[];
+  linkHref(): string | undefined;
+  setLink(href: string | undefined): CoreUpdate;
+  find(query: string, options: CoreFindOptions): CoreRange[];
+  selectMatch(query: string, options: CoreFindOptions, index: number): CoreUpdate;
+  replaceMatch(query: string, replacement: string, options: CoreFindOptions, index: number): CoreUpdate;
+  replaceAll(query: string, replacement: string, options: CoreFindOptions): CoreUpdate;
+  handle(at: number): CoreRange | undefined;
+  canMoveBlock(at: number, target: number, after: boolean): boolean;
+  moveBlock(at: number, target: number, after: boolean): CoreUpdate;
+  selectBlock(at: number): CoreUpdate;
 }
 
 /** Marks a transaction that carries the core's answer, so it is not sent
