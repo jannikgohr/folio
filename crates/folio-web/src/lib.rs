@@ -75,8 +75,8 @@ pub struct CalloutView {
     pub quotes: u32,
 }
 
-/// How a stretch of text looks: `hidden`, `replaced`, `marker`, `mark`,
-/// `atom`, or for a callout's first line `icon`, `title` and
+/// How a stretch of text looks: `hidden`, `replaced`, `marker`, `span`,
+/// `mark`, `atom`, or for a callout's first line `icon`, `title` and
 /// `default-title`. `value` is the replacement text, the mark's name, the
 /// atom's kind, the icon's Lucide name or the default title, and `attrs`
 /// are an atom's attributes, such as an image's `src`.
@@ -367,6 +367,7 @@ impl Session {
                     Look::Hidden => ("hidden", None, None),
                     Look::Replaced(text) => ("replaced", Some(text), None),
                     Look::Marker => ("marker", None, None),
+                    Look::Span(name) => ("span", Some(name), None),
                     Look::Mark(name) => ("mark", Some(name), None),
                     Look::Atom(atom) => ("atom", Some(atom.kind), Some(atom.attrs)),
                     Look::Icon(name) => ("icon", Some(name), None),
