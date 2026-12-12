@@ -186,7 +186,7 @@ Still open: the app's real webviews on Windows, macOS, Linux and Android, real d
 - Slash menu, completion, selection toolbar, link popover, find bar, block handles, drawn by mindstream (done: each draws through a surface a host can replace, with plain ones in the package)
 - Remote cursors and presence (done: a selection travels as sticky bytes through the host, and `setPeers` shows each peer's caret, name and selection)
 
-Status: built, and tried in headless Chromium, Firefox and WebKit and in happy-dom. `createFolio` makes an editor in one call, and the demo shows two replicas of a note with each other's carets. `pnpm build:demo` makes a static build for GitHub Pages. Not tried yet: mindstream's own surfaces and awareness, touch on tables and handles, and screen readers in tables. Open: dragging a table row or column, an image's width, and a language picker for code blocks.
+Status: built, and tried in headless Chromium, Firefox and WebKit and in happy-dom. `createFolio` makes an editor in one call, and the demo shows two replicas of a note with each other's carets. `pnpm build:demo` makes a static build for GitHub Pages. Not tried yet: mindstream's own surfaces and awareness, touch on tables and handles, and screen readers in tables. Open: dragging a table row or column, and an image's width.
 
 Typing on a divider used to leave the text in the block's buffer, where the document could not keep it. It now starts a paragraph behind the divider.
 
