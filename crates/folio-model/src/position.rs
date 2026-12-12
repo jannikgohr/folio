@@ -40,4 +40,26 @@ impl StickyPosition {
     pub fn block(&self) -> &BlockId {
         &self.block
     }
+
+    /// The position as bytes, for another replica of the document, such
+    /// as the caret of a collaborator.
+    pub fn encode(&self) -> Vec<u8> {
+        use yrs::updates::encoder::Encode;
+        let id = self.block.to_string();
+        let mut bytes = (id.len() as u32).to_le_bytes().to_vec();
+        bytes.extend_from_slice(id.as_bytes());
+        bytes.extend(self.index.encode_v1());
+        bytes
+    }
+
+    /// A position from [`StickyPosition::encode`], or `None` for bytes
+    /// that are not one.
+    pub fn decode(bytes: &[u8]) -> Option<StickyPosition> {
+        use yrs::updates::decoder::Decode;
+        let (len, rest) = bytes.split_first_chunk::<4>()?;
+        let len = u32::from_le_bytes(*len) as usize;
+        let id = std::str::from_utf8(rest.get(..len)?).ok()?;
+        let index = yrs::StickyIndex::decode_v1(rest.get(len..)?).ok()?;
+        Some(StickyPosition { block: BlockId::new(id), index })
+    }
 }

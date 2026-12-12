@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use folio_model::{
     Affinity, Atom, AttrValue, BlockId, Doc, Inline, MarkValue, Marks, ModelError, NewBlock, Origin, Parent,
-    Position, Schema, kind, mark,
+    Position, Schema, StickyPosition, kind, mark,
 };
 use proptest::prelude::*;
 
@@ -292,6 +292,11 @@ fn sticky_positions_follow_remote_edits() {
     assert_eq!(a.resolve(&before).unwrap().offset, 10);
     assert_eq!(a.resolve(&after).unwrap().offset, 11);
     assert_eq!(a.resolve(&end).unwrap().offset, 17);
+
+    // Sent as bytes, a position means the same on the other replica.
+    let sent = StickyPosition::decode(&after.encode()).unwrap();
+    assert_eq!(b.resolve(&sent).unwrap().offset, 11);
+    assert_eq!(StickyPosition::decode(&[1, 0]), None);
 
     b.edit(Origin::Local, |edit| edit.remove_block(&id)).unwrap();
     sync(&mut a, &mut b);
