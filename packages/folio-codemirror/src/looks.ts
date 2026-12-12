@@ -87,10 +87,7 @@ export class Picture extends WidgetType {
       if (draggedPicture?.view === view) dropPicture();
     });
     // A click puts the caret behind the image, which shows its source.
-    image.addEventListener('click', () => {
-      view.dispatch({ selection: { anchor: view.posAtDOM(image) + this.length } });
-      view.focus();
-    });
+    image.addEventListener('click', (event) => clickAt(view, event, view.posAtDOM(image) + this.length));
     return image;
   }
   /** The picture takes its own presses, so the browser can drag it. */
@@ -169,10 +166,15 @@ export class Diagram extends WidgetType {
 function enter(view: EditorView, element: HTMLElement) {
   element.addEventListener('mousedown', (event) => {
     event.preventDefault();
-    const at = view.posAtDOM(element);
-    view.dispatch({ selection: { anchor: at } });
-    view.focus();
+    clickAt(view, event, view.posAtDOM(element));
   });
+}
+
+/** Put the caret at `at`, or with Shift move only the head there. */
+function clickAt(view: EditorView, event: MouseEvent, at: number) {
+  const anchor = event.shiftKey ? view.state.selection.main.anchor : at;
+  view.dispatch({ selection: { anchor, head: at } });
+  view.focus();
 }
 
 /** The bullet or number in front of a list item. */
