@@ -20,8 +20,8 @@ pub enum Look {
     Marker,
     /// Text that carries a mark, by the mark's name.
     Mark(String),
-    /// The source of an atom, or its label, by the atom's kind.
-    Atom(String),
+    /// The source of an atom, or its label, with the atom.
+    Atom(Atom),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,12 +63,12 @@ pub fn decorate(parsed: &ParsedInline, selection: Option<Range<usize>>) -> Vec<D
             .is_some_and(|selection| selection.start <= range.end && range.start <= selection.end);
         match &construct.kind {
             ConstructKind::Atom(kind) => {
+                let atom = atom_at(range).cloned().unwrap_or_else(|| Atom::new(kind.clone()));
                 if !touched {
-                    let label = atom_at(range).map_or_else(|| kind.clone(), label);
-                    out.push(Decoration { range: range.clone(), look: Look::Replaced(label) });
+                    out.push(Decoration { range: range.clone(), look: Look::Replaced(label(&atom)) });
                     whole.push(range.clone());
                 }
-                out.push(Decoration { range: range.clone(), look: Look::Atom(kind.clone()) });
+                out.push(Decoration { range: range.clone(), look: Look::Atom(atom) });
             }
             ConstructKind::Entity if !touched => {
                 let shown = char_at(range).map(String::from).unwrap_or_default();
@@ -140,19 +140,17 @@ mod tests {
         );
     }
 
+    fn note() -> Look {
+        Look::Atom(Atom::new(atom::WIKILINK).with("target", "Note").with("label", "a note"))
+    }
+
     #[test]
     fn an_atom_shows_its_label_until_the_selection_reaches_it() {
         let text = "see [[Note|a note]]";
         assert_eq!(
             looks(text, None),
-            [
-                ("[[Note|a note]]", Look::Replaced("a note".to_owned())),
-                ("[[Note|a note]]", Look::Atom(atom::WIKILINK.to_owned()))
-            ]
+            [("[[Note|a note]]", Look::Replaced("a note".to_owned())), ("[[Note|a note]]", note())]
         );
-        assert_eq!(
-            looks(text, Some(text.len()..text.len())),
-            [("[[Note|a note]]", Look::Atom(atom::WIKILINK.to_owned()))]
-        );
+        assert_eq!(looks(text, Some(text.len()..text.len())), [("[[Note|a note]]", note())]);
     }
 }
