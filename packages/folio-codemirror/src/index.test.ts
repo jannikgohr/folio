@@ -212,6 +212,11 @@ describe('folio in CodeMirror', () => {
     );
     expect(folio.markdown()).toBe('- [x] todo\n');
     expect(changes).toEqual([true]);
+    // Deleting text leaves the state vector as it was.
+    caret(folio.view, 4);
+    folio.view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }));
+    expect(folio.markdown()).toBe('- [x] tod\n');
+    expect(changes).toEqual([true, true]);
     folio.destroy();
   });
 });
