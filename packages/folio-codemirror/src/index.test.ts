@@ -3,16 +3,16 @@ import { resolve } from 'node:path';
 import { EditorView } from '@codemirror/view';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
-import { applyAnswer, folioState } from './index';
+import { applyAnswer, type FolioHost, folioState } from './index';
 
 initSync({ module: readFileSync(resolve(__dirname, '../wasm/folio_web_bg.wasm')) });
 
 const views: EditorView[] = [];
 afterEach(() => views.splice(0).forEach((view) => view.destroy()));
 
-function open(markdown: string) {
+function open(markdown: string, host: FolioHost = {}) {
   const core = new FolioEditor(markdown);
-  const view = new EditorView({ state: folioState(core, { check: true }), parent: document.body });
+  const view = new EditorView({ state: folioState(core, { check: true, host }), parent: document.body });
   views.push(view);
   return { core, view };
 }
@@ -91,5 +91,51 @@ describe('folio in CodeMirror', () => {
     applyAnswer(view, replica.applyUpdate(left.core.encodeUpdate(replica.stateVector())));
     expect(view.state.doc.toString()).toBe('shared!');
     right.free();
+  });
+
+  it('draws a formula block away from the caret and its source at it', () => {
+    const drawn: string[] = [];
+    const host: FolioHost = {
+      renderMath: (source, display, element) => {
+        drawn.push(`${display}:${source}`);
+        element.textContent = `[${source}]`;
+      }
+    };
+    const { view } = open('a\n\n$$\nx^2\n$$', host);
+    caret(view, 0);
+    expect(view.dom.querySelector('.cm-folio-math-block')?.textContent).toBe('[x^2]');
+    expect(view.contentDOM.textContent).not.toContain('x^2]x^2');
+    caret(view, 2);
+    expect(view.contentDOM.querySelector('.cm-folio-math-block.cm-folio-preview')).not.toBeNull();
+    expect(view.contentDOM.textContent).toContain('x^2[x^2]');
+    expect(drawn).toContain('true:x^2');
+  });
+
+  it('draws a formula in a line and a Mermaid block through the host', () => {
+    const host: FolioHost = {
+      renderMath: (source, _display, element) => void (element.textContent = `<${source}>`),
+      renderDiagram: (source, element) => void (element.textContent = `diagram ${source.length}`)
+    };
+    const { view } = open('see $y$\n\n```mermaid\ngraph LR\n```\n\nend', host);
+    caret(view, view.state.doc.length);
+    expect(view.contentDOM.querySelector('.cm-folio-formula')?.textContent).toBe('<y>');
+    expect(view.dom.querySelector('.cm-folio-diagram')?.textContent).toBe('diagram 8');
+  });
+
+  it('colors code with the tokens of the host', () => {
+    const host: FolioHost = {
+      highlight: (info, code) => (info === 'js' ? [{ from: 0, to: code.indexOf(' '), className: 'tok-keyword' }] : [])
+    };
+    const { view } = open('```js\nlet a\n```', host);
+    expect(view.contentDOM.querySelector('.tok-keyword')?.textContent).toBe('let');
+  });
+
+  it('shows an image by its URL away from the caret', () => {
+    const { view } = open('![a cat](https://example.com/cat.png)\n\nend');
+    caret(view, view.state.doc.length);
+    const image = view.contentDOM.querySelector('img.cm-folio-image') as HTMLImageElement;
+    expect(image.getAttribute('src')).toBe('https://example.com/cat.png');
+    caret(view, 3);
+    expect(view.contentDOM.querySelector('img')).toBeNull();
   });
 });

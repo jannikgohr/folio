@@ -3,19 +3,8 @@
 import { EditorView } from '@codemirror/view';
 import init, { FolioEditor } from '../wasm/folio_web.js';
 import { applyAnswer, folioState } from '../src/index';
+import sample from './sample.md?raw';
 
-const sample = `# Folio in CodeMirror
-
-Type here. **Bold**, *emphasis*, ~~strike~~, \`code\` and [a link](https://example.com) show their markers only at the caret.
-
-- A list item
-  - A nested one
-- [ ] A task
-- [x] A done task
-
-1. First
-2. Second
-`;
 
 /** A note of about a megabyte, the size Folio is measured on. */
 function largeNote() {

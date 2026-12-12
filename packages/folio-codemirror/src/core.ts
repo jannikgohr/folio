@@ -1,0 +1,154 @@
+/**
+ * The core, compiled to Wasm as `folio-web`, and how its answers reach a
+ * CodeMirror view. The core owns the document and decides every edit.
+ * CodeMirror shows the core's projection of the document as text, takes
+ * input, moves the caret and applies what the core answers. Nothing here
+ * changes the document on its own.
+ */
+import { Annotation, EditorState, type TransactionSpec } from '@codemirror/state';
+import type { EditorView } from '@codemirror/view';
+
+export interface CoreChange {
+  from: number;
+  to: number;
+  insert: string;
+}
+
+/** Apply the changes in order, then select `anchor..head`. */
+export interface CoreUpdate {
+  changes: CoreChange[];
+  anchor: number;
+  head: number;
+}
+
+export interface CoreBlock {
+  from: number;
+  to: number;
+  kind: string;
+  depth: number;
+  quotes: number;
+  level?: number;
+  number?: number;
+  checked?: boolean;
+  /** The info string of a code block, which starts with its language. */
+  info?: string;
+  /** Where a table cell is in its table: row 0 is the head. */
+  row?: number;
+  column?: number;
+  /** The alignment of a cell's column. */
+  align?: 'l' | 'c' | 'r' | '-';
+  active: boolean;
+}
+
+export interface CoreDecoration {
+  from: number;
+  to: number;
+  look: 'hidden' | 'replaced' | 'marker' | 'mark' | 'atom';
+  /** The replacement text, the mark's name or the atom's kind. */
+  value?: string;
+  /** An atom's attributes, such as an image's `src` or a formula's
+   *  `source`. */
+  attrs?: Record<string, string>;
+}
+
+export interface CoreView {
+  blocks: CoreBlock[];
+  decorations: CoreDecoration[];
+}
+
+/** A block drawn as a picture or a grid instead of as lines. */
+export interface CoreWidget {
+  from: number;
+  to: number;
+  kind: 'math' | 'diagram' | 'table';
+  active: boolean;
+}
+
+/** What this package calls on `FolioEditor` from `folio-web`. */
+export interface FolioCore {
+  text(): string;
+  input(from: number, to: number, insert: string, anchor: number, head: number): CoreUpdate;
+  select(anchor: number, head: number): CoreUpdate;
+  command(name: string): CoreUpdate;
+  paste(markdown: string): CoreUpdate;
+  toggleTask(at: number): CoreUpdate;
+  copy(): string;
+  view(from: number, to: number): CoreView;
+  widgets(): CoreWidget[];
+  holds(text: string): boolean;
+}
+
+/** Marks a transaction that carries the core's answer, so it is not sent
+ *  back to the core. */
+export const fromCore = Annotation.define<boolean>();
+
+/** The transactions that bring a view to what the core answered. */
+function specsFor(update: CoreUpdate): TransactionSpec[] {
+  const specs: TransactionSpec[] = update.changes.map((changes, index) => ({
+    changes,
+    sequential: index > 0
+  }));
+  specs.push({
+    selection: { anchor: update.anchor, head: update.head },
+    sequential: specs.length > 0,
+    scrollIntoView: true
+  });
+  specs[0] = { ...specs[0], annotations: fromCore.of(true) };
+  return specs;
+}
+
+/** Show what the core answered to a call made outside a transaction: a
+ *  command, a paste or an update from another replica. */
+export function applyAnswer(view: EditorView, update: CoreUpdate) {
+  view.dispatch(...specsFor(update));
+}
+
+/** Hands every change and selection of the user to the core and appends
+ *  what the core answers to the same transaction. */
+export function handOver(core: FolioCore) {
+  return EditorState.transactionFilter.of((tr) => {
+    if (tr.annotation(fromCore) || (!tr.docChanged && !tr.selection)) {
+      return tr;
+    }
+    const selection = tr.newSelection.main;
+    let update: CoreUpdate;
+    try {
+      if (tr.docChanged) {
+        // Several changes in one transaction go to the core as the one
+        // stretch that covers them.
+        let [fromA, toA, fromB, toB] = [Infinity, -Infinity, Infinity, -Infinity];
+        tr.changes.iterChangedRanges((fa, ta, fb, tb) => {
+          [fromA, toA] = [Math.min(fromA, fa), Math.max(toA, ta)];
+          [fromB, toB] = [Math.min(fromB, fb), Math.max(toB, tb)];
+        });
+        const insert = tr.newDoc.sliceString(fromB, toB);
+        update = core.input(fromA, toA, insert, selection.anchor, selection.head);
+      } else {
+        update = core.select(selection.anchor, selection.head);
+      }
+    } catch (error) {
+      console.error('[folio] the core refused a change; showing its text', error);
+      return {
+        changes: { from: 0, to: tr.startState.doc.length, insert: core.text() },
+        annotations: fromCore.of(true)
+      };
+    }
+    const specs: TransactionSpec[] = [tr];
+    for (const changes of update.changes) {
+      specs.push({ changes, sequential: true });
+    }
+    // Leave the selection alone when the core agrees with it, so a running
+    // composition keeps its place.
+    const moved =
+      update.changes.length > 0 ||
+      update.anchor !== selection.anchor ||
+      update.head !== selection.head;
+    if (moved) {
+      specs.push({
+        selection: { anchor: update.anchor, head: update.head },
+        sequential: true
+      });
+    }
+    return specs;
+  });
+}
