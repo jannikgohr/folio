@@ -124,6 +124,19 @@ describe('folio in CodeMirror', () => {
     expect(view.dom.querySelector('.cm-folio-math-block')?.classList.contains('cm-folio-preview')).toBe(false);
   });
 
+  it('extends the selection to a picture or a formula block on a shift click', () => {
+    const source = '![a cat](https://example.com/cat.png)';
+    const { view } = open(`a\n\n${source}\n\n$$\nx^2\n$$`);
+    view.focus();
+    caret(view, 0);
+    const shift = { bubbles: true, cancelable: true, button: 0, shiftKey: true };
+    view.contentDOM.querySelector('img.cm-folio-image')?.dispatchEvent(new MouseEvent('click', shift));
+    expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 2 + source.length });
+    caret(view, 0);
+    view.dom.querySelector('.cm-folio-math-block')?.dispatchEvent(new MouseEvent('mousedown', shift));
+    expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 3 + source.length });
+  });
+
   it('draws a formula in a line and a Mermaid block through the host', () => {
     const host: FolioHost = {
       renderMath: (source, _display, element) => void (element.textContent = `<${source}>`),
