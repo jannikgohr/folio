@@ -112,6 +112,18 @@ describe('folio in CodeMirror', () => {
     expect(drawn).toContain('true:x^2');
   });
 
+  it('selects a line with a triple click and leaves the next block closed', () => {
+    const { view } = open('a **b**\n\n$$\nx^2\n$$');
+    // happy-dom has no layout, so the press lands where the test says.
+    view.posAtCoords = () => 2;
+    view.posAndSideAtCoords = () => ({ pos: 2, assoc: 1 });
+    const line = view.contentDOM.querySelector('.cm-line') as HTMLElement;
+    line.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 3 }));
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }));
+    expect(view.state.selection.main).toMatchObject({ from: 0, to: 7 });
+    expect(view.dom.querySelector('.cm-folio-math-block')?.classList.contains('cm-folio-preview')).toBe(false);
+  });
+
   it('draws a formula in a line and a Mermaid block through the host', () => {
     const host: FolioHost = {
       renderMath: (source, _display, element) => void (element.textContent = `<${source}>`),

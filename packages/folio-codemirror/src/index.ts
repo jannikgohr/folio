@@ -6,7 +6,7 @@
  * text, takes input, moves the caret and applies what the core answers.
  * Nothing here changes the document on its own.
  */
-import { EditorState, Prec, type Extension } from '@codemirror/state';
+import { EditorSelection, EditorState, Prec, type Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { applyAnswer, type FolioCore, handOver } from './core';
 import { type FolioHost, withDefaults } from './host';
@@ -103,6 +103,33 @@ function clipboard(core: FolioCore) {
   });
 }
 
+/** A triple click selects whole lines. CodeMirror's own takes the line
+ *  break too, which ends the selection in the next block and opens that
+ *  one. */
+function lineSelection() {
+  return EditorView.mouseSelectionStyle.of((view, event) => {
+    if (event.button !== 0 || event.detail !== 3 || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) {
+      return null;
+    }
+    const at = (event: MouseEvent) => view.posAtCoords({ x: event.clientX, y: event.clientY }, false);
+    let start = at(event);
+    return {
+      update(update) {
+        if (update.docChanged) start = update.changes.mapPos(start);
+      },
+      get(event) {
+        const doc = view.state.doc;
+        const [first, last] = [doc.lineAt(start), doc.lineAt(at(event))];
+        const range =
+          first.from <= last.from
+            ? EditorSelection.range(first.from, last.to)
+            : EditorSelection.range(first.to, last.from);
+        return EditorSelection.create([range]);
+      }
+    };
+  });
+}
+
 export interface FolioOptions {
   /** What the editor asks its host for. Without it the package's defaults
    *  draw math, diagrams and code. */
@@ -127,6 +154,7 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
     keys(core),
     files(core, host),
     clipboard(core),
+    lineSelection(),
     looks(core, host),
     widgets(core, host, { core, host, surfaces, passKey }),
     EditorView.lineWrapping,
