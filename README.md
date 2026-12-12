@@ -6,6 +6,7 @@ The core runs headless: the document model, Markdown import and export, and the 
 
 - [Design](docs/design.md)
 - [Implementation plan](docs/implementation-plan.md)
+- [LanguageTool in the web view](docs/languagetool.md)
 
 ## Crates
 
