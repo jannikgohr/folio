@@ -6,7 +6,8 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 use folio_markdown::{
-    ConstructKind, Fence, ParsedInline, Syntax, attr, parse_fenced, parse_plain, serialize_fenced,
+    ConstructKind, Fence, ParsedInline, Syntax, attr, parse_divider, parse_fenced, parse_plain,
+    serialize_fenced,
 };
 use folio_model::{
     Affinity, AttrValue, BlockId, Doc, Edit, Inline, ModelError, Origin, Position, StickyPosition, TextKind,
@@ -80,8 +81,8 @@ impl BufferSelection {
 /// What the text of a block says besides its content.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Shape {
-    /// Markdown. A paragraph whose text is a whole fenced block becomes
-    /// that block.
+    /// Markdown. A paragraph whose text is a whole fenced block or a
+    /// divider's line becomes that block.
     Paragraph,
     /// Markdown in any other block, such as a list item or a cell.
     Text,
@@ -89,6 +90,8 @@ pub(crate) enum Shape {
     Heading(u8),
     /// Plain text between fences, as in code and math.
     Fenced(Fence),
+    /// The line of a divider, which stands for no text.
+    Divider,
     /// Plain text, as in frontmatter.
     Plain,
 }
@@ -106,6 +109,7 @@ impl Shape {
                 Shape::Fenced(Fence::Code(info))
             }
             kind::MATH => Shape::Fenced(Fence::Math),
+            kind::DIVIDER => Shape::Divider,
             _ if !rich => Shape::Plain,
             kind::HEADING => Shape::Heading(heading_level(doc, block)),
             kind::PARAGRAPH => Shape::Paragraph,
@@ -119,6 +123,7 @@ impl Shape {
             Shape::Heading(_) => Some(kind::HEADING),
             Shape::Fenced(Fence::Code(_)) => Some(kind::CODE_BLOCK),
             Shape::Fenced(Fence::Math) => Some(kind::MATH),
+            Shape::Divider => Some(kind::DIVIDER),
             Shape::Text | Shape::Plain => None,
         }
     }
@@ -207,6 +212,11 @@ impl BlockBuffer {
         matches!(self.shape, Shape::Fenced(_))
     }
 
+    /// Whether the text is the line of a divider.
+    pub fn is_divider(&self) -> bool {
+        self.shape == Shape::Divider
+    }
+
     /// The document position of a buffer offset.
     pub fn position(&self, offset: usize) -> Position {
         let (content, affinity) = self.parsed.map.to_content(offset);
@@ -236,14 +246,16 @@ impl BlockBuffer {
         text.push_str(&self.text[range.end..]);
         let (shape, parsed) = read(&text, &self.shape, &self.syntax);
         doc.edit(Origin::Local, |edit| {
-            // Marks go into a block only once it takes them.
-            if matches!(shape, Shape::Fenced(_)) {
+            // Marks go into a block only once it takes them, and text
+            // only into one that has any.
+            let takes_less = matches!(shape, Shape::Fenced(_) | Shape::Divider);
+            if takes_less {
                 edit.set_inline(&self.block, &parsed.content)?;
             }
             if shape != self.shape {
                 set_shape(edit, &self.block, &self.shape, &shape)?;
             }
-            if !matches!(shape, Shape::Fenced(_)) {
+            if !takes_less {
                 edit.set_inline(&self.block, &parsed.content)?;
             }
             Ok::<_, ModelError>(())
@@ -337,17 +349,28 @@ fn heading_level(doc: &Doc, block: &BlockId) -> u8 {
 
 pub(crate) fn write(content: &Inline, shape: &Shape, syntax: &Syntax) -> String {
     match shape {
-        Shape::Paragraph | Shape::Text => syntax.serialize_inline(content),
+        Shape::Paragraph => {
+            // Text such as `***` would read as a divider's line.
+            let text = syntax.serialize_inline(content);
+            if parse_divider(&text).is_none() {
+                return text;
+            }
+            let indent = text.len() - text.trim_start_matches(' ').len();
+            format!("{}\\{}", &text[..indent], &text[indent..])
+        }
+        Shape::Text => syntax.serialize_inline(content),
         Shape::Heading(level) => syntax.serialize_heading(*level, content),
         Shape::Fenced(fence) => serialize_fenced(fence, &content.plain_text()),
+        Shape::Divider => "---".to_owned(),
         Shape::Plain => content.plain_text(),
     }
 }
 
 /// Parse the text of a block of the given shape. The text also says the
-/// shape the block has now: a heading without its prefix and code without
-/// whole fences are paragraphs, and a paragraph between fences is code or
-/// math.
+/// shape the block has now: a heading without its prefix, code without
+/// whole fences and a divider that lost its line are paragraphs, a
+/// paragraph between fences is code or math, and a paragraph that is a
+/// divider's line is a divider.
 pub(crate) fn read(text: &str, shape: &Shape, syntax: &Syntax) -> (Shape, ParsedInline) {
     match shape {
         Shape::Plain => (Shape::Plain, parse_plain(text)),
@@ -356,10 +379,15 @@ pub(crate) fn read(text: &str, shape: &Shape, syntax: &Syntax) -> (Shape, Parsed
             Some((level, parsed)) => (Shape::Heading(level), parsed),
             None => (Shape::Paragraph, syntax.parse_inline(text)),
         },
-        Shape::Paragraph | Shape::Fenced(_) => match parse_fenced(text) {
-            Some((fence, parsed)) => (Shape::Fenced(fence), parsed),
-            None => (Shape::Paragraph, syntax.parse_inline(text)),
-        },
+        Shape::Paragraph | Shape::Fenced(_) | Shape::Divider => {
+            if let Some((fence, parsed)) = parse_fenced(text) {
+                (Shape::Fenced(fence), parsed)
+            } else if let Some(parsed) = parse_divider(text) {
+                (Shape::Divider, parsed)
+            } else {
+                (Shape::Paragraph, syntax.parse_inline(text))
+            }
+        }
     }
 }
 

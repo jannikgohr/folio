@@ -408,7 +408,9 @@ fn apply(editor: &mut Editor, block: &BlockId, step: &Step) {
 fn check(editor: &Editor) -> Result<(), TestCaseError> {
     let buffer = editor.buffer().expect("a block has the caret");
     let stored = editor.doc().inline(buffer.block()).unwrap();
-    prop_assert_eq!(&parse_inline(buffer.text()).content, &stored, "the document holds parse(buffer)");
+    // A line such as `***` is a divider, which holds no text.
+    let parsed = if buffer.is_divider() { Inline::new() } else { parse_inline(buffer.text()).content };
+    prop_assert_eq!(&parsed, &stored, "the document holds parse(buffer)");
     let selection = buffer.selection();
     prop_assert!(buffer.text().is_char_boundary(selection.anchor));
     prop_assert!(buffer.text().is_char_boundary(selection.head));
@@ -564,17 +566,23 @@ fn a_moved_picture_comes_back_in_one_undo() {
 }
 
 #[test]
-fn typing_on_a_divider_starts_a_paragraph_behind_it() {
+fn a_divider_edits_its_line_and_pastes_behind_it() {
     let mut editor = load("a\n\n---\n\nb|");
     let divider = editor.doc().tree().blocks[1].id.clone();
     editor.focus(&folio_model::Position::new(divider.clone(), 0, folio_model::Affinity::After)).unwrap();
-    editor.insert("x").unwrap();
-    assert_eq!(markdown(&editor), "a\n\n---\n\nx\n\nb\n");
-    editor.focus(&folio_model::Position::new(divider, 0, folio_model::Affinity::After)).unwrap();
+    assert_eq!(editor.buffer().map(|buffer| buffer.text()), Some("---"));
     editor.paste("y").unwrap();
-    assert_eq!(markdown(&editor), "a\n\n---\n\ny\n\nx\n\nb\n");
-    assert!(editor.undo());
-    assert_eq!(markdown(&editor), "a\n\n---\n\nx\n\nb\n");
+    assert_eq!(markdown(&editor), "a\n\n---\n\ny\n\nb\n");
+    editor.focus(&folio_model::Position::new(divider, 0, folio_model::Affinity::After)).unwrap();
+    editor.insert("x").unwrap();
+    assert_eq!(markdown(&editor), "a\n\n---x\n\ny\n\nb\n");
+    editor.backspace().unwrap();
+    assert_eq!(markdown(&editor), "a\n\n---\n\ny\n\nb\n");
+    // Text that only looks like the line stays text.
+    let mut editor = load("a|\\***");
+    editor.enter().unwrap();
+    assert_eq!(editor.buffer().map(|buffer| buffer.text()), Some("\\***"));
+    assert_eq!(markdown(&editor), "a\n\n\\***\n");
 }
 
 #[test]

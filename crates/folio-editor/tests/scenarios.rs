@@ -237,6 +237,10 @@ fn markdown_at_the_start_of_a_block_changes_the_block() {
         ("|", &[Type("- [x] a")], "- [x] a|"),
         ("|", &[Type("```rust"), Enter, Type("x")], "```rust\nx|\n```"),
         ("|", &[Type("---"), Enter], "---\n\n|"),
+        // A divider from its third mark on, whose line edits as text.
+        ("a\n\n|", &[Type("***"), Enter, Type("b")], "a\n\n---\n\nb|"),
+        ("|", &[Type("---x")], "---x|"),
+        ("|", &[Type("---"), Backspace], "--|"),
         // Text that starts with backticks is no fence.
         ("|some text", &[Type("```"), Enter], "\\```\n\n|some text"),
         // Only at the start, and only in a paragraph.
