@@ -569,6 +569,9 @@ const rule =
   'linear-gradient(var(--folio-rule, rgba(127, 127, 127, 0.35)), var(--folio-rule, rgba(127, 127, 127, 0.35)))';
 
 export const theme = EditorView.baseTheme({
+  // CodeMirror paints the caret black unless the editor is set as dark,
+  // which a host that only sets its colors never does.
+  '.cm-content': { caretColor: 'currentColor' },
   '.cm-folio-marker': { opacity: '0.45' },
   '.cm-folio-mark-strong': { fontWeight: '700' },
   '.cm-folio-mark-em': { fontStyle: 'italic' },
