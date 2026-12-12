@@ -126,10 +126,22 @@ impl Editor {
     }
 
     /// Move what is selected to `target`, as one step for undo. This is
-    /// what dragging a picture or selected text does. A target inside the
-    /// selection moves nothing. Returns whether anything moved.
+    /// what dragging a picture or selected text does. Only a selection in
+    /// one block moves, since deleting one across blocks merges them and
+    /// can take the target along. A target inside the selection moves
+    /// nothing. Returns whether anything moved.
     pub fn move_selection_to(&mut self, target: &folio_model::Position) -> Result<bool, EditorError> {
-        if !self.has_range() {
+        let Some(selection) = self.selection().filter(|selection| !selection.is_caret()) else {
+            return Ok(false);
+        };
+        if selection.anchor.block != selection.head.block {
+            return Ok(false);
+        }
+        let (start, end) = (
+            selection.anchor.offset.min(selection.head.offset),
+            selection.anchor.offset.max(selection.head.offset),
+        );
+        if target.block == selection.head.block && (start..=end).contains(&target.offset) {
             return Ok(false);
         }
         let markdown = self.selected_markdown();
