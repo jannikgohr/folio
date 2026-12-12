@@ -44,6 +44,8 @@ pub enum ConstructKind {
     /// The lines that open and close a code or math block. They are the
     /// markers and the whole block is the range.
     Fence,
+    /// The line of a divider, which is its one marker and its range.
+    Divider,
 }
 
 /// A piece of syntax in the buffer. The view shows a construct's markers
