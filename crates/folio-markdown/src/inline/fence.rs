@@ -1,6 +1,6 @@
-//! The text of a code or math block between its fences, as the editor
-//! shows it while the caret is in the block, so the fences can be edited
-//! like any other text.
+//! The text of a code or math block between its fences, and the line of
+//! a divider, as the editor shows them while the caret is in the block, so
+//! the fences and the line can be edited like any other text.
 
 use super::map::OffsetMap;
 use super::parse::{Construct, ConstructKind, ParsedInline, parse_plain};
@@ -44,6 +44,28 @@ pub fn parse_fenced(src: &str) -> Option<(Fence, ParsedInline)> {
     let markers = vec![0..open.len(), src.len() - close.len()..src.len()];
     parsed.constructs.push(Construct { kind: ConstructKind::Fence, range: 0..src.len(), markers });
     Some((fence, parsed))
+}
+
+/// Read a divider's line, such as `---` or `* * *`: three or more of one
+/// of `-`, `*` and `_`, with blanks between them and at most three spaces
+/// in front. The whole line is the marker and stands for no text.
+pub fn parse_divider(src: &str) -> Option<ParsedInline> {
+    let body = src.trim_start_matches(' ');
+    let mark = body.chars().next().filter(|c| matches!(c, '-' | '*' | '_'))?;
+    let marks = body.chars().filter(|c| *c == mark).count();
+    let rest = body.chars().all(|c| c == mark || c == ' ' || c == '\t');
+    if src.len() - body.len() > 3 || marks < 3 || !rest {
+        return None;
+    }
+    let mut parsed = parse_plain("");
+    parsed.map.buffer_len = src.len();
+    let range = 0..src.len();
+    parsed.constructs.push(Construct {
+        kind: ConstructKind::Divider,
+        range: range.clone(),
+        markers: vec![range],
+    });
+    Some(parsed)
 }
 
 /// Write the text of a block between its fences, as [`parse_fenced`]
@@ -101,6 +123,16 @@ mod tests {
         }
         let (fence, parsed) = parse_fenced("```\n```").unwrap();
         assert_eq!((fence, parsed.content.plain_text()), (Fence::Code(String::new()), String::new()));
+    }
+
+    #[test]
+    fn a_divider_is_three_of_one_mark() {
+        for src in ["---", "***", "___", "-----", "- - -", " **  * ", "   ___"] {
+            assert!(parse_divider(src).is_some(), "{src}");
+        }
+        for src in ["--", "--*", "---a", "    ---", "\t---", "", "-- -\n-"] {
+            assert_eq!(parse_divider(src), None, "{src}");
+        }
     }
 
     #[test]
