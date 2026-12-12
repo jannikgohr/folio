@@ -267,7 +267,8 @@ export class TableWidget extends WidgetType {
 }
 
 /** The offset in a cell's text of a press, through the spans that carry
- *  where their text starts. */
+ *  where their text starts. A press on a formula or a picture lands on
+ *  the side of it nearer to the press. */
 function offsetAt(event: MouseEvent, element: HTMLElement): number | undefined {
   const doc = element.ownerDocument as Document & {
     caretPositionFromPoint?(x: number, y: number): { offsetNode: Node; offset: number } | null;
@@ -280,9 +281,19 @@ function offsetAt(event: MouseEvent, element: HTMLElement): number | undefined {
     const range = doc.caretRangeFromPoint?.(event.clientX, event.clientY);
     if (range) [node, offset] = [range.startContainer, range.startOffset];
   }
-  const span = node?.parentElement?.closest('[data-from]') as HTMLElement | null | undefined;
+  const span = ((event.target as HTMLElement).closest('[data-to]') ?? node?.parentElement?.closest('[data-from]')) as
+    | HTMLElement
+    | null
+    | undefined;
   if (!span || !element.contains(span)) return undefined;
-  return Number(span.dataset.from) + offset;
+  if (span.dataset.to === undefined) return Number(span.dataset.from) + offset;
+  // A formula can wrap, so its start is on its first line and its end on
+  // its last.
+  const rects = span.getClientRects();
+  const [first, last] = [rects[0], rects[rects.length - 1]];
+  if (!first) return Number(span.dataset.to);
+  const away = (x: number, rect: DOMRect) => Math.hypot(event.clientX - x, event.clientY - (rect.top + rect.bottom) / 2);
+  return Number(away(first.left, first) <= away(last.right, last) ? span.dataset.from : span.dataset.to);
 }
 
 /** A cell away from the caret: its text with the looks of the view
@@ -308,7 +319,10 @@ function drawCell(cell: TableCell, host: Required<FolioHost>): Node[] {
   for (let at = 0; at < text.length; ) {
     const swap = replaced.get(at);
     if (swap && swap.to > at) {
-      nodes.push(drawAtom(swap, atoms.get(`${swap.from}:${swap.to}`), host));
+      const drawn = drawAtom(swap, atoms.get(`${swap.from}:${swap.to}`), host);
+      drawn.dataset.from = String(swap.from);
+      drawn.dataset.to = String(swap.to);
+      nodes.push(drawn);
       at = swap.to;
       continue;
     }
@@ -330,7 +344,7 @@ function drawCell(cell: TableCell, host: Required<FolioHost>): Node[] {
   return nodes;
 }
 
-function drawAtom(replaced: CoreDecoration, atom: CoreDecoration | undefined, host: Required<FolioHost>): Node {
+function drawAtom(replaced: CoreDecoration, atom: CoreDecoration | undefined, host: Required<FolioHost>): HTMLElement {
   const attrs = atom?.attrs ?? {};
   if (atom?.value === 'math' && attrs.source !== undefined) {
     const formula = document.createElement('span');
@@ -598,7 +612,9 @@ class CellEditor {
 }
 
 export const tableTheme = EditorView.baseTheme({
-  '.cm-folio-table-wrap': { padding: '24px 0 4px 24px', overflowX: 'auto' },
+  // Without the containment a wide table would widen the editor instead
+  // of scrolling on its own.
+  '.cm-folio-table-wrap': { padding: '24px 0 4px 24px', overflowX: 'auto', contain: 'inline-size' },
   '.cm-folio-table': { borderCollapse: 'collapse', minWidth: '50%' },
   '.cm-folio-cell': {
     position: 'relative',
@@ -609,13 +625,20 @@ export const tableTheme = EditorView.baseTheme({
     verticalAlign: 'top',
     cursor: 'text'
   },
+  // The main editor's and a cell editor's `overflow-wrap: anywhere` would
+  // let a column shrink to one letter. A word that does not fit still
+  // breaks, but it no longer sets how narrow a column may get.
+  '.cm-folio-cell, .cm-folio-cell .cm-lineWrapping': { wordBreak: 'normal', overflowWrap: 'break-word' },
   'th.cm-folio-cell': { fontWeight: '700', background: 'var(--folio-code-background, rgba(127, 127, 127, 0.08))' },
   '.cm-folio-cell-active': { outline: '2px solid var(--folio-accent, #2563eb)', outlineOffset: '-2px' },
-  '.cm-folio-cell .cm-editor': { outline: 'none' },
+  // A cell's editor is as tall and as wide as its text, so the cell grows
+  // instead of scrolling. In Firefox a height of 100% would take the
+  // cell's own height of one line.
+  '.cm-folio-cell .cm-editor': { outline: 'none', height: 'auto' },
   '.cm-folio-cell .cm-editor.cm-focused': { outline: 'none' },
   '.cm-folio-cell .cm-content': { padding: '0' },
   '.cm-folio-cell .cm-line': { padding: '0' },
-  '.cm-folio-cell .cm-scroller': { fontFamily: 'inherit', lineHeight: 'inherit' },
+  '.cm-folio-cell .cm-scroller': { fontFamily: 'inherit', lineHeight: 'inherit', height: 'auto', overflow: 'visible' },
   // A control sits outside the table, next to its row or above its
   // column, in the padding of the table's box.
   '.cm-folio-table-control': {
