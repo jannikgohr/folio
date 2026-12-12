@@ -85,4 +85,26 @@ describe('tables', () => {
     expect(core.markdown()).toBe('| a | **b** |\n| --- | ---: |\n|  |  |\n| c | d |\n');
     expect(tableMenu.state).toBeNull();
   });
+
+  it('hand a cell edit to the main view at once', async () => {
+    const { core, view } = open(`${table}\n\nend`);
+    applyAnswer(view, core.select(0, 0));
+    await settled();
+    const cell = cellEditor(view)!;
+    cell.dispatch({ changes: { from: 1, insert: 'x' }, selection: { anchor: 2 }, userEvent: 'input.type' });
+    expect(cell.state.doc.toString()).toBe('ax');
+    expect(core.holds(view.state.doc.toString())).toBe(true);
+  });
+
+  it('put the caret into the pressed cell after another cell grew', async () => {
+    const { core, view } = open(`${table}\n\nend`);
+    applyAnswer(view, core.select(0, 0));
+    await settled();
+    cellEditor(view)!.dispatch({ changes: { from: 1, insert: 'XX' }, selection: { anchor: 3 }, userEvent: 'input.type' });
+    await settled();
+    const other = view.dom.querySelectorAll('.cm-folio-cell')[2];
+    other.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    await settled();
+    expect(cellEditor(view)?.state.doc.toString()).toBe('c');
+  });
 });
