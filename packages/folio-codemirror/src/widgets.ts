@@ -1,0 +1,44 @@
+/**
+ * The blocks drawn as widgets instead of as lines: a formula or a diagram
+ * away from the caret stands in for its source and at the caret shows
+ * under it, and a table is always a grid. CodeMirror takes block
+ * decorations only from a state field.
+ */
+import { type EditorState, type Range, StateField } from '@codemirror/state';
+import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
+import type { FolioCore } from './core';
+import type { FolioHost } from './host';
+import { Diagram, Formula } from './looks';
+import { cellsOf, type TableContext, TableWidget } from './tables';
+
+function blockWidgets(core: FolioCore, host: Required<FolioHost>, tables: TableContext, state: EditorState) {
+  const ranges: Range<Decoration>[] = [];
+  for (const widget of core.widgets()) {
+    if (widget.kind === 'table') {
+      const cells = cellsOf(core, state, widget.from, widget.to);
+      const table = new TableWidget(cells, widget.to - widget.from, tables);
+      ranges.push(Decoration.replace({ widget: table, block: true }).range(widget.from, widget.to));
+      continue;
+    }
+    const source = state.doc.sliceString(widget.from, widget.to);
+    const make = (preview: boolean) =>
+      widget.kind === 'math' ? new Formula(source, true, host, preview) : new Diagram(source, host, preview);
+    if (widget.active) {
+      ranges.push(Decoration.widget({ widget: make(true), block: true, side: 1 }).range(widget.to));
+    } else {
+      ranges.push(Decoration.replace({ widget: make(false), block: true }).range(widget.from, widget.to));
+    }
+  }
+  return Decoration.set(ranges, true);
+}
+
+export function widgets(core: FolioCore, host: Required<FolioHost>, tables: TableContext) {
+  return StateField.define<DecorationSet>({
+    create: (state) => blockWidgets(core, host, tables, state),
+    update(value, tr) {
+      if (tr.docChanged || tr.selection) return blockWidgets(core, host, tables, tr.state);
+      return value;
+    },
+    provide: (field) => EditorView.decorations.from(field)
+  });
+}

@@ -114,6 +114,8 @@ export interface FolioCore {
   moveBlock(at: number, target: number, after: boolean): CoreUpdate;
   selectBlock(at: number): CoreUpdate;
   insertImage(src: string, alt: string): CoreUpdate;
+  tableActions(axis: 'row' | 'column'): { action: string; label: string }[];
+  tableRun(action: string): CoreUpdate;
   moveText(from: number, to: number, target: number): CoreUpdate;
 }
 

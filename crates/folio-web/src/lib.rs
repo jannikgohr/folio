@@ -6,8 +6,8 @@
 //! for the view, line by line.
 
 use folio_editor::{
-    Action, Change, Editor, EditorError, Look, Match, Projection, SearchOptions, Syntax, TriggerKind, Unit,
-    Update, decorate, slash_items,
+    Action, Change, Editor, EditorError, Look, Match, Projection, SearchOptions, Syntax, TableAction,
+    TableAxis, TriggerKind, Unit, Update, decorate, slash_items,
 };
 use folio_model::{Affinity, BlockId, Position, kind};
 use std::collections::BTreeMap;
@@ -104,6 +104,32 @@ pub struct ToolbarButton {
     /// All of the selection has the mark.
     pub active: bool,
 }
+
+/// An action of a table's row or column menu: its name for
+/// [`Session::table_run`] and what the menu calls it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TableItem {
+    pub action: String,
+    pub label: &'static str,
+}
+
+const TABLE_ACTIONS: [TableAction; 15] = [
+    TableAction::InsertRowAbove,
+    TableAction::InsertRowBelow,
+    TableAction::MoveRowUp,
+    TableAction::MoveRowDown,
+    TableAction::DeleteRow,
+    TableAction::InsertColumnLeft,
+    TableAction::InsertColumnRight,
+    TableAction::MoveColumnLeft,
+    TableAction::MoveColumnRight,
+    TableAction::AlignLeft,
+    TableAction::AlignCenter,
+    TableAction::AlignRight,
+    TableAction::AlignNone,
+    TableAction::DeleteColumn,
+    TableAction::DeleteTable,
+];
 
 /// A stretch of the view's text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -480,6 +506,24 @@ impl Session {
         self.finish(done)
     }
 
+    /// What the menu of the row or the column with the caret offers.
+    pub fn table_actions(&self, axis: &str) -> Vec<TableItem> {
+        let axis = if axis == "row" { TableAxis::Row } else { TableAxis::Column };
+        self.editor
+            .table_actions(axis)
+            .into_iter()
+            .map(|action| TableItem { action: format!("{action:?}"), label: action.label() })
+            .collect()
+    }
+
+    /// Run an action of a table menu by its name.
+    pub fn table_run(&mut self, action: &str) -> Result<ViewUpdate, String> {
+        let found = TABLE_ACTIONS.into_iter().find(|known| format!("{known:?}") == action);
+        let action = found.ok_or_else(|| format!("no table action {action}"))?;
+        let done = self.editor.table_run(action);
+        self.finish(done)
+    }
+
     /// Put an image at the caret, in the place of what is selected.
     pub fn insert_image(&mut self, src: &str, alt: &str) -> Result<ViewUpdate, String> {
         let done = self.editor.insert_image(src, alt);
@@ -725,6 +769,16 @@ impl FolioEditor {
         js(self.0.replace_all(query, replacement, &options))
     }
 
+    #[wasm_bindgen(js_name = tableActions)]
+    pub fn table_actions(&self, axis: &str) -> Result<JsValue, JsError> {
+        js(Ok(self.0.table_actions(axis)))
+    }
+
+    #[wasm_bindgen(js_name = tableRun)]
+    pub fn table_run(&mut self, action: &str) -> Result<JsValue, JsError> {
+        js(self.0.table_run(action))
+    }
+
     #[wasm_bindgen(js_name = insertImage)]
     pub fn insert_image(&mut self, src: &str, alt: &str) -> Result<JsValue, JsError> {
         js(self.0.insert_image(src, alt))
@@ -904,6 +958,17 @@ mod tests {
         assert_eq!(session.markdown(), "a  b\n\nc![cat](cat.png)\n");
         session.insert_image("dog.png", "dog").unwrap();
         assert_eq!(session.markdown(), "a  b\n\nc![cat](cat.png)![dog](dog.png)\n");
+    }
+
+    #[test]
+    fn a_table_menu_names_its_actions_and_runs_them() {
+        let mut session = Session::open("| a | b |\n|-|-|\n| c | d |");
+        session.select(4, 4).unwrap();
+        let items = session.table_actions("row");
+        assert!(items.iter().any(|item| item.action == "InsertRowBelow" && item.label == "Insert row below"));
+        session.table_run("InsertRowBelow").unwrap();
+        assert_eq!(session.markdown(), "| a | b |\n| --- | --- |\n| c | d |\n|  |  |\n");
+        assert!(session.table_run("Nonsense").is_err());
     }
 
     #[test]

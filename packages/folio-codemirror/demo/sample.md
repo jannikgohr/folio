@@ -10,6 +10,11 @@ Type here. **Bold**, *emphasis*, ~~strike~~, `code` and [a link](https://example
 1. First
 2. Second
 
+| Feature | Where | Done |
+| :-- | :-- | --: |
+| Tables | **core** and view | yes |
+| Math | KaTeX, $x^2$ | yes |
+
 ---
 
 ```rust

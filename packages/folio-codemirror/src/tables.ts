@@ -1,0 +1,588 @@
+/**
+ * Tables as a block widget. Every cell is a line of the view's text, and
+ * the widget stands in for all of them as a grid. The cell with the caret
+ * holds a small editor of its own. It hands what the user does to the
+ * core, like the main editor does, and the main editor applies the core's
+ * answer. The other cells are drawn from the core's view model.
+ */
+import { Annotation, EditorState, Prec, type TransactionSpec } from '@codemirror/state';
+import { EditorView, keymap, WidgetType } from '@codemirror/view';
+import { applyAnswer, type CoreDecoration, type CoreUpdate, fromCore, type FolioCore } from './core';
+import type { FolioHost } from './host';
+import { looks, theme } from './looks';
+import { type FolioSurfaces, subViews, type TableMenuActions } from './surface';
+
+/** Marks a change of a cell's editor that comes from the main editor. */
+const fromMain = Annotation.define<boolean>();
+
+export interface TableCell {
+  row: number;
+  column: number;
+  align: string;
+  /** Where the cell's text starts, counted from the start of the table. */
+  start: number;
+  text: string;
+  active: boolean;
+  /** How the text looks, in places of the cell's text. */
+  decorations: CoreDecoration[];
+}
+
+export interface TableContext {
+  core: FolioCore;
+  host: Required<FolioHost>;
+  surfaces: FolioSurfaces;
+  /** Hooks for the main editor's keys that a cell's editor passes on,
+   *  such as those of an open completion menu. */
+  passKey(main: EditorView, key: string): boolean;
+}
+
+/** The cells of the table at `from..to` of the view's text. */
+export function cellsOf(core: FolioCore, state: EditorState, from: number, to: number): TableCell[] {
+  const { blocks, decorations } = core.view(from, to);
+  return blocks
+    .filter((block) => block.row !== undefined && block.from >= from && block.to <= to)
+    .map((block) => ({
+      row: block.row!,
+      column: block.column ?? 0,
+      align: block.align ?? '-',
+      start: block.from - from,
+      text: state.doc.sliceString(block.from, block.to),
+      active: block.active,
+      decorations: decorations
+        .filter((decoration) => decoration.from >= block.from && decoration.to <= block.to)
+        .map((decoration) => ({ ...decoration, from: decoration.from - block.from, to: decoration.to - block.from }))
+    }));
+}
+
+/** What a table's DOM keeps between updates. */
+interface Mounted {
+  widget: TableWidget;
+  editor?: CellEditor;
+  table: HTMLTableElement;
+}
+
+const mounted = new WeakMap<HTMLElement, Mounted>();
+
+/** Whether a press inside a table should give the cell its focus once the
+ *  core has made it the active one. */
+const wantsFocus = new WeakSet<EditorView>();
+
+export class TableWidget extends WidgetType {
+  readonly key: string;
+  readonly rows: number;
+  readonly columns: number;
+
+  constructor(
+    readonly cells: TableCell[],
+    readonly length: number,
+    readonly context: TableContext
+  ) {
+    super();
+    this.key = JSON.stringify(cells) + length;
+    this.rows = Math.max(0, ...cells.map((cell) => cell.row + 1));
+    this.columns = Math.max(0, ...cells.map((cell) => cell.column + 1));
+  }
+
+  eq(other: TableWidget) {
+    return other.key === this.key;
+  }
+
+  get estimatedHeight() {
+    return this.rows * 32 + 8;
+  }
+
+  toDOM(view: EditorView) {
+    const wrap = document.createElement('div');
+    wrap.className = 'cm-folio-table-wrap';
+    const table = document.createElement('table');
+    table.className = 'cm-folio-table';
+    wrap.appendChild(table);
+    const state: Mounted = { widget: this, table };
+    mounted.set(wrap, state);
+    for (let row = 0; row < this.rows; row++) {
+      const line = table.insertRow();
+      for (let column = 0; column < this.columns; column++) {
+        const cell = document.createElement(row === 0 ? 'th' : 'td');
+        cell.className = 'cm-folio-cell';
+        line.appendChild(cell);
+      }
+    }
+    wrap.addEventListener('mousedown', (event) => this.press(view, wrap, event));
+    this.fill(view, wrap, state);
+    return wrap;
+  }
+
+  updateDOM(dom: HTMLElement, view: EditorView) {
+    const state = mounted.get(dom);
+    if (!state || state.widget.rows !== this.rows || state.widget.columns !== this.columns) return false;
+    state.widget = this;
+    this.fill(view, dom, state);
+    return true;
+  }
+
+  destroy(dom: HTMLElement) {
+    const state = mounted.get(dom);
+    state?.editor?.destroy();
+    mounted.delete(dom);
+  }
+
+  ignoreEvent() {
+    return true;
+  }
+
+  /** Draw every cell: the active one as an editor, the rest from the
+   *  view model. */
+  fill(view: EditorView, dom: HTMLElement, state: Mounted) {
+    const active = this.cells.find((cell) => cell.active);
+    for (const cell of this.cells) {
+      const element = state.table.rows[cell.row]?.cells[cell.column];
+      if (!element) continue;
+      element.style.textAlign = { l: 'left', c: 'center', r: 'right' }[cell.align] ?? '';
+      element.classList.toggle('cm-folio-cell-active', cell.active);
+      if (cell.active) continue;
+      element.querySelectorAll('.cm-folio-table-control').forEach((control) => control.remove());
+      if (state.editor?.cell.row === cell.row && state.editor.cell.column === cell.column) {
+        state.editor.destroy();
+        state.editor = undefined;
+      }
+      const drawn = JSON.stringify([cell.text, cell.decorations]);
+      if (element.dataset.drawn !== drawn) {
+        element.dataset.drawn = drawn;
+        element.replaceChildren(...drawCell(cell, this.context.host));
+      }
+    }
+    const focus = wantsFocus.has(view) || view.hasFocus;
+    wantsFocus.delete(view);
+    if (active) {
+      // The editor needs the table in the document to know where it is.
+      queueMicrotask(() => {
+        if (dom.isConnected && mounted.get(dom) === state && state.widget === this) this.activate(view, dom, state, active, focus);
+      });
+    } else if (state.editor) {
+      state.editor.destroy();
+      state.editor = undefined;
+    }
+    this.controls(view, dom, state, active);
+  }
+
+  /** Give the active cell its editor, or bring the one it has up to
+   *  date. */
+  activate(view: EditorView, dom: HTMLElement, state: Mounted, active: TableCell, focus: boolean) {
+    const element = state.table.rows[active.row].cells[active.column];
+    const base = () => view.posAtDOM(dom) + active.start;
+    if (!state.editor || state.editor.cell.row !== active.row || state.editor.cell.column !== active.column) {
+      state.editor?.destroy();
+      delete element.dataset.drawn;
+      element.querySelectorAll(':scope > :not(.cm-folio-table-control)').forEach((child) => child.remove());
+      state.editor = new CellEditor(view, this.context, active, base, element, () => this.edges(view, dom));
+    } else {
+      state.editor.cell = active;
+      state.editor.base = base;
+    }
+    state.editor.sync(focus);
+  }
+
+  /** Where the table starts and ends in the view's text. */
+  edges(view: EditorView, dom: HTMLElement) {
+    const from = view.posAtDOM(dom);
+    return { from, to: from + this.length };
+  }
+
+  /** A press on a cell that is not the active one puts the caret where it
+   *  was pressed. */
+  press(view: EditorView, dom: HTMLElement, event: MouseEvent) {
+    const target = event.target as HTMLElement;
+    if (target.closest('.cm-folio-table-control')) return;
+    const element = target.closest('.cm-folio-cell') as HTMLTableCellElement | null;
+    if (!element || element.classList.contains('cm-folio-cell-active')) return;
+    event.preventDefault();
+    const row = (element.parentElement as HTMLTableRowElement).rowIndex;
+    const cell = this.cells.find((cell) => cell.row === row && cell.column === element.cellIndex);
+    if (!cell) return;
+    const offset = offsetAt(event, element) ?? cell.text.length;
+    const at = view.posAtDOM(dom) + cell.start + Math.min(offset, cell.text.length);
+    wantsFocus.add(view);
+    applyAnswer(view, this.context.core.select(at, at));
+  }
+
+  /** The buttons that open the menus of the active row and column: at
+   *  the left of the row and on top of the column. */
+  controls(view: EditorView, dom: HTMLElement, state: Mounted, active: TableCell | undefined) {
+    dom.querySelectorAll('.cm-folio-table-control').forEach((control) => control.remove());
+    if (!active) return;
+    const places = {
+      row: state.table.rows[active.row]?.cells[0],
+      column: state.table.rows[0]?.cells[active.column]
+    };
+    for (const axis of ['row', 'column'] as const) {
+      const place = places[axis];
+      if (!place) continue;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = `cm-folio-table-control cm-folio-table-${axis}`;
+      button.textContent = axis === 'row' ? '⋮' : '⋯';
+      button.title = axis === 'row' ? 'Row' : 'Column';
+      button.setAttribute('aria-label', button.title);
+      button.addEventListener('mousedown', (event) => event.preventDefault());
+      button.addEventListener('click', () => this.openMenu(view, axis, button));
+      place.appendChild(button);
+    }
+  }
+
+  openMenu(view: EditorView, axis: 'row' | 'column', button: HTMLElement) {
+    const { core, surfaces } = this.context;
+    const actions: TableMenuActions = {
+      run: (action) => {
+        surfaces.tableMenu.update(null, actions, view);
+        wantsFocus.add(view);
+        applyAnswer(view, core.tableRun(action));
+      },
+      close: () => surfaces.tableMenu.update(null, actions, view)
+    };
+    const rect = button.getBoundingClientRect();
+    const anchor = { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+    surfaces.tableMenu.update({ axis, items: core.tableActions(axis), anchor }, actions, view);
+    const close = (event: Event) => {
+      if (event.target instanceof Node && (button.contains(event.target) || event.target === button)) return;
+      document.removeEventListener('mousedown', close, true);
+      setTimeout(() => actions.close());
+    };
+    document.addEventListener('mousedown', close, true);
+  }
+}
+
+/** The offset in a cell's text of a press, through the spans that carry
+ *  where their text starts. */
+function offsetAt(event: MouseEvent, element: HTMLElement): number | undefined {
+  const doc = element.ownerDocument as Document & {
+    caretPositionFromPoint?(x: number, y: number): { offsetNode: Node; offset: number } | null;
+  };
+  let node: Node | undefined;
+  let offset = 0;
+  const position = doc.caretPositionFromPoint?.(event.clientX, event.clientY);
+  if (position) [node, offset] = [position.offsetNode, position.offset];
+  else {
+    const range = doc.caretRangeFromPoint?.(event.clientX, event.clientY);
+    if (range) [node, offset] = [range.startContainer, range.startOffset];
+  }
+  const span = node?.parentElement?.closest('[data-from]') as HTMLElement | null | undefined;
+  if (!span || !element.contains(span)) return undefined;
+  return Number(span.dataset.from) + offset;
+}
+
+/** A cell away from the caret: its text with the looks of the view
+ *  model, markers hidden and atoms drawn. */
+function drawCell(cell: TableCell, host: Required<FolioHost>): Node[] {
+  const text = cell.text;
+  const hidden = new Array<boolean>(text.length).fill(false);
+  const classes: string[][] = Array.from({ length: text.length }, () => []);
+  const replaced = new Map<number, CoreDecoration>();
+  const atoms = new Map<string, CoreDecoration>();
+  for (const decoration of cell.decorations) {
+    if (decoration.look === 'atom') atoms.set(`${decoration.from}:${decoration.to}`, decoration);
+  }
+  for (const decoration of cell.decorations) {
+    for (let at = decoration.from; at < decoration.to; at++) {
+      if (decoration.look === 'hidden') hidden[at] = true;
+      else if (decoration.look === 'marker') classes[at].push('cm-folio-marker');
+      else if (decoration.look !== 'replaced') classes[at].push(`cm-folio-${decoration.look}-${decoration.value}`);
+    }
+    if (decoration.look === 'replaced') replaced.set(decoration.from, decoration);
+  }
+  const nodes: Node[] = [];
+  for (let at = 0; at < text.length; ) {
+    const swap = replaced.get(at);
+    if (swap && swap.to > at) {
+      nodes.push(drawAtom(swap, atoms.get(`${swap.from}:${swap.to}`), host));
+      at = swap.to;
+      continue;
+    }
+    if (hidden[at]) {
+      at++;
+      continue;
+    }
+    const look = classes[at].join(' ');
+    let end = at + 1;
+    while (end < text.length && !hidden[end] && !replaced.has(end) && classes[end].join(' ') === look) end++;
+    const span = document.createElement('span');
+    if (look) span.className = look;
+    span.dataset.from = String(at);
+    span.textContent = text.slice(at, end);
+    nodes.push(span);
+    at = end;
+  }
+  return nodes;
+}
+
+function drawAtom(replaced: CoreDecoration, atom: CoreDecoration | undefined, host: Required<FolioHost>): Node {
+  const attrs = atom?.attrs ?? {};
+  if (atom?.value === 'math' && attrs.source !== undefined) {
+    const formula = document.createElement('span');
+    formula.className = 'cm-folio-formula';
+    void host.renderMath(attrs.source, false, formula);
+    return formula;
+  }
+  if (atom?.value === 'image' && attrs.src !== undefined) {
+    const url = host.imageUrl(attrs.src);
+    if (url) {
+      const image = document.createElement('img');
+      image.className = 'cm-folio-image';
+      image.src = url;
+      image.alt = attrs.alt ?? '';
+      return image;
+    }
+  }
+  const label = document.createElement('span');
+  label.className = atom ? 'cm-folio-atom' : '';
+  label.textContent = replaced.value ?? '';
+  return label;
+}
+
+/** The editor of the cell with the caret. */
+class CellEditor {
+  view: EditorView;
+
+  constructor(
+    readonly main: EditorView,
+    readonly context: TableContext,
+    public cell: TableCell,
+    public base: () => number,
+    parent: HTMLElement,
+    readonly edges: () => { from: number; to: number }
+  ) {
+    const { core, host } = context;
+    this.view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc: cell.text,
+        extensions: [
+          EditorState.transactionFilter.of((tr) => this.forward(tr)),
+          Prec.high(keymap.of(this.keys())),
+          EditorView.domEventHandlers({
+            copy: (event) => {
+              event.clipboardData?.setData('text/plain', core.copy());
+              event.preventDefault();
+              return true;
+            },
+            cut: (event) => {
+              event.clipboardData?.setData('text/plain', core.copy());
+              event.preventDefault();
+              this.answer(core.command('backspace'));
+              return true;
+            },
+            paste: (event) => {
+              const text = event.clipboardData?.getData('text/plain');
+              if (!text) return false;
+              event.preventDefault();
+              this.answer(core.paste(text));
+              return true;
+            }
+          }),
+          looks(core, host, () => this.base()),
+          EditorView.lineWrapping,
+          theme
+        ]
+      })
+    });
+    subViews.set(main, { view: this.view, base: () => this.base() });
+  }
+
+  /** Hand a change or a move of the user to the core. The main editor
+   *  takes the change and the core's answer once this update is done, and
+   *  this editor follows the main one then. */
+  forward(tr: import('@codemirror/state').Transaction) {
+    if (tr.annotation(fromMain) || (!tr.docChanged && !tr.selection)) return tr;
+    const base = this.base();
+    const selection = tr.newSelection.main;
+    const { core } = this.context;
+    let typed: { from: number; to: number; insert: string } | undefined;
+    let update: CoreUpdate;
+    try {
+      if (tr.docChanged) {
+        let [fromA, toA, fromB, toB] = [Infinity, -Infinity, Infinity, -Infinity];
+        tr.changes.iterChangedRanges((fa, ta, fb, tb) => {
+          [fromA, toA] = [Math.min(fromA, fa), Math.max(toA, ta)];
+          [fromB, toB] = [Math.min(fromB, fb), Math.max(toB, tb)];
+        });
+        typed = { from: base + fromA, to: base + toA, insert: tr.newDoc.sliceString(fromB, toB) };
+        update = core.input(typed.from, typed.to, typed.insert, base + selection.anchor, base + selection.head);
+      } else {
+        update = core.select(base + selection.anchor, base + selection.head);
+      }
+    } catch (error) {
+      console.error('[folio] the core refused a change in a cell', error);
+      queueMicrotask(() =>
+        this.main.dispatch({
+          changes: { from: 0, to: this.main.state.doc.length, insert: core.text() },
+          annotations: fromCore.of(true)
+        })
+      );
+      return tr;
+    }
+    queueMicrotask(() => {
+      const specs: TransactionSpec[] = [];
+      if (typed) specs.push({ changes: typed });
+      for (const changes of update.changes) specs.push({ changes, sequential: specs.length > 0 });
+      specs.push({ selection: { anchor: update.anchor, head: update.head }, sequential: specs.length > 0 });
+      specs[0] = { ...specs[0], annotations: fromCore.of(true) };
+      this.main.dispatch(...specs);
+    });
+    return tr;
+  }
+
+  /** Show what the core answered to a command run in this cell. */
+  answer(update: CoreUpdate) {
+    wantsFocus.add(this.main);
+    applyAnswer(this.main, update);
+  }
+
+  /** Take the cell's text and the selection from the main editor. */
+  sync(focus: boolean) {
+    if (this.view.dom.parentElement === null) return;
+    const text = this.cell.text;
+    const state = this.view.state;
+    const base = this.base();
+    const { anchor, head } = this.main.state.selection.main;
+    const inside = (at: number) => at >= base && at <= base + text.length;
+    const selection = inside(anchor) && inside(head) ? { anchor: anchor - base, head: head - base } : undefined;
+    const changes = state.doc.toString() === text ? undefined : { from: 0, to: state.doc.length, insert: text };
+    const moved =
+      selection && (state.selection.main.anchor !== selection.anchor || state.selection.main.head !== selection.head);
+    if (changes || moved) this.view.dispatch({ changes, selection, annotations: fromMain.of(true) });
+    if (focus && !this.view.hasFocus) this.view.focus();
+  }
+
+  run(name: string) {
+    return () => {
+      this.answer(this.context.core.command(name));
+      return true;
+    };
+  }
+
+  /** Leave the table up or down, into the block next to it or a new
+   *  paragraph when there is none. */
+  leave(down: boolean) {
+    const { from, to } = this.edges();
+    const { core } = this.context;
+    const outside = down ? to + 1 : from - 1;
+    const update =
+      outside >= 0 && outside <= this.main.state.doc.length
+        ? core.select(outside, outside)
+        : core.command(down ? 'exit' : 'open_above');
+    applyAnswer(this.main, update);
+    this.main.focus();
+    return true;
+  }
+
+  /** Go to a neighbor cell, or out of the table past the edge. */
+  go(row: number, column: number, atEnd: boolean, down: boolean) {
+    const widget = this.cells();
+    const target = widget.find((cell) => cell.row === row && cell.column === column);
+    if (!target) return this.leave(down);
+    const at = this.base() - this.cell.start + target.start + (atEnd ? target.text.length : 0);
+    this.answer(this.context.core.select(at, at));
+    return true;
+  }
+
+  cells(): TableCell[] {
+    const dom = this.view.dom.closest('.cm-folio-table-wrap') as HTMLElement | null;
+    return (dom && mounted.get(dom)?.widget.cells) || [];
+  }
+
+  /** The cell before or after this one, row by row. */
+  step(forward: boolean) {
+    const cells = this.cells();
+    const index = cells.findIndex((cell) => cell.row === this.cell.row && cell.column === this.cell.column);
+    const next = cells[index + (forward ? 1 : -1)];
+    if (!next) return this.leave(forward);
+    return this.go(next.row, next.column, !forward, forward);
+  }
+
+  keys() {
+    const pass = (key: string) => (view: EditorView) => this.context.passKey(this.main, key) || false;
+    const atEdge = (forward: boolean) => (view: EditorView) => {
+      const { empty, head } = view.state.selection.main;
+      if (!empty || head !== (forward ? view.state.doc.length : 0)) return false;
+      return this.step(forward);
+    };
+    const vertical = (down: boolean) => (view: EditorView) => {
+      const range = view.state.selection.main;
+      if (!range.empty || view.moveVertically(range, down).head !== range.head) return false;
+      return this.go(this.cell.row + (down ? 1 : -1), this.cell.column, true, down);
+    };
+    return [
+      { key: 'ArrowDown', run: (view: EditorView) => pass('ArrowDown')(view) || vertical(true)(view) },
+      { key: 'ArrowUp', run: (view: EditorView) => pass('ArrowUp')(view) || vertical(false)(view) },
+      { key: 'ArrowLeft', run: atEdge(false) },
+      { key: 'ArrowRight', run: atEdge(true) },
+      { key: 'Enter', run: (view: EditorView) => pass('Enter')(view) || this.run('enter')() },
+      { key: 'Tab', run: (view: EditorView) => pass('Tab')(view) || this.run('indent')() },
+      { key: 'Escape', run: pass('Escape') },
+      { key: 'Shift-Tab', run: this.run('outdent') },
+      { key: 'Backspace', run: this.run('backspace') },
+      { key: 'Delete', run: this.run('delete') },
+      { key: 'Mod-z', run: this.run('undo') },
+      { key: 'Mod-y', run: this.run('redo') },
+      { key: 'Mod-Shift-z', run: this.run('redo') },
+      { key: 'Mod-b', run: this.run('strong') },
+      { key: 'Mod-i', run: this.run('em') },
+      { key: 'Mod-e', run: this.run('code') },
+      { key: 'Mod-Shift-x', run: this.run('strike') },
+      { key: 'Mod-Enter', run: this.run('exit') },
+      { key: 'Mod-Shift-Enter', run: this.run('open_above') },
+      { key: 'Mod-k', run: pass('Mod-k') },
+      { key: 'Mod-f', run: pass('Mod-f') }
+    ];
+  }
+
+  /** The focus goes back to the main editor, unless another cell takes
+   *  it, which happens a moment later. */
+  destroy() {
+    if (subViews.get(this.main)?.view === this.view) subViews.delete(this.main);
+    const focused = this.view.hasFocus;
+    this.view.destroy();
+    if (!focused) return;
+    wantsFocus.add(this.main);
+    queueMicrotask(() => {
+      if (!wantsFocus.has(this.main) || subViews.has(this.main)) return;
+      wantsFocus.delete(this.main);
+      this.main.focus();
+    });
+  }
+}
+
+export const tableTheme = EditorView.baseTheme({
+  '.cm-folio-table-wrap': { padding: '14px 0 4px 20px', overflowX: 'auto' },
+  '.cm-folio-table': { borderCollapse: 'collapse', minWidth: '50%' },
+  '.cm-folio-cell': {
+    position: 'relative',
+    border: '1px solid var(--folio-border, rgba(127, 127, 127, 0.35))',
+    padding: '4px 8px',
+    minWidth: '3em',
+    height: '1.6em',
+    verticalAlign: 'top',
+    cursor: 'text'
+  },
+  'th.cm-folio-cell': { fontWeight: '700', background: 'var(--folio-code-background, rgba(127, 127, 127, 0.08))' },
+  '.cm-folio-cell-active': { outline: '2px solid var(--folio-accent, #2563eb)', outlineOffset: '-2px' },
+  '.cm-folio-cell .cm-editor': { outline: 'none' },
+  '.cm-folio-cell .cm-editor.cm-focused': { outline: 'none' },
+  '.cm-folio-cell .cm-content': { padding: '0' },
+  '.cm-folio-cell .cm-line': { padding: '0' },
+  '.cm-folio-cell .cm-scroller': { fontFamily: 'inherit', lineHeight: 'inherit' },
+  '.cm-folio-table-control': {
+    position: 'absolute',
+    border: '1px solid var(--folio-border, rgba(127, 127, 127, 0.35))',
+    background: 'var(--folio-surface, #fff)',
+    color: 'inherit',
+    borderRadius: '4px',
+    fontSize: '11px',
+    lineHeight: '1',
+    padding: '2px 4px',
+    cursor: 'pointer',
+    zIndex: '5'
+  },
+  '.cm-folio-table-row': { left: '-14px', top: '50%', transform: 'translate(-50%, -50%)' },
+  '.cm-folio-table-column': { top: '-10px', left: '50%', transform: 'translate(-50%, -50%)' }
+});
+

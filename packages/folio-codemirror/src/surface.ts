@@ -126,7 +126,30 @@ export interface FolioSurfaces {
   tableMenu: Surface<TableMenuState, TableMenuActions>;
 }
 
-export function anchorOf(view: EditorView, from: number, to = from): Anchor | null {
+/** An editor inside the main one, such as the editor of a table cell, and
+ *  where its text starts in the main editor's text. */
+export interface SubView {
+  view: EditorView;
+  base(): number;
+}
+
+/** The editor inside each main editor that has the caret, if any. */
+export const subViews = new WeakMap<EditorView, SubView>();
+
+/** Whether the main editor or the editor inside it has the focus. */
+export function focused(view: EditorView) {
+  return view.hasFocus || (subViews.get(view)?.view.hasFocus ?? false);
+}
+
+export function anchorOf(main: EditorView, from: number, to = from): Anchor | null {
+  // A place in the editor inside is measured there.
+  let view = main;
+  const sub = subViews.get(main);
+  if (sub) {
+    const base = sub.base();
+    const length = sub.view.state.doc.length;
+    if (from >= base && to <= base + length) [view, from, to] = [sub.view, from - base, to - base];
+  }
   const start = view.coordsAtPos(from, 1);
   const end = to === from ? start : view.coordsAtPos(to, -1);
   if (!start || !end) return null;
