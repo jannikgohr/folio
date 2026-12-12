@@ -319,9 +319,12 @@ impl Editor {
         }
         let buffer = self.buffer.as_ref().ok_or(EditorError::NoFocus)?;
         // Right behind a heading's prefix counts as the start, so one key
-        // still turns the heading into a paragraph.
+        // still turns the heading into a paragraph. So does the empty line
+        // between the fences of empty code.
         let head = buffer.selection().head;
-        if head > 0 && head != buffer.content_start() {
+        let start = buffer.content_start();
+        let at_start = head == start && (!buffer.is_fenced() || start == buffer.content_end());
+        if head > 0 && !at_start {
             return self.change(true, |editor| {
                 let buffer = editor.buffer.as_mut().ok_or(EditorError::NoFocus)?;
                 buffer.backspace(&mut editor.doc)
@@ -549,12 +552,21 @@ impl Editor {
             if text_kind(&editor.doc, &row.kind) != TextKind::Rich {
                 let buffer = editor.buffer.as_mut().ok_or(EditorError::NoFocus)?;
                 let range = buffer.selection().range();
+                if buffer.is_fenced() && range.start == buffer.text().len() {
+                    return editor.paragraph_after(row);
+                }
+                if buffer.is_fenced() && range.end == 0 {
+                    let new = editor.doc.edit(Origin::Local, |edit| {
+                        edit.insert_block(row.parent(), row.index, NewBlock::new(kind::PARAGRAPH))
+                    })?;
+                    return editor.place_caret(&new, 0);
+                }
                 // A third Enter at the end of code leaves the block and
                 // takes the two empty lines with it.
-                let code = buffer.text();
-                let leaves = row.is(kind::CODE_BLOCK) || row.is(kind::MATH);
-                if leaves && range.start == code.len() && code.ends_with("\n\n") {
-                    buffer.replace(&mut editor.doc, code.len() - 2..code.len(), "")?;
+                let end = buffer.content_end();
+                let code = &buffer.text()[buffer.content_start()..end];
+                if buffer.is_fenced() && range.start == end && code.ends_with("\n\n") {
+                    buffer.replace(&mut editor.doc, end - 2..end, "")?;
                     return editor.paragraph_after(row);
                 }
                 // Code and cells take the line break as text.

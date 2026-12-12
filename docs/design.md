@@ -17,7 +17,7 @@ A general plugin ABI is out of scope for version one.
 
 ## Editing model
 
-The document is a tree of blocks. Syntax markers such as `**` or `#` are not stored. The view draws them around the cursor for inline marks, links, atoms and heading prefixes. List bullets, quote bars, tables and code fences stay structural. The user changes them with keys, input rules and menus.
+The document is a tree of blocks. Syntax markers such as `**` or `#` are not stored. The view draws them around the cursor for inline marks, links, atoms, heading prefixes and the fences of code and math. List bullets, quote bars and tables stay structural. The user changes them with keys, input rules and menus.
 
 ### The block buffer
 
@@ -28,6 +28,8 @@ One rule holds at every moment. The Yrs text equals `parse(buffer)`.
 After a local edit it holds because the editor writes `parse(buffer)` into Yrs. Half-typed syntax such as an unclosed `**` is literal text in Yrs until it parses as a mark. Peers see literal characters, never half-open marks.
 
 A heading's buffer also starts with its prefix, such as `## `, and the rule covers the level as well. Typing or deleting a `#` changes the level. A buffer that no longer starts with one to six `#` and a space makes the heading a paragraph, with the rest as literal text. Backspace right behind the prefix also makes it a paragraph, so leaving a heading still takes one key.
+
+The buffer of a code or math block stands between its fences, as in the file: `` ```rust ``, the code and `` ``` ``, or `$$`, the formula and `$$`. They are edited like any text, the way Obsidian lets you. The opening fence names the language. Fences that are no longer whole make the block a paragraph with the whole buffer as its text, and a paragraph whose buffer becomes a whole fenced block turns into code or math. A file reads those texts the same way, since a paragraph cannot start with a fence. Blocks without the caret show only their code.
 
 When anything else changes the block, a remote update or a command such as a mark toggle, the editor rebuilds the buffer as `serialize(text)` and maps the selection through Yrs sticky indexes. The rule then holds because the serializer is exact, see below. The user's unparsed markers survive a rebuild because they are literal text in Yrs. The one visible cost is spelling. If the user wrote `__bold__`, the rebuilt buffer says `**bold**`. A block nothing else touched keeps its buffer.
 
@@ -146,7 +148,7 @@ The selection is a pair of positions, anchor and head, which may be in different
 | Ctrl+Enter | Starts a paragraph behind the block, or behind the quote at its end | This is the way out of a code block or a table from anywhere in it, and out of a quote without an empty line first |
 | Ctrl+Shift+Enter | Starts a paragraph in front of the block | The way to write above code or a table that opens the document |
 
-Down on the last line of a code block that ends the document also starts a paragraph below it, and Up on the first line of one that opens the document starts a paragraph above it. A table does the same from its last and its first row. The line this makes goes again with Delete or Backspace while it is empty. Backspace in an empty code block turns it into a paragraph. Tiptap leaves code the same three ways, and Typora uses Ctrl+Enter.
+Down on the closing fence of a code block that ends the document also starts a paragraph below it, and Up on the opening fence of one that opens the document starts a paragraph above it. So does Enter behind the closing fence or in front of the opening one, anywhere in the document. A table does the same from its last and its first row. The line this makes goes again with Delete or Backspace while it is empty. Backspace on the empty line of an empty code block turns it into a paragraph. Tiptap leaves code the same three ways, and Typora uses Ctrl+Enter.
 
 A selection across blocks is deleted by joining the end of the last block to the start of the first. Children of a deleted block that lie behind the selection move up behind the first block. With a table in the selection only text goes and every block stays, since removing cells would leave rows of different lengths.
 

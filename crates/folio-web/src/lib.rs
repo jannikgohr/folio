@@ -1080,10 +1080,11 @@ mod tests {
         assert_eq!(
             widgets,
             [
-                (0, 1, "math", true),
-                (2, 10, "diagram", false),
-                (11, 18, "table", false),
-                (19, 20, "table", false)
+                // With its fences, since it has the caret.
+                (0, 7, "math", true),
+                (8, 16, "diagram", false),
+                (17, 24, "table", false),
+                (25, 26, "table", false)
             ]
         );
     }

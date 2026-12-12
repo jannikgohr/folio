@@ -85,6 +85,8 @@ fn the_sample_document_renders() {
 #[test]
 fn down_at_the_end_of_code_opens_a_paragraph() {
     let mut harness = harness("```\ncode\n```");
+    // Past the closing fence.
+    named(&mut harness, NamedKey::ArrowDown);
     named(&mut harness, NamedKey::ArrowDown);
     assert_eq!(state(&harness), "```\ncode\n```\n\n|\n");
     // Ctrl+Enter does the same from anywhere in the block.
@@ -99,6 +101,8 @@ fn down_at_the_end_of_code_opens_a_paragraph() {
 #[test]
 fn up_at_the_start_of_code_opens_a_paragraph() {
     let mut harness = harness("```\ncode\n```\n\nlast");
+    // Past the opening fence.
+    named(&mut harness, NamedKey::ArrowUp);
     named(&mut harness, NamedKey::ArrowUp);
     assert_eq!(state(&harness), "|\n\n```\ncode\n```\n\nlast\n");
     // Up in an ordinary first block does nothing.
@@ -859,7 +863,7 @@ fn formulas_show_their_pictures() {
     }
     let _ = harness.render();
     let texts = shown(&harness);
-    assert_eq!(texts[1], "a + b\n\u{2060}", "{}", state(&harness));
+    assert_eq!(texts[1], "$$\na + b\n$$\n\u{2060}", "{}", state(&harness));
     named(&mut harness, NamedKey::End);
     harness.keyboard_type_chars("+c");
     let _ = harness.render();

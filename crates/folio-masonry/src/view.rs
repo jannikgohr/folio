@@ -160,16 +160,16 @@ impl Shown {
     /// the line. With the caret in the block (`editing`) the source shows
     /// and the picture stands below it. Where the formula has no picture,
     /// `problem` says why and the source shows in any case.
-    pub fn of_formula(latex: &str, editing: bool, problem: Option<&str>) -> Shown {
+    pub fn of_formula(source: &str, latex: &str, editing: bool, problem: Option<&str>) -> Shown {
         let picture = Embed::Math { latex: latex.to_owned(), display: true };
-        let end = latex.len();
+        let end = source.len();
         if !editing && problem.is_none() && !latex.trim().is_empty() {
             let mut shown = Shown { centered: true, ..Shown::default() };
             shown.pictures.push((0, picture));
             shown.push(PICTURE, 0..end, false);
             return shown;
         }
-        let mut shown = Shown::of_plain(latex);
+        let mut shown = Shown::of_plain(source);
         match problem {
             _ if latex.trim().is_empty() => {}
             Some(problem) => {

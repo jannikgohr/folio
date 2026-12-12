@@ -3,9 +3,10 @@
 //!
 //! Every block is one line of the text, or several for code, and the lines
 //! are joined by line breaks. The block with the caret shows its buffer,
-//! every other block the Markdown its buffer would start with. Bullets,
-//! numbers, task boxes and quote bars are not in the text. The view draws
-//! them from each line's [`LineInfo`].
+//! every other block the Markdown its buffer would start with, except that
+//! code and math leave out their fences. Bullets, numbers, task boxes and
+//! quote bars are not in the text. The view draws them from each line's
+//! [`LineInfo`].
 //!
 //! The view tells the projection what the user did to its text. The
 //! projection hands it to the editor and answers with what the view has to
@@ -23,7 +24,7 @@ use std::ops::Range;
 use folio_markdown::{ParsedInline, attr};
 use folio_model::{AttrValue, BlockId, Inline, Node, Position, Schema, TextKind, kind};
 
-use crate::buffer::{BufferSelection, EditorError, read, write};
+use crate::buffer::{BufferSelection, EditorError, Shape, read, write};
 use crate::callout::{self, Callout};
 use crate::editor::{Editor, Selection};
 use crate::input::InputState;
@@ -216,14 +217,7 @@ impl Projection {
         if let Some(buffer) = editor.buffer().filter(|buffer| buffer.block() == &line.block) {
             return buffer.parsed().clone();
         }
-        let text = text_kind(editor.doc().schema(), &line.info.kind);
-        read(
-            &line.text,
-            text != TextKind::Rich,
-            line.info.level.is_some() && text == TextKind::Rich,
-            editor.syntax(),
-        )
-        .1
+        read(&line.text, &inactive_shape(editor.doc().schema(), &line.info), editor.syntax()).1
     }
 
     /// The callout that holds a line, and the line that starts it: the
@@ -487,7 +481,7 @@ impl Projection {
         let text = match text_kind(editor.doc().schema(), &info.kind) {
             TextKind::None => String::new(),
             TextKind::Plain => content.plain_text(),
-            TextKind::Rich => write(&content, false, info.level, editor.syntax()),
+            TextKind::Rich => write(&content, &inactive_shape(editor.doc().schema(), info), editor.syntax()),
         };
         (text, Some(content))
     }
@@ -525,6 +519,16 @@ impl Projection {
             })
         };
         (anchor, head)
+    }
+}
+
+/// How the line of a block without the caret is written. Code and math
+/// show their text without fences.
+fn inactive_shape(schema: &Schema, info: &LineInfo) -> Shape {
+    match (text_kind(schema, &info.kind), info.level) {
+        (TextKind::Rich, Some(level)) => Shape::Heading(level),
+        (TextKind::Rich, None) => Shape::Text,
+        _ => Shape::Plain,
     }
 }
 
