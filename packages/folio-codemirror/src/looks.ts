@@ -378,6 +378,17 @@ export function uncheck(element: HTMLElement) {
 
 const hidden = Decoration.replace({});
 const marker = Decoration.mark({ class: 'cm-folio-marker' });
+const codeSpan = Decoration.mark({ class: 'cm-folio-code-span' });
+
+/** The dollars around the source of a formula in a line, shown pale like
+ *  other markers. Away from the caret a picture covers them. */
+function mathMarkers(view: EditorView, from: number, to: number, ranges: Range<Decoration>[]) {
+  const source = view.state.sliceDoc(from, to);
+  const open = /^\$*/.exec(source)![0].length;
+  const close = /\$*$/.exec(source)![0].length;
+  if (open === 0 || close === 0 || open + close >= source.length) return;
+  ranges.push(marker.range(from, from + open), marker.range(to - close, to));
+}
 
 /** The block shows its fences, since it has the caret. */
 export function fenced(block: { kind: string; active: boolean }) {
@@ -532,6 +543,10 @@ function decorations(
         case 'marker':
           ranges.push(marker.range(decoration.from, decoration.to));
           break;
+        // Code at the caret draws its backticks inside its chip.
+        case 'span':
+          if (decoration.value === 'code') ranges.push(codeSpan.range(decoration.from, decoration.to));
+          break;
         case 'icon': {
           const widget = new CalloutIcon(decoration.value ?? '', decoration.to - decoration.from);
           ranges.push(Decoration.replace({ widget }).range(decoration.from, decoration.to));
@@ -553,6 +568,9 @@ function decorations(
               ? { class: `${look} ${skipped}`, attributes: { spellcheck: 'false' } }
               : { class: look };
             ranges.push(Decoration.mark(spec).range(decoration.from, decoration.to));
+          }
+          if (decoration.look === 'atom' && decoration.value === 'math') {
+            mathMarkers(view, decoration.from, decoration.to, ranges);
           }
           break;
       }
@@ -599,12 +617,13 @@ export const theme = EditorView.baseTheme({
   '.cm-folio-mark-strong': { fontWeight: '700' },
   '.cm-folio-mark-em': { fontStyle: 'italic' },
   '.cm-folio-mark-strike': { textDecoration: 'line-through' },
-  '.cm-folio-mark-code': {
+  '.cm-folio-mark-code, .cm-folio-code-span, .cm-folio-atom-math': {
     fontFamily: 'var(--folio-mono, ui-monospace, monospace)',
     fontSize: '0.9em',
     background: 'var(--folio-code-background, rgba(127, 127, 127, 0.12))',
     borderRadius: '3px'
   },
+  '.cm-folio-code-span .cm-folio-mark-code': { fontSize: '1em', background: 'none', borderRadius: '0' },
   '.cm-folio-mark-link, .cm-folio-atom': {
     color: 'var(--folio-link, #2563eb)',
     textDecoration: 'underline'

@@ -131,6 +131,16 @@ describe('folio in CodeMirror', () => {
     expect(view.contentDOM.querySelector('.cm-folio-fence')).toBeNull();
   });
 
+  it('draws the markers of code and of a formula at the caret inside their chip', () => {
+    const { view } = open('a `b` c $x$');
+    caret(view, 3);
+    expect(view.contentDOM.querySelector('.cm-folio-code-span')?.textContent).toBe('`b`');
+    expect(view.contentDOM.querySelectorAll('.cm-folio-code-span .cm-folio-marker').length).toBe(2);
+    caret(view, 9);
+    const markers = view.contentDOM.querySelectorAll('.cm-folio-atom-math .cm-folio-marker');
+    expect(Array.from(markers, (marker) => marker.textContent)).toEqual(['$', '$']);
+  });
+
   it('shows the fences of the code block at the caret, with its buttons on top', () => {
     const { view } = open('a\n\n```rust\nfn a() {}\n```');
     caret(view, 2);

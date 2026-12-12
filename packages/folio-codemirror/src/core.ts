@@ -59,8 +59,9 @@ export interface CoreCallout {
 export interface CoreDecoration {
   from: number;
   to: number;
-  look: 'hidden' | 'replaced' | 'marker' | 'mark' | 'atom' | 'icon' | 'title' | 'default-title';
-  /** The replacement text, the mark's name, the atom's kind, a callout's
+  look: 'hidden' | 'replaced' | 'marker' | 'span' | 'mark' | 'atom' | 'icon' | 'title' | 'default-title';
+  /** The replacement text, the mark's name for `span` and `mark`, the
+   *  atom's kind, a callout's
    *  icon by its Lucide name or the title a callout without one shows. */
   value?: string;
   /** An atom's attributes, such as an image's `src` or a formula's
