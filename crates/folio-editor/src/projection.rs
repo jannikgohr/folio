@@ -278,6 +278,15 @@ impl Projection {
                 let caret = self.position(editor, first, start);
                 editor.select(&Selection::caret(caret))?;
             }
+            // Code that just opened has fences in its buffer that its line
+            // did not show yet.
+            let (before, after) = match editor.buffer() {
+                Some(buffer) if buffer.is_fenced() && buffer.text() != self.lines[first].text => {
+                    let text = buffer.text();
+                    (text[..buffer.content_start()].to_owned(), text[buffer.content_end()..].to_owned())
+                }
+                _ => (String::new(), String::new()),
+            };
             let unit = self.unit;
             let line = &mut self.lines[first];
             line.text.replace_range(start..end, insert);
@@ -289,8 +298,9 @@ impl Projection {
                 Some(local) if local <= line.len => unit.to_byte(&line.text, local),
                 _ => start + insert.len(),
             };
-            let selection = BufferSelection { anchor: inside(anchor), head: inside(head) };
-            let text = line.text.clone();
+            let selection =
+                BufferSelection { anchor: before.len() + inside(anchor), head: before.len() + inside(head) };
+            let text = format!("{before}{}{after}", line.text);
             editor.apply_input(&InputState { text, selection, composing: None })?;
         } else {
             let selection = Selection {
@@ -503,7 +513,7 @@ impl Projection {
     }
 
     /// The editor's selection as places in the text.
-    fn selection(&self, editor: &Editor) -> (usize, usize) {
+    pub fn selection(&self, editor: &Editor) -> (usize, usize) {
         let (Some(selection), Some(buffer)) = (editor.selection(), editor.buffer()) else { return (0, 0) };
         let starts = self.starts();
         let Some(&head_line) = self.index.get(buffer.block()) else { return (0, 0) };
@@ -813,6 +823,18 @@ mod tests {
         view.typed(&mut editor, &mut projection, " ");
         assert_eq!(view.text, "ax()\n# b");
         assert_eq!(projection.lines()[1].info.level, Some(1));
+    }
+
+    #[test]
+    fn typing_into_code_without_the_caret_keeps_it_code() {
+        let (mut editor, mut projection, mut view) = open("a|\n\n```\nxy\n```");
+        assert_eq!(view.text, "a\nxy");
+        // A drop lands in a line the caret is not in.
+        view.selection = (3, 3);
+        view.typed(&mut editor, &mut projection, "z");
+        assert_eq!(view.text, "a\n```\nxzy\n```");
+        assert_eq!(view.selection, (8, 8));
+        assert_eq!(editor.syntax().export(&editor.doc().tree().to_blocks()), "a\n\n```\nxzy\n```\n");
     }
 
     #[test]
