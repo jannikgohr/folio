@@ -6,8 +6,8 @@
 //! for the view, line by line.
 
 use folio_editor::{
-    Action, Change, Editor, EditorError, Look, Match, Projection, SearchOptions, Syntax, TableAction,
-    TableAxis, TriggerKind, Unit, Update, decorate, slash_items,
+    Action, Change, Editor, EditorError, Look, Match, Projection, SearchOptions, Selection, Syntax,
+    TableAction, TableAxis, TriggerKind, Unit, Update, decorate, slash_items,
 };
 use folio_model::{Affinity, BlockId, Position, StickyPosition, kind};
 use std::collections::BTreeMap;
@@ -386,6 +386,9 @@ impl Session {
 
     /// The block whose line holds a place in the view's text.
     fn block_at(&self, at: usize) -> Option<&folio_editor::Line> {
+        if self.projection.lines().is_empty() {
+            return None;
+        }
         let (index, _) = self.projection.locate(at);
         self.projection.lines().get(index)
     }
@@ -568,12 +571,18 @@ impl Session {
     /// Move the text at `from..to`, such as a picture, to `target`, as one
     /// step for undo. A target inside the text moves nothing.
     pub fn move_text(&mut self, from: usize, to: usize, target: usize) -> Result<ViewUpdate, String> {
+        if self.projection.lines().is_empty() {
+            return Err("the document has no lines yet".to_owned());
+        }
         if (from..=to).contains(&target) {
             return self.select(target, target);
         }
-        let target = self.projection.position_at(&self.editor, target);
-        self.projection.select(&mut self.editor, from, to).map_err(|error| error.to_string())?;
-        let done = self.editor.move_selection_to(&target).map(drop);
+        // The editor selects without the projection, which answers once
+        // for the selection and the move together.
+        let place = |at| self.projection.position_at(&self.editor, at);
+        let (target, selection) = (place(target), Selection { anchor: place(from), head: place(to) });
+        let done =
+            self.editor.select(&selection).and_then(|()| self.editor.move_selection_to(&target)).map(drop);
         self.finish(done)
     }
 
@@ -1027,6 +1036,35 @@ mod tests {
         b.input(0, 0, ">> ", 3, 3).unwrap();
         assert_eq!(b.remote_selection(&presence), Some(SelectionView { anchor: 9, head: 14 }));
         assert_eq!(b.remote_selection(&[0, 1]), None);
+    }
+
+    /// A view's text after it applied every answer since it held the
+    /// session's text.
+    fn follow(text: &mut String, update: &ViewUpdate) {
+        for change in &update.changes {
+            let from = Unit::Utf16.to_byte(text, change.from);
+            let to = Unit::Utf16.to_byte(text, change.to);
+            text.replace_range(from..to, &change.insert);
+        }
+    }
+
+    #[test]
+    fn a_move_answers_with_everything_the_view_has_to_change() {
+        let mut session = Session::open("a\n\n![cat](cat.png) b");
+        let mut view = session.text();
+        follow(&mut view, &session.select(1, 1).unwrap());
+        follow(&mut view, &session.input(1, 1, "&amp;", 6, 6).unwrap());
+        view = session.text();
+        let update = session.move_text(7, 22, 0).unwrap();
+        follow(&mut view, &update);
+        assert_eq!(view, session.text());
+    }
+
+    #[test]
+    fn a_replica_without_content_has_no_handles() {
+        let session = Session::replica();
+        assert_eq!(session.handle(0), None);
+        assert!(!session.can_move_block(0, 0, false));
     }
 
     #[test]
