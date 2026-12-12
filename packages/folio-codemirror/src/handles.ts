@@ -1,0 +1,196 @@
+/**
+ * Block handles: the block under the pointer shows a handle on its left.
+ * A drag moves the block, with what is below it, in front of or behind
+ * another block. A click selects the block's text. The core decides where
+ * a block may go and moves it.
+ */
+import { EditorView, ViewPlugin } from '@codemirror/view';
+import { applyAnswer, type CoreRange, type FolioCore } from './core';
+
+/** Where the lines start, inside the padding of the content. */
+function textLeft(view: EditorView) {
+  const padding = parseFloat(getComputedStyle(view.contentDOM).paddingLeft) || 0;
+  return view.contentDOM.getBoundingClientRect().left + padding;
+}
+
+interface Drag {
+  block: CoreRange;
+  startY: number;
+  moved: boolean;
+  target?: { at: number; after: boolean };
+}
+
+class Handles {
+  handle = document.createElement('div');
+  line = document.createElement('div');
+  block: CoreRange | undefined;
+  drag: Drag | undefined;
+
+  constructor(
+    readonly view: EditorView,
+    readonly core: FolioCore
+  ) {
+    this.handle.className = 'cm-folio-handle';
+    this.handle.setAttribute('aria-hidden', 'true');
+    this.handle.textContent = '⠿';
+    this.line.className = 'cm-folio-drop-line';
+    this.handle.addEventListener('pointerdown', (event) => this.start(event));
+    this.handle.addEventListener('pointermove', (event) => this.move(event));
+    this.handle.addEventListener('pointerup', (event) => this.end(event));
+    this.handle.addEventListener('pointercancel', () => this.cancel());
+    view.dom.addEventListener('mousemove', this.onMove);
+    view.dom.addEventListener('mouseleave', this.onLeave);
+  }
+
+  onMove = (event: MouseEvent) => this.hover(event);
+  onLeave = () => this.leave();
+
+  /** The block whose lines are at a height of the window. */
+  blockAt(y: number): CoreRange | undefined {
+    const content = this.view.contentDOM.getBoundingClientRect();
+    if (y < content.top || y > content.bottom) return undefined;
+    const at = this.view.posAtCoords({ x: content.left + content.width / 2, y }, false);
+    return this.core.handle(at);
+  }
+
+  hover(event: MouseEvent) {
+    if (this.drag || this.handle.contains(event.target as Node | null)) return;
+    const block = this.blockAt(event.clientY);
+    if (block?.from === this.block?.from && block?.to === this.block?.to) return;
+    this.block = block;
+    if (!block) return this.handle.remove();
+    this.view.requestMeasure({
+      read: (view) => {
+        const start = view.coordsAtPos(block.from, 1) ?? view.coordsAtPos(block.from, -1);
+        const frame = view.dom.getBoundingClientRect();
+        const line = view.lineBlockAt(block.from);
+        const left = textLeft(view);
+        return start && { top: start.top - frame.top, height: Math.min(start.bottom - start.top, line.height), left: left - frame.left };
+      },
+      write: (place) => {
+        if (!place || this.block !== block) return;
+        if (!this.handle.isConnected) this.view.dom.appendChild(this.handle);
+        this.handle.style.top = `${place.top + place.height / 2}px`;
+        this.handle.style.left = `${place.left}px`;
+      }
+    });
+  }
+
+  leave() {
+    if (this.drag) return;
+    this.block = undefined;
+    this.handle.remove();
+  }
+
+  start(event: PointerEvent) {
+    if (!this.block || event.button !== 0) return;
+    event.preventDefault();
+    this.handle.setPointerCapture?.(event.pointerId);
+    this.drag = { block: this.block, startY: event.clientY, moved: false };
+  }
+
+  move(event: PointerEvent) {
+    const drag = this.drag;
+    if (!drag) return;
+    if (!drag.moved && Math.abs(event.clientY - drag.startY) < 4) return;
+    drag.moved = true;
+    this.handle.classList.add('cm-folio-dragging');
+    drag.target = this.targetAt(drag.block, event.clientY);
+    this.showLine(drag.target);
+  }
+
+  /** Where a dragged block would go: next to the block nearest to the
+   *  pointer, in front of it or behind it. */
+  targetAt(block: CoreRange, y: number) {
+    const target = this.blockAt(y);
+    if (!target) return undefined;
+    const top = this.view.coordsAtPos(target.from, 1)?.top ?? y;
+    const bottom = this.view.coordsAtPos(target.to, -1)?.bottom ?? y;
+    const after = y > (top + bottom) / 2;
+    return this.core.canMoveBlock(block.from, target.from, after) ? { at: target.from, after } : undefined;
+  }
+
+  showLine(target: Drag['target']) {
+    if (!target) return this.line.remove();
+    const range = this.core.handle(target.at);
+    if (!range) return this.line.remove();
+    const frame = this.view.dom.getBoundingClientRect();
+    const content = this.view.contentDOM.getBoundingClientRect();
+    const left = textLeft(this.view);
+    const edge = target.after
+      ? this.view.coordsAtPos(range.to, -1)?.bottom
+      : this.view.coordsAtPos(range.from, 1)?.top;
+    if (edge === undefined) return this.line.remove();
+    if (!this.line.isConnected) this.view.dom.appendChild(this.line);
+    this.line.style.top = `${edge - frame.top - 1}px`;
+    this.line.style.left = `${left - frame.left}px`;
+    this.line.style.width = `${content.right - left}px`;
+  }
+
+  end(event: PointerEvent) {
+    const drag = this.drag;
+    if (!drag) return;
+    this.cancel();
+    if (drag.moved) {
+      const target = this.targetAt(drag.block, event.clientY);
+      if (target) applyAnswer(this.view, this.core.moveBlock(drag.block.from, target.at, target.after));
+    } else {
+      applyAnswer(this.view, this.core.selectBlock(drag.block.from));
+      this.view.focus();
+    }
+    this.block = undefined;
+    this.handle.remove();
+  }
+
+  cancel() {
+    this.drag = undefined;
+    this.handle.classList.remove('cm-folio-dragging');
+    this.line.remove();
+  }
+
+  update() {
+    if (!this.drag && this.block) {
+      this.block = undefined;
+      this.handle.remove();
+    }
+  }
+
+  destroy() {
+    this.view.dom.removeEventListener('mousemove', this.onMove);
+    this.view.dom.removeEventListener('mouseleave', this.onLeave);
+    this.handle.remove();
+    this.line.remove();
+  }
+}
+
+export function handles(core: FolioCore) {
+  return [
+    ViewPlugin.define((view) => new Handles(view, core)),
+    handleTheme
+  ];
+}
+
+const handleTheme = EditorView.baseTheme({
+  '.cm-folio-handle': {
+    position: 'absolute',
+    zIndex: '10',
+    transform: 'translate(calc(-100% - 2px), -50%)',
+    padding: '0 2px',
+    lineHeight: '1.2',
+    fontSize: '14px',
+    color: 'var(--folio-handle, rgba(127, 127, 127, 0.7))',
+    cursor: 'grab',
+    userSelect: 'none',
+    touchAction: 'none',
+    borderRadius: '4px'
+  },
+  '.cm-folio-handle:hover': { background: 'var(--folio-highlight, rgba(37, 99, 235, 0.12))' },
+  '.cm-folio-handle.cm-folio-dragging': { cursor: 'grabbing' },
+  '.cm-folio-drop-line': {
+    position: 'absolute',
+    zIndex: '10',
+    height: '2px',
+    background: 'var(--folio-accent, #2563eb)',
+    pointerEvents: 'none'
+  }
+});

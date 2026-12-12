@@ -1,0 +1,139 @@
+/**
+ * Menus, toolbars and bars as surfaces. The editor works out what a
+ * surface shows and what its buttons do. A surface only draws: the
+ * package has plain defaults, and a host such as mindstream-notes hands in
+ * its own to draw them with its components.
+ */
+import type { EditorView } from '@codemirror/view';
+
+/** Where a surface stands: a rectangle in the coordinates of the window,
+ *  such as the caret or the selection. */
+export interface Anchor {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+/** Draws one kind of surface. `update` gets `null` when the surface
+ *  closes. */
+export interface Surface<State, Actions> {
+  update(state: State | null, actions: Actions, view: EditorView): void;
+  destroy?(): void;
+}
+
+export type CompletionKind = 'wikilink' | 'mention' | 'slash';
+
+/** An item a host offers for `[[`, `@` or `/`. Picking it puts its
+ *  Markdown in the place of the trigger. */
+export interface CompletionItem {
+  label: string;
+  /** A second line, such as a note's folder. */
+  detail?: string;
+  markdown: string;
+}
+
+export interface CompletionState {
+  kind: CompletionKind;
+  query: string;
+  items: { label: string; detail?: string }[];
+  /** The item Enter picks. */
+  highlight: number;
+  anchor: Anchor;
+}
+
+export interface CompletionActions {
+  pick(index: number): void;
+  highlight(index: number): void;
+  dismiss(): void;
+}
+
+export interface ToolbarButton {
+  /** The mark it toggles: `strong`, `em`, `strike`, `code` or `link`. */
+  mark: string;
+  label: string;
+  /** All of the selection has the mark. */
+  active: boolean;
+}
+
+export interface ToolbarState {
+  buttons: ToolbarButton[];
+  anchor: Anchor;
+}
+
+export interface ToolbarActions {
+  /** Toggle a mark, or open the link popover for `link`. */
+  press(mark: string): void;
+}
+
+export interface LinkState {
+  /** The address the link has now, empty for a new link. */
+  href: string;
+  /** There is a link already, so it can be taken away. */
+  existing: boolean;
+  anchor: Anchor;
+}
+
+export interface LinkActions {
+  apply(href: string): void;
+  remove(): void;
+  cancel(): void;
+}
+
+export interface FindOptions {
+  caseSensitive: boolean;
+  wholeWord: boolean;
+  regex: boolean;
+  preserveCase: boolean;
+}
+
+export interface FindState {
+  query: string;
+  replacement: string;
+  options: FindOptions;
+  matches: number;
+  /** The index of the current match, if any. */
+  current?: number;
+}
+
+export interface FindActions {
+  search(query: string): void;
+  setReplacement(replacement: string): void;
+  setOptions(options: Partial<FindOptions>): void;
+  step(forward: boolean): void;
+  replace(): void;
+  replaceAll(): void;
+  close(): void;
+}
+
+export interface TableMenuState {
+  axis: 'row' | 'column';
+  items: { action: string; label: string }[];
+  anchor: Anchor;
+}
+
+export interface TableMenuActions {
+  run(action: string): void;
+  close(): void;
+}
+
+/** The surfaces of an editor. A host replaces any of them. */
+export interface FolioSurfaces {
+  completion: Surface<CompletionState, CompletionActions>;
+  toolbar: Surface<ToolbarState, ToolbarActions>;
+  link: Surface<LinkState, LinkActions>;
+  find: Surface<FindState, FindActions>;
+  tableMenu: Surface<TableMenuState, TableMenuActions>;
+}
+
+export function anchorOf(view: EditorView, from: number, to = from): Anchor | null {
+  const start = view.coordsAtPos(from, 1);
+  const end = to === from ? start : view.coordsAtPos(to, -1);
+  if (!start || !end) return null;
+  return {
+    left: Math.min(start.left, end.left),
+    right: Math.max(start.right, end.right),
+    top: Math.min(start.top, end.top),
+    bottom: Math.max(start.bottom, end.bottom)
+  };
+}

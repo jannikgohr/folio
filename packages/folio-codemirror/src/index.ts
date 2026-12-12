@@ -10,11 +10,18 @@ import { EditorState, Prec, type Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { applyAnswer, type FolioCore, handOver } from './core';
 import { type FolioHost, withDefaults } from './host';
+import { defaultSurfaces, surfaceTheme } from './defaults';
+import { handles } from './handles';
 import { looks, theme, widgets } from './looks';
+import { menus, menuTheme } from './menus';
+import type { FolioSurfaces } from './surface';
 
 export * from './core';
+export { defaultSurfaces } from './defaults';
 export type { FolioHost, HighlightSpan } from './host';
 export { redraw } from './looks';
+export { openFind, openLink } from './menus';
+export type * from './surface';
 
 function run(core: FolioCore, name: string) {
   return (view: EditorView) => {
@@ -38,9 +45,32 @@ function keys(core: FolioCore) {
       { key: 'Mod-Shift-z', run: run(core, 'redo') },
       { key: 'Mod-b', run: run(core, 'strong') },
       { key: 'Mod-i', run: run(core, 'em') },
-      { key: 'Mod-e', run: run(core, 'code') }
+      { key: 'Mod-e', run: run(core, 'code') },
+      { key: 'Mod-Shift-x', run: run(core, 'strike') },
+      { key: 'Mod-Enter', run: run(core, 'exit') },
+      { key: 'Mod-Shift-Enter', run: run(core, 'open_above') },
+      { key: 'Mod-ArrowUp', run: run(core, 'move_up') },
+      { key: 'Mod-ArrowDown', run: run(core, 'move_down') },
+      { key: 'ArrowDown', run: (view) => leave(core, view, true) },
+      { key: 'ArrowUp', run: (view) => leave(core, view, false) }
     ])
   );
+}
+
+/** Blocks that Enter does not leave. */
+const closed = new Set(['code_block', 'math', 'table_cell']);
+
+/** Down on the last line of a document that ends in code, math or a
+ *  table starts a paragraph behind it, and Up on the first line of one
+ *  that starts with it a paragraph in front. */
+function leave(core: FolioCore, view: EditorView, down: boolean) {
+  const { empty, head } = view.state.selection.main;
+  const line = view.state.doc.lineAt(head);
+  if (!empty || line.number !== (down ? view.state.doc.lines : 1)) return false;
+  const block = core.view(head, head).blocks.find((block) => block.from <= head && head <= block.to);
+  if (!block || !closed.has(block.kind)) return false;
+  applyAnswer(view, core.command(down ? 'exit' : 'open_above'));
+  return true;
 }
 
 /** The clipboard carries Markdown, read and written by the core. */
@@ -71,6 +101,9 @@ export interface FolioOptions {
   /** What the editor asks its host for. Without it the package's defaults
    *  draw math, diagrams and code. */
   host?: FolioHost;
+  /** Surfaces to draw menus, the toolbar, the link popover and the find
+   *  bar with, in place of the plain ones. */
+  surfaces?: Partial<FolioSurfaces>;
   /** After every change, check that the view holds the core's text. For
    *  development and tests: it reads the whole document. */
   check?: boolean;
@@ -79,14 +112,19 @@ export interface FolioOptions {
 /** The extensions that make a CodeMirror editor show and edit `core`. */
 export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
   const host = withDefaults(options.host ?? {});
+  const surfaces = { ...defaultSurfaces(), ...options.surfaces };
   return [
     handOver(core),
+    menus(core, host, surfaces),
+    handles(core),
     keys(core),
     clipboard(core),
     looks(core, host),
     widgets(core, host),
     EditorView.lineWrapping,
     theme,
+    surfaceTheme,
+    menuTheme,
     options.check
       ? EditorView.updateListener.of((update) => {
           if (update.docChanged && !core.holds(update.state.doc.toString())) {

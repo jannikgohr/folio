@@ -1,0 +1,143 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { EditorView } from '@codemirror/view';
+import { afterEach, describe, expect, it } from 'vitest';
+import { FolioEditor, initSync } from '../wasm/folio_web.js';
+import {
+  applyAnswer,
+  type CompletionActions,
+  type CompletionState,
+  type FindActions,
+  type FindState,
+  type FolioHost,
+  folioState,
+  type LinkActions,
+  type LinkState,
+  openFind,
+  openLink,
+  type Surface,
+  type ToolbarActions,
+  type ToolbarState
+} from './index';
+
+initSync({ module: readFileSync(resolve(__dirname, '../wasm/folio_web_bg.wasm')) });
+
+const views: EditorView[] = [];
+afterEach(() => views.splice(0).forEach((view) => view.destroy()));
+
+/** A surface that keeps what it was last shown and lets a test wait for
+ *  the next time it is shown. */
+class Recorder<State, Actions> implements Surface<State, Actions> {
+  state: State | null = null;
+  actions!: Actions;
+  waiting: { test: (state: State) => boolean; resolve: (state: State) => void }[] = [];
+  update(state: State | null, actions: Actions) {
+    this.state = state;
+    this.actions = actions;
+    if (!state) return;
+    this.waiting = this.waiting.filter(({ test, resolve }) => !(test(state) && (resolve(state), true)));
+  }
+  /** The next state that is shown. */
+  shown(test: (state: State) => boolean = () => true): Promise<State> {
+    return new Promise((resolve) => this.waiting.push({ test, resolve }));
+  }
+}
+
+function open(markdown: string, host: FolioHost = {}) {
+  const surfaces = {
+    completion: new Recorder<CompletionState, CompletionActions>(),
+    toolbar: new Recorder<ToolbarState, ToolbarActions>(),
+    link: new Recorder<LinkState, LinkActions>(),
+    find: new Recorder<FindState, FindActions>()
+  };
+  const core = new FolioEditor(markdown);
+  const view = new EditorView({
+    state: folioState(core, { check: true, host, surfaces }),
+    parent: document.body
+  });
+  views.push(view);
+  // happy-dom reports selection changes of a focused editor in the middle
+  // of an update, which CodeMirror refuses, so the focus is only pretended.
+  Object.defineProperty(view, 'hasFocus', { get: () => true });
+  return { core, view, surfaces };
+}
+
+function type(view: EditorView, text: string) {
+  const { from, to } = view.state.selection.main;
+  view.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, userEvent: 'input.type' });
+}
+
+function key(view: EditorView, name: string) {
+  view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+}
+
+describe('menus', () => {
+  it('offer the slash commands and run the picked one', async () => {
+    const { core, view, surfaces } = open('a');
+    view.dispatch({ selection: { anchor: 1 } });
+    applyAnswer(view, core.command('enter'));
+    const shown = surfaces.completion.shown();
+    type(view, '/h');
+    const state = await shown;
+    expect(state.kind).toBe('slash');
+    expect(state.items.map((item) => item.label)).toContain('Heading 2');
+    const next = surfaces.completion.shown();
+    key(view, 'ArrowDown');
+    expect((await next).highlight).toBe(1);
+    key(view, 'Enter');
+    expect(core.markdown()).toBe('a\n\n##\n');
+    expect(surfaces.completion.state).toBeNull();
+  });
+
+  it('ask the host for notes and put the picked one in', async () => {
+    const host: FolioHost = {
+      complete: async (kind, query) => (kind === 'wikilink' ? [{ label: `${query}ote`, markdown: `[[${query}ote]]` }] : [])
+    };
+    const { core, view, surfaces } = open('see', host);
+    view.dispatch({ selection: { anchor: 3 } });
+    type(view, ' ');
+    const shown = surfaces.completion.shown((state) => state.items.length > 0);
+    type(view, '[[N');
+    const state = await shown;
+    expect(state.items[0].label).toBe('Note');
+    surfaces.completion.actions.pick(0);
+    expect(core.markdown()).toBe('see [[Note]]\n');
+  });
+
+  it('show the toolbar for a selection and toggle a mark', async () => {
+    const { core, view, surfaces } = open('a word here');
+    const shown = surfaces.toolbar.shown();
+    view.dispatch({ selection: { anchor: 2, head: 6 } });
+    const state = await shown;
+    expect(state.buttons.map((button) => button.mark)).toEqual(['strong', 'em', 'strike', 'code', 'link']);
+    surfaces.toolbar.actions.press('strong');
+    expect(core.markdown()).toBe('a **word** here\n');
+  });
+
+  it('make the selection a link through the popover', async () => {
+    const { core, view, surfaces } = open('a word here');
+    applyAnswer(view, core.select(2, 6));
+    const shown = surfaces.link.shown();
+    expect(openLink(view)).toBe(true);
+    expect((await shown).existing).toBe(false);
+    surfaces.link.actions.apply('https://example.com');
+    expect(core.markdown()).toBe('a [word](https://example.com) here\n');
+  });
+
+  it('find, step through and replace matches', () => {
+    const { core, view, surfaces } = open('a cat\n\nanother cat and a cat');
+    openFind(view);
+    surfaces.find.actions.search('cat');
+    expect(surfaces.find.state).toMatchObject({ matches: 3, current: 0 });
+    expect(view.contentDOM.querySelectorAll('.cm-folio-match').length).toBe(3);
+    surfaces.find.actions.step(true);
+    expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe('cat');
+    surfaces.find.actions.setReplacement('dog');
+    surfaces.find.actions.replace();
+    expect(core.markdown()).toBe('a dog\n\nanother cat and a cat\n');
+    surfaces.find.actions.replaceAll();
+    expect(core.markdown()).toBe('a dog\n\nanother dog and a dog\n');
+    surfaces.find.actions.close();
+    expect(surfaces.find.state).toBeNull();
+  });
+});

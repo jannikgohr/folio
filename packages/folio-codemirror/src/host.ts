@@ -4,6 +4,8 @@
  * with an empty host.
  */
 
+import type { CompletionItem, CompletionKind } from './surface';
+
 /** A stretch of code and the classes that color it. */
 export interface HighlightSpan {
   from: number;
@@ -12,6 +14,12 @@ export interface HighlightSpan {
 }
 
 export interface FolioHost {
+  /** What `[[` and `@` offer for a query, and the host's own items for
+   *  `/`, which follow the built-in ones. */
+  complete?(kind: CompletionKind, query: string): CompletionItem[] | Promise<CompletionItem[]>;
+  /** Open a link the user followed with Ctrl or Cmd and a click. By
+   *  default it opens in a new tab. */
+  openLink?(href: string): void;
   /** The URL that shows the picture of an image's `src`, or `undefined`
    *  to show the image as text. By default a `src` with a scheme or a
    *  leading slash is its own URL. */
@@ -32,6 +40,8 @@ export interface FolioHost {
  *  Each loads when a note first needs it. */
 export function withDefaults(host: FolioHost): Required<FolioHost> {
   return {
+    complete: host.complete ?? (() => []),
+    openLink: host.openLink ?? ((href) => void window.open(href, '_blank', 'noopener')),
     imageUrl: host.imageUrl ?? ownUrl,
     highlight: host.highlight ?? lezerHighlight,
     renderMath: host.renderMath ?? katexMath,
