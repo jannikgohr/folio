@@ -115,6 +115,7 @@ export interface FolioCore {
   toggleTask(at: number): CoreUpdate;
   setCodeInfo(at: number, info: string): CoreUpdate;
   copy(): string;
+  selection(): { anchor: number; head: number };
   view(from: number, to: number): CoreView;
   widgets(): CoreWidget[];
   holds(text: string): boolean;

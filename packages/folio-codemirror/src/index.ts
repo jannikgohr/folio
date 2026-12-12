@@ -184,6 +184,7 @@ export function folioState(
 ): EditorState {
   return EditorState.create({
     doc: core.text(),
+    selection: core.selection(),
     extensions: [folio(core, options), extensions]
   });
 }
