@@ -416,6 +416,9 @@ export const theme = EditorView.baseTheme({
     overflowX: 'auto'
   },
   '.cm-folio-diagram svg': { maxWidth: '100%', height: 'auto' },
+  // pele colors diagrams through these. Its surfaces and backgrounds are
+  // the host's to set for a dark theme.
+  '.cm-folio-diagram': { '--pele-fg': 'currentColor', '--pele-line': 'currentColor' },
   '.cm-folio-preview': {
     borderTop: '1px dashed var(--folio-rule, rgba(127, 127, 127, 0.35))',
     cursor: 'default'

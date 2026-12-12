@@ -126,7 +126,7 @@ export interface FolioCore {
 export const fromCore = Annotation.define<boolean>();
 
 /** The transactions that bring a view to what the core answered. */
-function specsFor(update: CoreUpdate): TransactionSpec[] {
+function specsFor(update: CoreUpdate, scroll: boolean): TransactionSpec[] {
   const specs: TransactionSpec[] = update.changes.map((changes, index) => ({
     changes,
     sequential: index > 0
@@ -134,16 +134,17 @@ function specsFor(update: CoreUpdate): TransactionSpec[] {
   specs.push({
     selection: { anchor: update.anchor, head: update.head },
     sequential: specs.length > 0,
-    scrollIntoView: true
+    scrollIntoView: scroll
   });
   specs[0] = { ...specs[0], annotations: fromCore.of(true) };
   return specs;
 }
 
 /** Show what the core answered to a call made outside a transaction: a
- *  command, a paste or an update from another replica. */
-export function applyAnswer(view: EditorView, update: CoreUpdate) {
-  view.dispatch(...specsFor(update));
+ *  command, a paste or an update from another replica. An update from
+ *  another replica should not `scroll` to the caret. */
+export function applyAnswer(view: EditorView, update: CoreUpdate, scroll = true) {
+  view.dispatch(...specsFor(update, scroll));
 }
 
 /** Hands every change and selection of the user to the core and appends

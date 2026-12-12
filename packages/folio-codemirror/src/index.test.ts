@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { EditorView } from '@codemirror/view';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
-import { applyAnswer, type FolioHost, folioState, setPeers } from './index';
+import { applyAnswer, createFolio, type FolioHost, folioState, setPeers } from './index';
 
 initSync({ module: readFileSync(resolve(__dirname, '../wasm/folio_web_bg.wasm')) });
 
@@ -181,5 +181,21 @@ describe('folio in CodeMirror', () => {
     caret(right, 0);
     type(right, 'oh, ');
     expect(right.contentDOM.querySelector('.cm-folio-peer-selection')?.textContent).toBe('world');
+  });
+
+  it('makes an editor in one call and tells local changes from remote ones', async () => {
+    const changes: boolean[] = [];
+    const one = await createFolio({ parent: document.body, markdown: 'one', onChange: (local) => changes.push(local) });
+    const two = await createFolio({ parent: document.body });
+    two.applyUpdate(one.encodeUpdate());
+    expect(two.markdown()).toBe('one\n');
+    caret(one.view, 3);
+    type(one.view, '!');
+    two.applyUpdate(one.encodeUpdate(two.stateVector()));
+    one.applyUpdate(two.encodeUpdate(one.stateVector()));
+    expect(changes).toEqual([true]);
+    expect(two.view.state.doc.toString()).toBe('one!');
+    one.destroy();
+    two.destroy();
   });
 });

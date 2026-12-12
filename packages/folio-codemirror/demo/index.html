@@ -3,24 +3,98 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Folio in CodeMirror</title>
+    <title>Folio web demo</title>
+    <link rel="icon" href="data:," />
     <style>
+      :root {
+        color-scheme: light dark;
+        --page: #f6f6f4;
+        --paper: #fff;
+        --text: #1b1b1b;
+        --muted: #6b6b6b;
+        --line: #deded9;
+        --folio-surface: #fff;
+        --folio-link: #2563eb;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --page: #161616;
+          --paper: #1f1f1f;
+          --text: #e8e8e6;
+          --muted: #9a9a96;
+          --line: #353533;
+          --folio-surface: #262626;
+          --folio-link: #7aa2ff;
+          --folio-code-background: rgba(255, 255, 255, 0.06);
+          --folio-token-keyword: #c4a5ff;
+          --folio-token-string: #8fd694;
+          --folio-token-comment: #8b8b87;
+          --folio-token-number: #f0b37e;
+          --folio-token-type: #6fd3e8;
+          --folio-token-name: #8ab4ff;
+          --pele-bg: #1f1f1f;
+          --pele-surface: #2b2b2b;
+          --pele-surface-alt: #353535;
+          --pele-border: #6a6a66;
+          --pele-muted: #9a9a96;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
       body {
         margin: 0;
         font: 16px/1.5 system-ui, sans-serif;
-        background: #fff;
-        color: #111;
+        background: var(--page);
+        color: var(--text);
+      }
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 8px 16px;
+        padding: 16px 16px 0;
+        max-width: 1400px;
+        margin: 0 auto;
+      }
+      header h1 {
+        margin: 0;
+        font-size: 1.25rem;
+      }
+      header p {
+        margin: 0;
+        color: var(--muted);
+        flex: 1 1 24em;
+      }
+      nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        font-size: 0.9rem;
+      }
+      nav a {
+        color: var(--folio-link);
+      }
+      #status {
+        color: var(--muted);
+        font-size: 0.85rem;
       }
       main {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
         gap: 16px;
         padding: 16px;
+        max-width: 1400px;
+        margin: 0 auto;
       }
       .pane {
-        border: 1px solid #ddd;
-        border-radius: 6px;
-        min-height: 60vh;
+        background: var(--paper);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        min-height: 70vh;
+      }
+      .pane:empty {
+        display: none;
       }
       .pane .cm-editor {
         height: 100%;
@@ -30,18 +104,78 @@
       }
       .pane .cm-scroller {
         font-family: inherit;
+        line-height: 1.6;
       }
       /* The left padding is room for the block handles. */
       .pane .cm-content {
-        padding: 12px 16px 12px 28px;
+        padding: 16px 20px 24px 32px;
+      }
+      .pane .cm-cursor {
+        border-left-color: var(--text);
+      }
+      details {
+        max-width: 1400px;
+        margin: 0 auto;
+        padding: 0 16px 24px;
+        font-size: 0.9rem;
+      }
+      details pre {
+        background: var(--paper);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 12px 16px;
+        overflow-x: auto;
+        white-space: pre-wrap;
+      }
+      kbd {
+        font: 0.85em ui-monospace, monospace;
+        border: 1px solid var(--line);
+        border-radius: 3px;
+        padding: 0 3px;
+      }
+      ul.keys {
+        columns: 2 18em;
+        padding-left: 1.2em;
       }
     </style>
   </head>
   <body>
+    <header>
+      <h1>Folio</h1>
+      <p>
+        A Markdown editor whose core runs as Wasm. Both panes are copies of one note: what you do in one
+        shows in the other, with its caret.
+      </p>
+      <nav>
+        <a href="?">Two copies</a>
+        <a href="?single">One copy</a>
+        <a href="?large&amp;single">A 1 MB note</a>
+        <span id="status" role="status">Loading</span>
+      </nav>
+    </header>
     <main>
       <div class="pane" id="left"></div>
       <div class="pane" id="right"></div>
     </main>
+    <details>
+      <summary>Keys</summary>
+      <ul class="keys">
+        <li><kbd>/</kbd> at the start of a line: turn it into another block</li>
+        <li><kbd>[[</kbd> a note, <kbd>@</kbd> a person</li>
+        <li><kbd>Ctrl</kbd>+<kbd>B</kbd>, <kbd>I</kbd>, <kbd>E</kbd>, <kbd>Shift</kbd>+<kbd>X</kbd>: bold, italic, code, strike</li>
+        <li><kbd>Ctrl</kbd>+<kbd>K</kbd>: link, <kbd>Ctrl</kbd>+click: follow it</li>
+        <li><kbd>Ctrl</kbd>+<kbd>F</kbd>: find and replace</li>
+        <li><kbd>Tab</kbd>, <kbd>Shift</kbd>+<kbd>Tab</kbd>: indent a list item, or the next cell</li>
+        <li><kbd>Ctrl</kbd>+<kbd>↑</kbd>, <kbd>↓</kbd>: move a block, or drag its handle</li>
+        <li><kbd>Ctrl</kbd>+<kbd>Enter</kbd>: leave a code block or a table</li>
+        <li><kbd>```</kbd> and <kbd>Enter</kbd>: code, <kbd>$$</kbd> and <kbd>Enter</kbd>: math</li>
+        <li>Paste or drop a picture to put it in</li>
+      </ul>
+    </details>
+    <details>
+      <summary>Markdown</summary>
+      <pre id="markdown"></pre>
+    </details>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>

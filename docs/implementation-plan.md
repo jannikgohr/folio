@@ -181,10 +181,14 @@ Still open: the app's real webviews on Windows, macOS, Linux and Android, real d
 
 ### Slice 2: the rest of the editor
 
-- Tables as a block widget with an editor per cell
-- Images with paste, dropped files and dragging to move them, math, code highlighting, Mermaid
-- Slash menu, completion, selection toolbar, link popover, find bar, block handles, drawn by mindstream
-- Remote cursors and presence
+- Tables as a block widget with an editor per cell (done: the cell with the caret has an editor, the others are drawn. Arrows, Tab and Enter move between cells and out of the table. Buttons at the active row and column open their menus)
+- Images with paste, dropped files and dragging to move them, math, code highlighting, Mermaid (done: the host's `storeFile` keeps pictures. A dragged picture or selection moves as one undo step. KaTeX draws math, pele draws Mermaid, and CodeMirror's language parsers color code)
+- Slash menu, completion, selection toolbar, link popover, find bar, block handles, drawn by mindstream (done: each draws through a surface a host can replace, with plain ones in the package)
+- Remote cursors and presence (done: a selection travels as sticky bytes through the host, and `setPeers` shows each peer's caret, name and selection)
+
+Status: built, and tried in headless Chromium, Firefox and WebKit and in happy-dom. `createFolio` makes an editor in one call, and the demo shows two replicas of a note with each other's carets. `pnpm build:demo` makes a static build for GitHub Pages. Not tried yet: mindstream's own surfaces and awareness, touch on tables and handles, and screen readers in tables. Open: dragging a table row or column, an image's width, and a language picker for code blocks.
+
+Typing on a divider used to leave the text in the block's buffer, where the document could not keep it. It now starts a paragraph behind the divider.
 
 ### Slice 3: mindstream integration
 
