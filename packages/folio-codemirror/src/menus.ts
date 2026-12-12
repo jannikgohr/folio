@@ -7,6 +7,7 @@ import { type Extension, Facet, Prec, type Range } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, keymap } from '@codemirror/view';
 import { applyAnswer, type CoreRange, type CoreTrigger, type CoreUpdate, type FolioCore } from './core';
 import type { FolioHost } from './host';
+import { slashIcons } from './icons';
 import {
   type Anchor,
   anchorOf,
@@ -25,6 +26,7 @@ import {
 interface Entry {
   label: string;
   detail?: string;
+  icon?: string;
   run(): CoreUpdate;
 }
 
@@ -82,7 +84,11 @@ class Completion {
     const request = ++this.request;
     const builtIn: Entry[] =
       trigger.kind === 'slash'
-        ? this.core.slashItems(trigger.query).map((label) => ({ label, run: () => this.core.commitSlash(label) }))
+        ? this.core.slashItems(trigger.query).map((label) => ({
+            label,
+            icon: slashIcons[label],
+            run: () => this.core.commitSlash(label)
+          }))
         : [];
     const offered = this.host.complete(trigger.kind, trigger.query);
     const take = (items: Awaited<typeof offered>) => {
@@ -92,6 +98,7 @@ class Completion {
         ...items.map((item) => ({
           label: item.label,
           detail: item.detail,
+          icon: item.icon,
           run: () => this.core.commitTrigger(item.markdown)
         }))
       ];
@@ -114,7 +121,7 @@ class Completion {
       const state: CompletionState = {
         kind: trigger.kind,
         query: trigger.query,
-        items: entries.map(({ label, detail }) => ({ label, detail })),
+        items: entries.map(({ label, detail, icon }) => ({ label, detail, icon })),
         highlight: this.highlight,
         anchor
       };

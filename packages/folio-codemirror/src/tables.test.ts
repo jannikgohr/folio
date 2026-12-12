@@ -80,6 +80,7 @@ describe('tables', () => {
     await settled();
     (view.dom.querySelector('.cm-folio-table-row') as HTMLElement).click();
     expect(tableMenu.state?.items.map((item) => item.action)).toContain('DeleteRow');
+    expect(tableMenu.state?.items.find((item) => item.action === 'InsertRowAbove')?.icon).toBe('between-horizontal-start');
     tableMenu.actions.run('InsertRowAbove');
     expect(core.markdown()).toBe('| a | **b** |\n| --- | ---: |\n|  |  |\n| c | d |\n');
     expect(tableMenu.state).toBeNull();

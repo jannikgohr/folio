@@ -9,6 +9,7 @@ import { Annotation, EditorState, Prec, type TransactionSpec } from '@codemirror
 import { EditorView, keymap, WidgetType } from '@codemirror/view';
 import { applyAnswer, type CoreDecoration, type CoreUpdate, fromCore, type FolioCore } from './core';
 import type { FolioHost } from './host';
+import { icon, tableIcons } from './icons';
 import { looks, theme } from './looks';
 import { type FolioSurfaces, subViews, type TableMenuActions } from './surface';
 
@@ -220,7 +221,7 @@ export class TableWidget extends WidgetType {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = `cm-folio-table-control cm-folio-table-${axis}`;
-      button.textContent = axis === 'row' ? '⋮' : '⋯';
+      button.append(icon(axis === 'row' ? 'grip-vertical' : 'grip-horizontal')!);
       button.title = axis === 'row' ? 'Row' : 'Column';
       button.setAttribute('aria-label', button.title);
       button.addEventListener('mousedown', (event) => event.preventDefault());
@@ -241,7 +242,8 @@ export class TableWidget extends WidgetType {
     };
     const rect = button.getBoundingClientRect();
     const anchor = { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
-    surfaces.tableMenu.update({ axis, items: core.tableActions(axis), anchor }, actions, view);
+    const items = core.tableActions(axis).map((item) => ({ ...item, icon: tableIcons[item.action] }));
+    surfaces.tableMenu.update({ axis, items, anchor }, actions, view);
     const close = (event: Event) => {
       if (event.target instanceof Node && (button.contains(event.target) || event.target === button)) return;
       document.removeEventListener('mousedown', close, true);
@@ -552,7 +554,7 @@ class CellEditor {
 }
 
 export const tableTheme = EditorView.baseTheme({
-  '.cm-folio-table-wrap': { padding: '14px 0 4px 20px', overflowX: 'auto' },
+  '.cm-folio-table-wrap': { padding: '24px 0 4px 24px', overflowX: 'auto' },
   '.cm-folio-table': { borderCollapse: 'collapse', minWidth: '50%' },
   '.cm-folio-cell': {
     position: 'relative',
@@ -570,19 +572,26 @@ export const tableTheme = EditorView.baseTheme({
   '.cm-folio-cell .cm-content': { padding: '0' },
   '.cm-folio-cell .cm-line': { padding: '0' },
   '.cm-folio-cell .cm-scroller': { fontFamily: 'inherit', lineHeight: 'inherit' },
+  // A control sits outside the table, next to its row or above its
+  // column, in the padding of the table's box.
   '.cm-folio-table-control': {
     position: 'absolute',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '18px',
+    height: '18px',
+    padding: '0',
     border: '1px solid var(--folio-border, rgba(127, 127, 127, 0.35))',
     background: 'var(--folio-surface, #fff)',
     color: 'inherit',
     borderRadius: '4px',
-    fontSize: '11px',
-    lineHeight: '1',
-    padding: '2px 4px',
     cursor: 'pointer',
     zIndex: '5'
   },
-  '.cm-folio-table-row': { left: '-14px', top: '50%', transform: 'translate(-50%, -50%)' },
-  '.cm-folio-table-column': { top: '-10px', left: '50%', transform: 'translate(-50%, -50%)' }
+  '.cm-folio-table-control:hover': { background: 'var(--folio-highlight, rgba(37, 99, 235, 0.12))' },
+  '.cm-folio-table-control .cm-folio-icon': { width: '14px', height: '14px' },
+  '.cm-folio-table-row': { left: '-3px', top: '50%', transform: 'translate(-100%, -50%)' },
+  '.cm-folio-table-column': { top: '-3px', left: '50%', transform: 'translate(-50%, -100%)' }
 });
 
