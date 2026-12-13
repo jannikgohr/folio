@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc 630ba81be745f49962ef170ed3b7d92eef42451329490b77a84898b94b59be28 # shrinks to start = "***<_", steps = [Type(Ours, Stroke { at: Index(9223372036854775808), delete: 2, text: "" })]
 cc 3dd98e966f9ada5aaf62f0dcc99f383f1bc34053dac3042c4429b6d167f0118b # shrinks to start = "<*" and ten steps of <em> tags typed and deleted on both sides, after which the line is a divider that stores text
+cc cb38fec319409e71b23b29c1519eb9f02b0d7bbd0ac6e0b63ed552e40f0c9fd0 # shrinks to start = "<", steps = [Type(Theirs, Stroke { at: Index(0), delete: 1, text: "" }), Format(Ours, Format { at: Index(0), len: 1, name: "strong" }), Type(Ours, Stroke { at: Index(6148914691236517206), delete: 0, text: "<em>" }), Type(Theirs, Stroke { at: Index(0), delete: 0, text: "/" })]

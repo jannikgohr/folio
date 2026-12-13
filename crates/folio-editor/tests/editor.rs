@@ -31,6 +31,23 @@ fn sync(a: &mut Editor, b: &mut Editor) {
     a.apply_update(&to_a).unwrap();
 }
 
+/// Hand each side the updates the other made since the last call, the way
+/// hosts sync once both share updates.
+fn deliver(a: &mut Editor, b: &mut Editor) {
+    loop {
+        let (to_b, to_a) = (a.doc().take_updates(), b.doc().take_updates());
+        if to_b.is_empty() && to_a.is_empty() {
+            return;
+        }
+        for update in to_b {
+            b.apply_update(&update).unwrap();
+        }
+        for update in to_a {
+            a.apply_update(&update).unwrap();
+        }
+    }
+}
+
 fn text(editor: &Editor) -> &str {
     editor.buffer().expect("a block has the caret").text()
 }
@@ -538,13 +555,15 @@ fn run(steps: &[Step], start: &str) -> Result<(Editor, BlockId), TestCaseError> 
     let (mut ours, mut theirs) = (editor(1), editor(2));
     let block = paragraph(&mut ours, start);
     sync(&mut ours, &mut theirs);
+    ours.doc().share_updates();
+    theirs.doc().share_updates();
     focus_end(&mut ours, &block);
     focus_end(&mut theirs, &block);
     for step in steps.iter().chain([&Step::Sync]) {
         match step {
             Step::Type(Who::Ours, _) | Step::Format(Who::Ours, _) => apply(&mut ours, &block, step),
             Step::Type(Who::Theirs, _) | Step::Format(Who::Theirs, _) => apply(&mut theirs, &block, step),
-            Step::Sync => sync(&mut ours, &mut theirs),
+            Step::Sync => deliver(&mut ours, &mut theirs),
         }
         check(&ours)?;
         check(&theirs)?;
