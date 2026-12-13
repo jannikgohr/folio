@@ -120,4 +120,17 @@ describe('tables', () => {
     await settled();
     expect(cellEditor(view)?.state.selection.main.head).toBe(3);
   });
+
+  it('type where the cell editor shows its caret while the main selection reaches into another cell', async () => {
+    const { core, view } = open(table);
+    view.dispatch({ selection: { anchor: 1, head: 4 } });
+    await settled();
+    const cell = cellEditor(view)!;
+    expect(cell.state.doc.toString()).toBe('**b**');
+    cell.dispatch({ changes: { from: 0, insert: 'a' }, selection: { anchor: 1 }, userEvent: 'input.type' });
+    await settled();
+    expect(core.markdown()).toBe('| a | a**b** |\n| --- | ---: |\n| c | d |\n');
+    expect(cellEditor(view)?.state.doc.toString()).toBe('a**b**');
+    expect(core.holds(view.state.doc.toString())).toBe(true);
+  });
 });

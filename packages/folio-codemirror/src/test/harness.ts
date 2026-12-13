@@ -205,12 +205,6 @@ export async function take({ core, view }: Side, step: Step) {
   if (step.kind === 'cellType' && !cellEditor(view)) await enterCell({ core, view }, step.at);
   if (step.kind === 'cellSelect' && !cellEditor(view)) await enterCell({ core, view }, step.anchor);
   const cell = cellEditor(view);
-  // Known bug: typing in a cell while the main selection reaches into
-  // another cell crashes the cell's looks (table `a`, `**b**`: select 1..4,
-  // type at the start of cell b's editor).
-  const active = activeCell({ core, view });
-  const selected = view.state.selection.main;
-  const inCell = cell && active && active.from <= selected.from && selected.to <= active.to ? cell : null;
   switch (step.kind) {
     case 'type':
       type(view, step.text);
@@ -250,15 +244,15 @@ export async function take({ core, view }: Side, step: Step) {
       break;
     }
     case 'cellType':
-      if (inCell) {
-        const offset = at(step.at, inCell.state.doc);
-        type(inCell, step.text, offset, offset);
+      if (cell) {
+        const offset = at(step.at, cell.state.doc);
+        type(cell, step.text, offset, offset);
       }
       break;
     case 'cellSelect':
-      if (inCell) {
-        const cellDoc = inCell.state.doc;
-        inCell.dispatch({
+      if (cell) {
+        const cellDoc = cell.state.doc;
+        cell.dispatch({
           selection: { anchor: at(step.anchor, cellDoc), head: at(step.head, cellDoc) },
           userEvent: 'select'
         });

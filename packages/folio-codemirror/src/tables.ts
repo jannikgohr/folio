@@ -444,6 +444,13 @@ class CellEditor {
     let update: CoreUpdate;
     try {
       if (tr.docChanged) {
+        // A cell editor that opened under a selection reaching out of its
+        // cell shows a caret of its own, and the user typed there.
+        const shown = tr.startState.selection.main;
+        const held = this.main.state.selection.main;
+        if (held.anchor !== base + shown.anchor || held.head !== base + shown.head) {
+          core.select(base + shown.anchor, base + shown.head);
+        }
         let [fromA, toA, fromB, toB] = [Infinity, -Infinity, Infinity, -Infinity];
         tr.changes.iterChangedRanges((fa, ta, fb, tb) => {
           [fromA, toA] = [Math.min(fromA, fa), Math.max(toA, ta)];
@@ -475,24 +482,20 @@ class CellEditor {
     } finally {
       this.forwarding = false;
     }
-    // The answer in this cell's own places. Changes in front of the cell
-    // move it along.
+    // The answer in this cell's own places. An answer that reaches out of
+    // the cell leaves the cell as it was, and the cell takes the main
+    // editor's text once the table is drawn again.
     const specs: TransactionSpec[] = [tr];
-    let [start, end] = [base, base + tr.newDoc.length];
+    let end = base + tr.newDoc.length;
     for (const change of update.changes) {
-      const grows = change.insert.length - (change.to - change.from);
-      if (change.from >= start && change.to <= end) {
-        const local = { from: change.from - start, to: change.to - start, insert: change.insert };
-        specs.push({ changes: local, sequential: true });
-        end += grows;
-      } else if (change.to <= start) {
-        [start, end] = [start + grows, end + grows];
-      }
+      if (change.from > end) continue;
+      if (change.from < base || change.to > end) return {};
+      specs.push({ changes: { from: change.from - base, to: change.to - base, insert: change.insert }, sequential: true });
+      end += change.insert.length - (change.to - change.from);
     }
-    const inside = (at: number) => at >= start && at <= end;
-    if (inside(update.anchor) && inside(update.head)) {
-      specs.push({ selection: { anchor: update.anchor - start, head: update.head - start }, sequential: true });
-    }
+    const inside = (at: number) => at >= base && at <= end;
+    if (!inside(update.anchor) || !inside(update.head)) return {};
+    specs.push({ selection: { anchor: update.anchor - base, head: update.head - base }, sequential: true });
     return specs;
   }
 
