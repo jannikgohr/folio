@@ -218,10 +218,19 @@ fn a_lazy_line_of_a_footnote_stays_text_when_saved() {
 }
 
 /// GFM apps read a pair of single tildes as strikethrough, Folio as text.
-/// A save escapes a tilde only where such an app would pair it.
+/// A save escapes a tilde only where such an app would pair it, and none
+/// that would stop them striking what Folio strikes.
 #[test]
 fn saved_tildes_strike_only_where_folio_does() {
-    for file in ["about ~5 minutes\n", "~/notes and ~/code\n", "~~gone~~ ~\n", "x~~~y\n"] {
+    let files = [
+        "about ~5 minutes\n",
+        "~/notes and ~/code\n",
+        "~~gone~~ ~\n",
+        "x~~~y\n",
+        "~~e~~~~e~~\n",
+        "~~e~~~~e~~\\\\.\n",
+    ];
+    for file in files {
         assert_eq!(export(&import(file)), file);
     }
     assert_eq!(export(&import("\\~a~\n")), "\\~a~\n");
