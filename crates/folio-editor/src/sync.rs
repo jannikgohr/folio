@@ -280,16 +280,8 @@ impl Editor {
         self.end_typing();
         self.doc.edit(Origin::System, |edit| sync_children(edit, Parent::Root, &tree.blocks, &target))?;
         let _ = self.refresh().max_gone(self.drop_unlisted());
-        if self.buffer.is_none() {
-            // The block with the caret is gone. Start at the top.
-            let tree = self.doc.tree();
-            let schema = self.doc.schema();
-            let first = tree.iter().find(|node| schema.spec(&node.kind).text != folio_model::TextKind::None);
-            if let Some(first) = first {
-                let top = folio_model::Position::new(first.id.clone(), 0, folio_model::Affinity::After);
-                self.focus(&top)?;
-            }
-        }
+        // When the block with the caret is gone, start at the top.
+        self.keep_caret(None);
         Ok(true)
     }
 

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use folio_editor::scenario::{load, show};
 use folio_editor::{BufferSelection, Editor, EditorError, Refresh};
-use folio_markdown::{attr, parse_inline};
+use folio_markdown::{Syntax, attr, parse_inline};
 use folio_model::{
     Affinity, AttrValue, BlockId, Doc, Inline, MarkValue, Marks, NewBlock, Origin, Parent, Position, Schema,
     UnitKind, kind, mark,
@@ -231,6 +231,41 @@ fn typing_needs_a_caret() {
     focus_end(&mut editor, &block);
     editor.blur();
     assert_eq!(editor.backspace(), Err(EditorError::NoFocus));
+}
+
+#[test]
+fn a_replica_puts_the_caret_in_the_first_block_it_gets() {
+    let mut ours = Editor::open("a", Syntax::standard());
+    let mut theirs = editor(2);
+    sync(&mut ours, &mut theirs);
+    theirs.enter().unwrap();
+    assert_eq!(show(&theirs), "<br>\n\n|a\n");
+}
+
+#[test]
+fn a_remote_change_that_rebuilds_the_caret_block_takes_the_caret_along() {
+    for (paste, after) in [("b\n\nc", "<br>\n\n|b\n\nca\n"), ("# T", "#\n\n|Ta\n")] {
+        let mut ours = Editor::open("a", Syntax::standard());
+        let mut theirs = editor(2);
+        sync(&mut ours, &mut theirs);
+        let block = theirs.doc().tree().blocks[0].id.clone();
+        theirs.focus(&Position::new(block, 0, Affinity::After)).unwrap();
+        ours.paste(paste).unwrap();
+        sync(&mut ours, &mut theirs);
+        theirs.enter().unwrap();
+        assert_eq!(show(&theirs), after);
+    }
+}
+
+#[test]
+fn a_note_that_is_only_a_divider_has_the_caret_on_it() {
+    let mut editor = Editor::open("---", Syntax::standard());
+    assert_eq!(editor.buffer().map(|buffer| buffer.text()), Some("---"));
+    editor.enter().unwrap();
+    assert_eq!(show(&editor), "---\n\n|\n");
+    let mut editor = Editor::open("---", Syntax::standard());
+    editor.paste("x").unwrap();
+    assert_eq!(show(&editor), "---\n\nx|\n");
 }
 
 #[test]
