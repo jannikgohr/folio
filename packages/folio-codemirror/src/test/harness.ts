@@ -290,17 +290,6 @@ export class Outbox {
     if (this.pending.length === 0) return;
     const [update] = this.pending.splice(index % this.pending.length, 1);
     applyAnswer(to.view, to.core.applyUpdate(update), false);
-    // Known bug: an update that comes before the one it needs can delete
-    // every block (`a\n\nb`, the other replica deletes all and types `a`,
-    // the second update arrives first), and `select` then throws.
-    while (blockless(to) && this.pending.length > 0) {
-      applyAnswer(to.view, to.core.applyUpdate(this.pending.shift()!), false);
-    }
     await settled();
   }
 }
-
-/** Known bug: replicas can merge into a document without a block, where
- *  every key throws (`1. first\n2. second`: one moves `first` behind
- *  `second` and deletes `second`, the other deletes `first`). */
-export const blockless = (side: Side) => side.core.markdown() === '';

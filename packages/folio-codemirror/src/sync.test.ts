@@ -2,7 +2,6 @@ import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FolioEditor } from '../wasm/folio_web.js';
 import {
-  blockless,
   documents,
   dropPending,
   expectInStep,
@@ -84,7 +83,6 @@ describe('the view and the core', { timeout: 30 * 60_000 }, () => {
           const pair = [left, right];
           const outboxes = [new Outbox(left), new Outbox(right)];
           for (const action of taken) {
-            if (pair.some(blockless)) break;
             const side = pair[action.side];
             if ('step' in action) {
               await take(side, action.step);
