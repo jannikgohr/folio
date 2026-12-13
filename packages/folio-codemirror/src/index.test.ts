@@ -48,6 +48,21 @@ describe('folio in CodeMirror', () => {
     expect(core.holds(view.state.doc.toString())).toBe(true);
   });
 
+  it('takes the whole emoji when a change cuts it in half', () => {
+    for (const [from, to, expected] of [
+      [0, 1, 'x'],
+      [1, 2, 'x'],
+      [1, 3, '']
+    ] as const) {
+      const { core, view } = open('x');
+      caret(view, 0);
+      type(view, '😀');
+      view.dispatch({ changes: { from, to }, selection: { anchor: from }, userEvent: 'delete' });
+      expect(view.state.doc.toString()).toBe(expected);
+      expect(core.text()).toBe(expected);
+    }
+  });
+
   it('turns `# ` into a heading that keeps its prefix in the text', () => {
     const { core, view } = open('a\n\nb');
     caret(view, 2);
