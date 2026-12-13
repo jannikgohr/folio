@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc c83dc22b28c00d13b054fee752d65ea39584ca5ab4b600300e9777a09baf1893 # shrinks to markdown = "- # a"
+cc bd409251e24825914780fc07ace9269a88526a97168c42fb62f963da41c73efe # shrinks to markdown = "> - 1\\\n>    <!-- c -->\n>   ==="
+cc ef103139b434c60bc7f94634293de162f25c6edb4e9318ae03da03a00c87baec # shrinks to markdown = "- > [^1]: A note\n  >\n  >     x"
+cc da46e19fca13dd2f18fadbe95b6b4be70f4cb541f3c2e64fd17d0d1f6d8eea9b # shrinks to markdown = "- [ ] task\n\n  * ***\n    a[^1]\n\n    [^1]: n\n\n          x"

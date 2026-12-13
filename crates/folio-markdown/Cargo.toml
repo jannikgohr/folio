@@ -13,6 +13,7 @@ entities.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+pulldown-cmark = { workspace = true, features = ["html"] }
 serde_json.workspace = true
 
 [lints]
