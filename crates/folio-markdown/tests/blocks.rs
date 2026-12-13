@@ -171,6 +171,8 @@ fn import_normalizes() {
         ("a &copy; b\n", "a © b\n"),
         ("- [ ]\n", "- [ ] <br>\n"),
         ("-\n- a\n", "- <br>\n- a\n"),
+        ("- <?\n\nx\n", "- <br>\n\n  <?\n\nx\n"),
+        ("- <!-- a\n\nx\n", "- <br>\n\n  <!-- a\n\nx\n"),
     ];
     for (markdown, normalized) in cases {
         let blocks = import(markdown);

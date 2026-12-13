@@ -15,9 +15,9 @@ fn known_loss(markdown: &str, saved: &str) -> bool {
     if raw_html(markdown).contains(">\n</code></pre>") {
         return true;
     }
-    // "- <?\n\nx\n" saves the HTML block in a fence between tags: it
-    // keeps the line break behind it at the end of an item.
-    if saved.contains("<div data-block=\"opaque\"") {
+    // "</div>\n" saves as a paragraph "\\</div>" between tags: the HTML
+    // block is the closing tag of the spelling for other blocks.
+    if saved.contains("<div data-block=\"opaque\" data-text>") && markdown.contains("</div>") {
         return true;
     }
     // "*a<b>c*</b>" reads as "*a" and strong "c*": Folio does not pair
