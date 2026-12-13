@@ -3,11 +3,11 @@
 //! each button does, whether it applies at the caret and whether it is on.
 
 use folio_markdown::attr;
-use folio_model::{AttrValue, Attrs, Node, kind, mark};
+use folio_model::{Affinity, AttrValue, Attrs, Inline, NewBlock, Node, Origin, Position, kind, mark};
 
 use crate::buffer::EditorError;
-use crate::commands::parts_have;
-use crate::editor::Editor;
+use crate::commands::{Outline, Row, parts_have};
+use crate::editor::{Editor, Selection};
 use crate::slash::BlockCommand;
 
 /// A button of the host's toolbar.
@@ -139,28 +139,26 @@ impl Tool {
     }
 
     /// Whether a block is what the button makes.
-    fn describes(self, block: &Node) -> bool {
+    fn describes(self, block: &str, attrs: &Attrs) -> bool {
         let is_diagram = || {
-            matches!(block.attrs.get(attr::INFO), Some(AttrValue::Str(info))
+            matches!(attrs.get(attr::INFO), Some(AttrValue::Str(info))
                 if info.split_whitespace().next() == Some("mermaid"))
         };
-        let has = |key: &str| block.attrs.contains_key(key);
+        let has = |key: &str| attrs.contains_key(key);
         match self {
-            Tool::Paragraph => block.kind == kind::PARAGRAPH,
+            Tool::Paragraph => block == kind::PARAGRAPH,
             Tool::Heading(level) => {
-                block.kind == kind::HEADING
-                    && block.attrs.get(attr::LEVEL) == Some(&AttrValue::Int(level.into()))
+                block == kind::HEADING && attrs.get(attr::LEVEL) == Some(&AttrValue::Int(level.into()))
             }
-            Tool::BulletList => block.kind == kind::LIST_ITEM && !has(attr::ORDERED) && !has(attr::CHECKED),
+            Tool::BulletList => block == kind::LIST_ITEM && !has(attr::ORDERED) && !has(attr::CHECKED),
             Tool::NumberedList => {
-                block.kind == kind::LIST_ITEM
-                    && block.attrs.get(attr::ORDERED) == Some(&AttrValue::Bool(true))
+                block == kind::LIST_ITEM && attrs.get(attr::ORDERED) == Some(&AttrValue::Bool(true))
             }
-            Tool::TaskList => block.kind == kind::LIST_ITEM && has(attr::CHECKED),
-            Tool::CodeBlock => block.kind == kind::CODE_BLOCK && !is_diagram(),
-            Tool::Diagram => block.kind == kind::CODE_BLOCK && is_diagram(),
-            Tool::MathBlock => block.kind == kind::MATH,
-            Tool::Table => block.kind == kind::TABLE_CELL,
+            Tool::TaskList => block == kind::LIST_ITEM && has(attr::CHECKED),
+            Tool::CodeBlock => block == kind::CODE_BLOCK && !is_diagram(),
+            Tool::Diagram => block == kind::CODE_BLOCK && is_diagram(),
+            Tool::MathBlock => block == kind::MATH,
+            Tool::Table => block == kind::TABLE_CELL,
             _ => false,
         }
     }
@@ -184,6 +182,7 @@ impl Editor {
         // Finding the parts reads the whole outline, so only once.
         let parts = self.selected_parts().unwrap_or_default();
         let rich = caret.as_ref().is_some_and(|(id, _)| self.is_rich(id));
+        let turnable = self.selected_turnable();
         let state = |tool: Tool| match tool {
             Tool::Undo => ToolState { enabled: undo > 0, active: false },
             Tool::Redo => ToolState { enabled: redo > 0, active: false },
@@ -202,30 +201,36 @@ impl Editor {
                 let (enabled, active) = self.caret_mark(tool.name());
                 ToolState { enabled, active }
             }
+            _ if tool.turn_into().is_some() => {
+                let enabled = !turnable.is_empty();
+                ToolState {
+                    enabled,
+                    active: enabled && turnable.iter().all(|row| tool.describes(&row.kind, &row.attrs)),
+                }
+            }
             _ => {
                 let Some((block, parent)) = block else { return ToolState::default() };
-                let enabled = match tool.insert() {
-                    Some(command) => {
-                        let schema = self.doc.schema();
-                        let rule = parent.map_or(schema.root(), |parent| &schema.spec(&parent.kind).children);
-                        let kind = match &command {
-                            BlockCommand::Insert { kind, .. } => kind.as_str(),
-                            _ => kind::TABLE,
-                        };
-                        schema.accepts(rule, kind)
-                    }
-                    None => TURNS.contains(&block.kind.as_str()),
+                let Some(command) = tool.insert() else { return ToolState::default() };
+                let schema = self.doc.schema();
+                let rule = parent.map_or(schema.root(), |parent| &schema.spec(&parent.kind).children);
+                let kind = match &command {
+                    BlockCommand::Insert { kind, .. } => kind.as_str(),
+                    _ => kind::TABLE,
                 };
-                ToolState { enabled, active: tool.describes(block) }
+                ToolState {
+                    enabled: schema.accepts(rule, kind),
+                    active: tool.describes(&block.kind, &block.attrs),
+                }
             }
         };
         tools.into_iter().map(|tool| (tool, state(tool))).collect()
     }
 
-    /// Press a button. A button that turns the block into a kind it has
-    /// already turns it back into a paragraph. One that puts a block in
-    /// takes the place of an empty paragraph, or puts it behind the
-    /// block, so no text is lost. Returns whether anything changed.
+    /// Press a button. A button that turns the selected blocks into a kind
+    /// they all have already turns them back into paragraphs. One that puts
+    /// a block in takes the text of selected blocks along, takes the place
+    /// of an empty paragraph, or puts it behind the block, so no text is
+    /// lost. Returns whether anything changed.
     pub fn run_tool(&mut self, tool: Tool) -> Result<bool, EditorError> {
         match tool {
             Tool::Undo => return Ok(self.undo()),
@@ -241,6 +246,12 @@ impl Editor {
             return Ok(false);
         }
         if let Some(command) = tool.insert() {
+            if let BlockCommand::Insert { kind, attrs } = &command
+                && self.has_range()
+                && self.wrap_selection(kind, attrs)?
+            {
+                return Ok(true);
+            }
             self.change(false, |editor| editor.run_command(&command))?;
             return Ok(true);
         }
@@ -250,7 +261,67 @@ impl Editor {
             false => tool,
         };
         let Some((kind, attrs)) = target.turn_into() else { return Ok(false) };
-        self.turn_into(kind, attrs)?;
+        self.change(false, |editor| {
+            let selection = editor.selection();
+            // Last first, so the children a block moves out do not shift
+            // the ones still to come.
+            for row in editor.selected_turnable().iter().rev() {
+                let outline = Outline::of(&editor.doc);
+                editor.turn_into_at(outline.row(&row.id)?, kind, attrs.clone())?;
+            }
+            editor.keep_selection(selection)
+        })?;
+        Ok(true)
+    }
+
+    /// The selected blocks a button can turn into another kind.
+    fn selected_turnable(&self) -> Vec<Row> {
+        let outline = Outline::of(&self.doc);
+        let Ok((start, end)) = self.ordered_selection(&outline) else { return Vec::new() };
+        let (Ok(first), Ok(last)) = (outline.find(&start.block), outline.find(&end.block)) else {
+            return Vec::new();
+        };
+        outline.rows[first..=last].iter().filter(|row| TURNS.contains(&row.kind.as_str())).cloned().collect()
+    }
+
+    /// Put the text of the selected blocks into one new block of `kind`,
+    /// a line each, in their place. Only sibling blocks without children
+    /// that a button can turn go together. Returns whether they did.
+    fn wrap_selection(&mut self, kind: &str, attrs: &Attrs) -> Result<bool, EditorError> {
+        let outline = Outline::of(&self.doc);
+        let (start, end) = self.ordered_selection(&outline)?;
+        let rows = &outline.rows[outline.find(&start.block)?..=outline.find(&end.block)?];
+        let schema = self.doc.schema().clone();
+        let first = &rows[0];
+        let rule = match &first.parent {
+            Some(parent) => &schema.spec(&outline.row(parent)?.kind).children,
+            None => schema.root(),
+        };
+        let fits = rows.iter().all(|row| {
+            TURNS.contains(&row.kind.as_str()) && row.children.is_empty() && row.parent == first.parent
+        });
+        if !fits || !schema.accepts(rule, kind) {
+            return Ok(false);
+        }
+        let lines: Vec<String> = rows
+            .iter()
+            .map(|row| {
+                self.doc.inline(&row.id).map(|text| self.syntax.serialize_inline(&text)).unwrap_or_default()
+            })
+            .collect();
+        let text = Inline::plain(&lines.join("\n"));
+        let length = text.len();
+        let mut block = NewBlock::new(kind).text(text);
+        block.attrs = attrs.clone();
+        self.change(false, |editor| {
+            let new = editor.doc.edit(Origin::Local, |edit| {
+                let new = edit.insert_block(first.parent(), first.index, block)?;
+                edit.remove_blocks(&rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>())?;
+                Ok::<_, EditorError>(new)
+            })?;
+            let at = |offset| Position::new(new.clone(), offset, Affinity::After);
+            editor.place(&Selection { anchor: at(0), head: at(length) })
+        })?;
         Ok(true)
     }
 }

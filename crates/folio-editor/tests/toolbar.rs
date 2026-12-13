@@ -268,3 +268,19 @@ fn a_tool_puts_a_block_in_without_losing_text() {
     // In code a second block follows the first.
     assert_eq!(press("```\nx|\n```", Tool::CodeBlock), "```\nx\n```\n\n```\n|\n```");
 }
+
+#[test]
+fn a_tool_acts_on_every_selected_block() {
+    assert_eq!(press("«one\n\ntwo\n\nthree|", Tool::BulletList), "- «one\n- two\n- three|");
+    assert_eq!(press("- «one\n- two\n- three|", Tool::BulletList), "«one\n\ntwo\n\nthree|");
+    assert_eq!(press("«one\n\n- two\n\nthree|", Tool::NumberedList), "1. «one\n2. two\n3. three|");
+    assert_eq!(on("- «one\n- two|"), ["bullet_list"]);
+    assert_eq!(on("«one\n\n- two|"), Vec::<&str>::new());
+}
+
+#[test]
+fn a_code_block_takes_the_selected_text() {
+    assert_eq!(press("«one\n\ntwo\n\nthree|", Tool::CodeBlock), "```\n«one\ntwo\nthree|\n```");
+    assert_eq!(press("a\n\nb« **c** d|\n\ne", Tool::CodeBlock), "a\n\n```\n«b **c** d|\n```\n\ne");
+    assert_eq!(press("# «one\n\ntwo|", Tool::Diagram), "```mermaid\n«one\ntwo|\n```");
+}
