@@ -327,6 +327,34 @@ fn sticky_positions_follow_remote_edits() {
 }
 
 #[test]
+fn an_insert_keeps_marks_that_rely_on_formatting_a_remote_delete_left_behind() {
+    let (mut a, mut b) = (doc(1), doc(2));
+    let mut start = Inline::plain("x");
+    start.push_text("aaa", &marks(&[mark::STRONG]));
+    start.push_text("y", &Marks::new());
+    let id = a.edit(Origin::Local, |edit| {
+        edit.insert_block(Parent::Root, 0, NewBlock::new(kind::PARAGRAPH).text(start)).unwrap()
+    });
+    sync(&mut a, &mut b);
+    a.share_updates();
+    b.share_updates();
+
+    let mut bold = Inline::new();
+    bold.push_text("a", &marks(&[mark::STRONG]));
+    a.edit(Origin::Local, |edit| edit.set_inline(&id, &Inline::new())).unwrap();
+    a.edit(Origin::Local, |edit| edit.set_inline(&id, &bold)).unwrap();
+    for update in a.take_updates() {
+        b.apply_update(&update).unwrap();
+    }
+    for update in b.take_updates() {
+        a.apply_update(&update).unwrap();
+    }
+
+    assert_eq!(a.inline(&id), Some(bold.clone()));
+    assert_eq!(b.inline(&id), Some(bold));
+}
+
+#[test]
 fn updates_that_are_not_updates_are_rejected() {
     assert!(matches!(doc(1).apply_update(&[0xff, 0xff, 0xff]), Err(ModelError::InvalidUpdate(_))));
 }

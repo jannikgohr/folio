@@ -153,6 +153,11 @@ impl Doc {
     fn with_options(schema: Arc<Schema>, mut options: Options) -> Self {
         // Offsets are UTF-8 bytes everywhere in Folio.
         options.offset_kind = OffsetKind::Bytes;
+        // Yrs would delete formatting that an update from another replica
+        // leaves redundant, as a local change inside the remote transaction
+        // that no other replica hears of. A later local insert can rely on
+        // such a marker, so the replicas would disagree on its marks.
+        options.cleanup_formatting = false;
         let ydoc = yrs::Doc::with_options(options);
         let blocks = ydoc.get_or_insert_map(BLOCKS);
         let root = ydoc.get_or_insert_array(ROOT);
