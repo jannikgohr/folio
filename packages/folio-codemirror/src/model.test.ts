@@ -61,9 +61,7 @@ type Command = fc.AsyncCommand<Model, Side>;
 function hitsKnownBug(model: Model, change: (model: Model) => void) {
   const tried = model.copy();
   change(tried);
-  // Known bug: deleting a nested item's text when every block in front holds it takes the whole document.
-  if (tried.deletedTooMuch) return true;
-  // Known bug: Backspace behind the `#` of a restored `\# a` leaves the backslash as text.
+  // The model has no buffer, so it cannot follow the escape of a restored `\# a`.
   if (tried.escapedHeading) return true;
   // Known bug: undo leaves part of an input rule's Markdown after another change to it was undone.
   if (tried.undidTypedLate) return true;
