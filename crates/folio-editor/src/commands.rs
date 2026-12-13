@@ -851,7 +851,7 @@ impl Editor {
 
     /// The selection as it was, after blocks moved. Their ids and texts are
     /// the same, so the positions still hold.
-    fn keep_selection(&mut self, selection: Option<Selection>) -> Result<()> {
+    pub(crate) fn keep_selection(&mut self, selection: Option<Selection>) -> Result<()> {
         match selection {
             Some(selection) => self.place(&selection),
             None => Ok(()),
