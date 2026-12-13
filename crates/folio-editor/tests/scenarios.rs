@@ -441,6 +441,17 @@ fn deleting_the_whole_document_leaves_an_empty_paragraph() {
 }
 
 #[test]
+fn a_selection_to_the_end_keeps_the_text_in_front_of_it() {
+    check(&[
+        ("- a\n  - «b|", &[Backspace], "- a\n  - |"),
+        ("- a\n  - «b\n  - c|", &[Backspace], "- a\n  - |"),
+        // Blocks in front without text of their own go along.
+        ("> «a\n>\n> b|", &[Backspace], "|"),
+        ("> - «a\n>   - b|", &[Backspace], "|"),
+    ]);
+}
+
+#[test]
 fn a_cut_table_comes_back_with_a_paste() {
     check(&[("x«y\n\n| a | b |\n| --- | --- |\n\nz‸w", &[Cut], "xy\n\n| a | b |\n| --- | --- |\n\nz‸w")]);
 }
