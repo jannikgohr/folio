@@ -91,11 +91,9 @@ export class Model {
   undidTypedLate = false;
 
   /** Undo or redo brought back a paragraph whose text reads as a
-   *  heading. Its line then shows an escape the model leaves out. */
+   *  heading. Its buffer then spells the `#` with an escape, which stays
+   *  through edits until the caret leaves, and the model has no buffer. */
   escapedHeading = false;
-
-  /** A deletion took a selection the core would delete all of. */
-  deletedTooMuch = false;
 
   constructor(blocks: Shape[]) {
     const number = (block: Shape): Block => ({
@@ -365,27 +363,20 @@ export class Model {
     });
   }
 
-  /** Whether deleting the selection takes the whole document. */
+  /** Whether deleting the selection takes the whole document: no text
+   *  lies outside it, and the blocks in front of it hold it. */
   takesAll() {
-    const { rows, start, end, first, last } = this.ordered();
-    return first === 0 && last === rows.length - 1 && start.offset === 0 && end.offset >= rows[last].block.text.length;
-  }
-
-  /** Whether the core deletes all of this selection, which it does when
-   *  every block in front of the selection holds it. */
-  takesAllInCore() {
     const { rows, start, end, first, last } = this.ordered();
     const ancestors: Block[] = [];
     for (let row: Row | undefined = rows[first]; row; row = rows.find((other) => other.block === row!.parent)) {
       ancestors.push(row.block);
     }
-    const covered = rows.slice(0, first).every((row) => ancestors.includes(row.block));
+    const covered = rows.slice(0, first).every((row) => ancestors.includes(row.block) && row.block.text === '');
     return covered && last === rows.length - 1 && start.offset === 0 && end.offset >= rows[last].block.text.length;
   }
 
   deleteSelection() {
     if (!this.hasRange()) return;
-    if (this.takesAllInCore() && !this.takesAll()) this.deletedTooMuch = true;
     this.change(false, () => {
       const { rows, start, end, first, last } = this.ordered();
       const oneBlock = first === last;
