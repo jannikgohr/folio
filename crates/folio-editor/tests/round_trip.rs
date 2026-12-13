@@ -17,7 +17,10 @@ fn markdown(editor: &Editor) -> String {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(300))]
+    #![proptest_config(ProptestConfig {
+        cases: std::env::var_os("PROPTEST_CASES").map_or(300, |_| ProptestConfig::default().cases),
+        ..ProptestConfig::default()
+    })]
 
     #[test]
     fn a_caret_that_passes_through_every_block_changes_nothing(markdown_in in arb_markdown()) {

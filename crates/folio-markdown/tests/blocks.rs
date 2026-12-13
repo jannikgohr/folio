@@ -570,7 +570,10 @@ fn arb_block() -> impl Strategy<Value = Block> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(600))]
+    #![proptest_config(ProptestConfig {
+        cases: std::env::var_os("PROPTEST_CASES").map_or(600, |_| ProptestConfig::default().cases),
+        ..ProptestConfig::default()
+    })]
 
     /// Whatever the blocks are, the file written for them reads back as
     /// the same blocks.
