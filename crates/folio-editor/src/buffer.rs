@@ -10,8 +10,8 @@ use folio_markdown::{
     serialize_fenced,
 };
 use folio_model::{
-    Affinity, AttrValue, BlockId, Doc, Edit, Inline, ModelError, Origin, Position, StickyPosition, TextKind,
-    kind,
+    Affinity, AttrValue, BlockId, Children, Doc, Edit, Inline, ModelError, NewBlock, Origin, Parent,
+    Position, StickyPosition, TextKind, kind,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,12 +94,16 @@ pub(crate) enum Shape {
     Divider,
     /// Plain text, as in frontmatter.
     Plain,
+    /// No text, in a block that holds blocks and has none yet, such as an
+    /// empty quote. Text goes into a new block inside it.
+    Empty,
 }
 
 impl Shape {
     pub(crate) fn of(doc: &Doc, block: &BlockId) -> Shape {
         let kind = doc.kind(block).unwrap_or_default();
-        let rich = doc.schema().spec(&kind).text == TextKind::Rich;
+        let spec = doc.schema().spec(&kind);
+        let rich = spec.text == TextKind::Rich;
         match kind.as_str() {
             kind::CODE_BLOCK => {
                 let info = match doc.attr(block, attr::INFO) {
@@ -110,6 +114,7 @@ impl Shape {
             }
             kind::MATH => Shape::Fenced(Fence::Math),
             kind::DIVIDER => Shape::Divider,
+            _ if spec.text == TextKind::None => Shape::Empty,
             _ if !rich => Shape::Plain,
             kind::HEADING => Shape::Heading(heading_level(doc, block)),
             kind::PARAGRAPH => Shape::Paragraph,
@@ -124,7 +129,7 @@ impl Shape {
             Shape::Fenced(Fence::Code(_)) => Some(kind::CODE_BLOCK),
             Shape::Fenced(Fence::Math) => Some(kind::MATH),
             Shape::Divider => Some(kind::DIVIDER),
-            Shape::Text | Shape::Plain => None,
+            Shape::Text | Shape::Plain | Shape::Empty => None,
         }
     }
 }
@@ -151,6 +156,9 @@ pub struct BlockBuffer {
     selection: BufferSelection,
     /// The selection as sticky positions, to carry it across a rebuild.
     sticky: (StickyPosition, StickyPosition),
+    /// The empty container this buffer's block was written into, and the
+    /// block written there, which goes again when its text does.
+    filled: Option<(BlockId, BlockId)>,
 }
 
 impl BlockBuffer {
@@ -165,7 +173,17 @@ impl BlockBuffer {
         let offset = parsed.map.to_buffer(caret.offset, caret.affinity);
         let selection = BufferSelection::caret(offset);
         let sticky = stick(doc, &block, &parsed, selection)?;
-        Ok(BlockBuffer { block, shape, syntax: syntax.clone(), text, parsed, seen, selection, sticky })
+        Ok(BlockBuffer {
+            block,
+            shape,
+            syntax: syntax.clone(),
+            text,
+            parsed,
+            seen,
+            selection,
+            sticky,
+            filled: None,
+        })
     }
 
     pub fn block(&self) -> &BlockId {
@@ -254,6 +272,41 @@ impl BlockBuffer {
         self.splice(doc, range, insert, false)
     }
 
+    /// Whether the buffer is on a block that takes no text and holds no
+    /// blocks yet, such as an empty quote.
+    pub(crate) fn is_empty_container(&self) -> bool {
+        self.shape == Shape::Empty
+    }
+
+    /// Give an empty container the block it takes first, such as a
+    /// paragraph in a quote or a row with a cell in a table, and move the
+    /// buffer into it. Elsewhere this does nothing.
+    pub(crate) fn fill(&mut self, doc: &mut Doc) -> Result<(), EditorError> {
+        if self.shape != Shape::Empty {
+            return Ok(());
+        }
+        let schema = doc.schema().clone();
+        let mut kind = doc.kind(&self.block).unwrap_or_default();
+        let container = self.block.clone();
+        let blocks = doc.edit(Origin::Local, |edit| {
+            let mut blocks = Vec::new();
+            while schema.spec(&kind).text == TextKind::None {
+                kind = match &schema.spec(&kind).children {
+                    Children::Flow => kind::PARAGRAPH.to_owned(),
+                    Children::Only(kinds) if !kinds.is_empty() => kinds[0].clone(),
+                    _ => return Ok(blocks),
+                };
+                let parent = blocks.last().unwrap_or(&container);
+                blocks.push(edit.insert_block(Parent::Block(parent), 0, NewBlock::new(kind.clone()))?);
+            }
+            Ok::<_, ModelError>(blocks)
+        })?;
+        let (Some(first), Some(last)) = (blocks.first(), blocks.last()) else { return Ok(()) };
+        *self = BlockBuffer::open(doc, &Position::new(last.clone(), 0, Affinity::After), &self.syntax)?;
+        self.filled = Some((container, first.clone()));
+        Ok(())
+    }
+
     /// Whether the block is a paragraph whose text reads as a heading.
     pub(crate) fn reads_as_heading(&self) -> bool {
         self.shape == Shape::Paragraph && self.syntax.parse_heading(&self.text).is_some()
@@ -275,6 +328,9 @@ impl BlockBuffer {
     ) -> Result<(), EditorError> {
         self.check_range(&range)?;
         debug_assert_eq!(doc.inline(&self.block).as_ref(), Some(&self.seen), "the buffer is in step");
+        if !insert.is_empty() {
+            self.fill(doc)?;
+        }
         let mut text = String::with_capacity(self.text.len() - range.len() + insert.len());
         text.push_str(&self.text[..range.start]);
         text.push_str(insert);
@@ -305,6 +361,10 @@ impl BlockBuffer {
         self.parsed = parsed;
         self.selection = BufferSelection::caret(range.start + insert.len());
         self.sticky = stick(doc, &self.block, &self.parsed, self.selection)?;
+        if let Some((container, written)) = self.filled.clone().filter(|_| self.text.is_empty()) {
+            doc.edit(Origin::Local, |edit| edit.remove_block(&written))?;
+            *self = BlockBuffer::open(doc, &Position::new(container, 0, Affinity::After), &self.syntax)?;
+        }
         Ok(())
     }
 
@@ -423,6 +483,7 @@ pub(crate) fn write(content: &Inline, shape: &Shape, syntax: &Syntax) -> String 
         Shape::Fenced(fence) => serialize_fenced(fence, &content.plain_text()),
         Shape::Divider => "---".to_owned(),
         Shape::Plain => content.plain_text(),
+        Shape::Empty => String::new(),
     }
 }
 
@@ -434,6 +495,7 @@ pub(crate) fn write(content: &Inline, shape: &Shape, syntax: &Syntax) -> String 
 pub(crate) fn read(text: &str, shape: &Shape, syntax: &Syntax) -> (Shape, ParsedInline) {
     match shape {
         Shape::Plain => (Shape::Plain, parse_plain(text)),
+        Shape::Empty => (Shape::Empty, parse_plain(text)),
         Shape::Text => (Shape::Text, syntax.parse_inline(text)),
         Shape::Heading(_) => match syntax.parse_heading(text) {
             Some((level, parsed)) => (Shape::Heading(level), parsed),

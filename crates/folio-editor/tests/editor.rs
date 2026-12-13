@@ -821,3 +821,52 @@ fn a_key_that_changes_nothing_leaves_undo_alone() {
         ["|a", "b|a", "|a", "b|a"]
     );
 }
+
+/// Type a letter at the start of a line of the view, the way the web view
+/// does, and return the file.
+fn type_at_line(editor: &mut Editor, line: usize) -> String {
+    use folio_editor::{Projection, Unit};
+    editor.blur();
+    let mut projection = Projection::new(editor, Unit::Utf16);
+    let start = projection.starts()[line];
+    projection.select(editor, start, start).unwrap();
+    let (_, head) = projection.selection(editor);
+    projection.input(editor, head, head, "x", head + 1, head + 1).unwrap();
+    assert!(editor.doc().tree().is_valid(editor.doc().schema()));
+    markdown(editor)
+}
+
+#[test]
+fn typing_in_an_empty_quote_writes_a_paragraph_into_it() {
+    for (file, line, saved) in [(">", 0, "> x\n"), ("> >", 0, "> > x\n"), ("a\n\n>", 1, "a\n\n> x\n")] {
+        let mut editor = Editor::open(file, Syntax::standard());
+        assert_eq!(type_at_line(&mut editor, line), saved, "{file:?}");
+        // Undo takes the letter and the paragraph back in one step.
+        assert!(editor.undo());
+        assert_eq!(markdown(&editor), markdown(&Editor::open(file, Syntax::standard())));
+        assert!(!editor.undo());
+    }
+    // A paste goes in as well.
+    for (pasted, saved) in [("x", "> x\n"), ("x\n\ny", "> x\n>\n> y\n")] {
+        let mut editor = Editor::open(">", Syntax::standard());
+        editor.paste(pasted).unwrap();
+        assert_eq!(markdown(&editor), saved);
+    }
+}
+
+#[test]
+fn typing_in_an_empty_table_writes_a_cell_into_it() {
+    for rows in [0, 1] {
+        let mut editor = Editor::open("a", Syntax::standard());
+        let table = editor.edit(Origin::Local, |edit| {
+            let table = edit.insert_block(Parent::Root, 1, NewBlock::new(kind::TABLE)).unwrap();
+            for _ in 0..rows {
+                edit.insert_block(Parent::Block(&table), 0, NewBlock::new(kind::TABLE_ROW)).unwrap();
+            }
+            table
+        });
+        type_at_line(&mut editor, 1);
+        let node = editor.doc().tree().iter().find(|node| node.id == table).cloned().unwrap();
+        assert_eq!(node.children[0].children[0].text.plain_text(), "x");
+    }
+}
