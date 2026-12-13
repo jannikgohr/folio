@@ -159,6 +159,19 @@ fn strikes(markdown: &str) -> bool {
         .any(|event| matches!(event, Event::Start(Tag::Strikethrough)))
 }
 
+/// Folio forms no link around an autolink, CommonMark apps do. A save
+/// keeps the escape that stops them.
+#[test]
+fn a_saved_bracket_links_only_where_folio_does() {
+    let blocks = import("\\[<https://a.b>\n\\[t](/u)\n");
+    let saved = export(&blocks);
+    assert_eq!(import(&saved), blocks, "{saved:?}");
+    let links = Parser::new_ext(&saved, Options::empty())
+        .filter(|event| matches!(event, Event::Start(Tag::Link { .. })))
+        .count();
+    assert_eq!(links, 1, "{saved:?}");
+}
+
 /// A footnote is kept as its source, with every line behind the first
 /// indented as far as it was inside its containers.
 #[test]

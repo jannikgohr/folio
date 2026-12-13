@@ -211,7 +211,7 @@ Text that would start a block is escaped. A paragraph that says `# not a heading
 
 The serializer does not decide this by rules alone. It asks the importer. Each block's text is placed where the writer will put it and read back, and a spelling counts only if the importer returns the same text. The search is the one from the inline codec: write it plainly, and if that fails escape everything that could matter and take the escapes back one at a time.
 
-Text with a `~` is also read the way GFM apps read it. Folio takes a single `~` for text, but those apps pair single tildes into strikethrough, each by rules of its own. A spelling counts only if neither cmark-gfm's rule nor pulldown-cmark strikes anything Folio does not, so `~5 minutes` stays as it is and `~a~` becomes `\~a~`.
+Text with a `~` or a `[` is also read the way other apps read it. Folio takes a single `~` for text, but GFM apps pair single tildes into strikethrough, each by rules of its own. And Folio forms no link around an autolink, since links do not nest, but CommonMark does. A spelling counts only if neither cmark-gfm's tilde rule nor pulldown-cmark strikes or links anything Folio does not, so `~5 minutes` stays as it is, `~a~` becomes `\~a~` and `\[<https://a.b>](/u)` keeps its backslash.
 
 Before a save replaces a file, Folio imports the whole output and compares it with the tree. If the two differ, the save fails, names the first block that differs and leaves the old file in place. The new file is written next to the old one and renamed over it.
 
