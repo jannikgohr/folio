@@ -64,11 +64,7 @@ function hitsKnownBug(model: Model, change: (model: Model) => void) {
   // The model has no buffer, so it cannot follow the escape of a restored `\# a`.
   if (tried.escapedHeading) return true;
   // Known bug: undo leaves part of an input rule's Markdown after another change to it was undone.
-  if (tried.undidTypedLate) return true;
-  // Known bug: a command that changes nothing moves the selection redo restores.
-  if (tried.movedLastStep) return true;
-  // Known bug: undo of a typing group that cancels out restores the selection of the wrong group.
-  return tried.hasEmptyGroup();
+  return tried.undidTypedLate;
 }
 
 /** A command that does the same to the model and to the editor. */
