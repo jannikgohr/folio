@@ -294,13 +294,22 @@ impl<'a> Reader<'a> {
                 // A footnote definition, or anything a later version of the
                 // parser adds: keep the source.
                 _ => {
-                    let links = self.reference_links();
+                    let mut edits = self.reference_links();
+                    let lazy: Vec<_> = self
+                        .lazy_lines(range.clone())
+                        .into_iter()
+                        .filter(|(line, _)| {
+                            !edits.iter().any(|(link, _)| link.start < line.end && line.start < link.end)
+                        })
+                        .collect();
+                    edits.extend(lazy);
+                    edits.sort_by_key(|(edit, _)| edit.start);
                     self.skip_block();
                     // A lazy line reads differently once it is written out
                     // with its full prefix. Take the block as its source
                     // reads on its own, so that a save changes nothing.
                     let alone = self.raw_lines(range.clone(), &[]).len() >= self.src.trim_end().len();
-                    let source = self.raw_lines(range.clone(), &links);
+                    let source = self.raw_lines(range.clone(), &edits);
                     let opaque = Raw::new(kind::OPAQUE, RawText::Plain(source.clone()));
                     if alone {
                         out.push(opaque);
@@ -386,6 +395,50 @@ impl<'a> Reader<'a> {
             }
         }
         links
+    }
+
+    /// Edits that indent each lazy line of the block covering `range` so
+    /// far that it cannot start a block. Written with its full prefix, it
+    /// then still continues its paragraph. The block's start event was just
+    /// read.
+    fn lazy_lines(&self, range: Range<usize>) -> Vec<(Range<usize>, String)> {
+        let width = |text: &str| text.len() + 3 * text.matches('\t').count();
+        let paragraphs: Vec<usize> = self.events[self.at..]
+            .iter()
+            .take_while(|(_, at)| at.start < range.end)
+            .filter(|(event, _)| matches!(event, Event::Start(Tag::Paragraph)))
+            .map(|(_, at)| at.start)
+            .collect();
+        let mut edits = Vec::new();
+        let mut at = range.start;
+        for (index, line) in self.src[range.clone()].split('\n').enumerate() {
+            let start = at;
+            at += line.len() + 1;
+            if index == 0 {
+                continue;
+            }
+            let rest = self.strip_quotes(line, 0, &[]);
+            let markers = line[..line.len() - rest.len()].matches('>').count();
+            let text = rest.trim_start_matches(blank);
+            if markers == self.quotes || text.is_empty() || width(&rest[..rest.len() - text.len()]) < 4 {
+                continue;
+            }
+            let Some(&paragraph) = paragraphs.iter().rev().find(|paragraph| **paragraph < start) else {
+                continue;
+            };
+            let head = match self.src[..paragraph].rfind('\n') {
+                Some(newline) if newline >= range.start => {
+                    let rest = self.strip_quotes(&self.src[newline + 1..paragraph], 0, &[]);
+                    let blanks = rest.len() - rest.trim_start_matches(' ').len();
+                    &rest[blanks.min(self.indent)..]
+                }
+                _ => &self.src[range.start..paragraph],
+            };
+            let column = width(head) + 4 + self.indent;
+            let blanks = start + line.len() - rest.len()..start + line.len() - text.len();
+            edits.push((blanks, " ".repeat(column)));
+        }
+        edits
     }
 
     /// Skip to behind the end of the block whose start event was just read.
