@@ -1,0 +1,109 @@
+import fc from 'fast-check';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FolioEditor } from '../wasm/folio_web.js';
+import {
+  blockless,
+  documents,
+  dropPending,
+  expectInStep,
+  mount,
+  Outbox,
+  replicaOf,
+  type Side,
+  type Step,
+  steps,
+  take,
+  unmount
+} from './test/harness';
+
+const sides: Side[] = [];
+let errors: unknown[][] = [];
+
+beforeEach(() => {
+  errors = [];
+  // `check: true` and a refused change report through the console.
+  vi.spyOn(console, 'error').mockImplementation((...args) => void errors.push(args));
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await close();
+});
+
+function open(core: FolioEditor) {
+  errors = [];
+  const side = mount(core);
+  sides.push(side);
+  return side;
+}
+
+async function close() {
+  sides.splice(0).forEach(unmount);
+  document.getSelection()?.removeAllRanges();
+  await dropPending();
+}
+
+function expectQuiet(side: Side) {
+  if (errors.length > 0) throw new Error(`the editor reported: ${errors.map((args) => args.join(' ')).join('; ')}`);
+  expectInStep(side);
+}
+
+/** A step of one of two replicas, or an update one sends the other. */
+type Action = { side: 0 | 1; step: Step } | { side: 0 | 1; deliver: number };
+
+const actions: fc.Arbitrary<Action> = fc.oneof(
+  { weight: 4, arbitrary: fc.record({ side: fc.constantFrom(0 as const, 1 as const), step: steps }) },
+  { weight: 1, arbitrary: fc.record({ side: fc.constantFrom(0 as const, 1 as const), deliver: fc.nat() }) }
+);
+
+// A long search with a high FC_NUM_RUNS takes minutes.
+describe('the view and the core', { timeout: 30 * 60_000 }, () => {
+  it('stay in step through random steps in one view', async () => {
+    await fc.assert(
+      fc.asyncProperty(documents, fc.array(steps, { maxLength: 30 }), async (markdown, taken) => {
+        const side = open(new FolioEditor(markdown));
+        try {
+          for (const step of taken) {
+            await take(side, step);
+            expectQuiet(side);
+          }
+        } finally {
+          await close();
+        }
+      })
+    );
+  });
+
+  it('stay in step on two replicas that exchange updates in any order, and agree once synced', async () => {
+    await fc.assert(
+      fc.asyncProperty(documents, fc.array(actions, { maxLength: 30 }), async (markdown, taken) => {
+        const left = open(new FolioEditor(markdown));
+        const right = replicaOf(left);
+        sides.push(right);
+        try {
+          const pair = [left, right];
+          const outboxes = [new Outbox(left), new Outbox(right)];
+          for (const action of taken) {
+            if (pair.some(blockless)) break;
+            const side = pair[action.side];
+            if ('step' in action) {
+              await take(side, action.step);
+              outboxes[action.side].collect();
+            } else {
+              await outboxes[1 - action.side].deliver(side, action.deliver);
+            }
+            expectQuiet(side);
+          }
+          for (const [index, outbox] of outboxes.entries()) {
+            while (outbox.pending.length > 0) await outbox.deliver(pair[1 - index], 0);
+          }
+          expectQuiet(left);
+          expectQuiet(right);
+          expect(right.core.markdown()).toBe(left.core.markdown());
+        } finally {
+          await close();
+        }
+      })
+    );
+  });
+});
