@@ -1,7 +1,7 @@
 // The Folio web demo: a note in the editor, and a second copy of it that
 // shares every change and shows where the other caret is, the way two
 // people in one note would.
-import { createFolio, type Folio, type FolioHost } from '../src/index';
+import { createFolio, type Folio, type FolioHost, type TableSizing } from '../src/index';
 import sample from './sample.md?raw';
 import { aboveKeyboard, toolbar } from './toolbar';
 
@@ -12,6 +12,30 @@ function largeNote() {
     note += `## Section ${n}\n\nA paragraph with **bold** and a [link](https://example.com/${n}), long enough to wrap around once on a narrow screen.\n\n- An item\n  - A nested item\n- [ ] A task\n\n`;
   }
   return note;
+}
+
+/** A table of many columns, short and long, to try the sizing of tables
+ *  on. */
+function bigTable() {
+  const people = ['Ada Lovelace', 'Grace Hopper', 'Linus Torvalds', 'Margaret Hamilton', 'Alan Kay', 'Barbara Liskov'];
+  const notes = [
+    'Ships the parser',
+    'Waiting on review from the core team before the release can go out',
+    '',
+    'Blocked: the export drops the alignment of a column that was moved, see the issue',
+    'Done',
+    'Needs a test for tables inside a callout and inside a list item'
+  ];
+  const rows = [
+    '| # | Task | Owner | Status | Due | Estimate | Notes | Link |',
+    '| --: | :-- | :-- | :-: | :-- | --: | :-- | :-- |'
+  ];
+  for (let n = 1; n <= 24; n++) {
+    rows.push(
+      `| ${n} | Task number ${n} | ${people[n % people.length]} | ${n % 3 === 0 ? 'done' : 'open'} | 2026-12-${String(n).padStart(2, '0')} | ${(n * 37) % 90}h | ${notes[n % notes.length]} | https://example.com/folio/issues/${1000 + n} |`
+    );
+  }
+  return `\n## A bigger table\n\n${rows.join('\n')}\n`;
 }
 
 const notes = ['Inbox', 'Ideas', 'Reading list', 'Projects/Folio', 'Projects/Mindstream'];
@@ -52,6 +76,8 @@ function hostFor(presence: (selection: Uint8Array | undefined) => void): FolioHo
 const query = new URLSearchParams(location.search);
 const large = query.has('large');
 const single = query.has('single');
+const sizings = ['auto', 'sheet', 'document', 'content'];
+const tableSizing = (sizings.includes(query.get('tables') ?? '') ? query.get('tables') : 'auto') as TableSizing;
 /** On a touch screen the toolbar stands above the keyboard, and selected
  *  text gets the system's menu to copy and paste instead of the editor's
  *  toolbar. */
@@ -69,6 +95,13 @@ async function main() {
     if (!large) output.textContent = editors[0].markdown();
   };
 
+  const picker = document.getElementById('sizing') as HTMLSelectElement;
+  picker.value = tableSizing;
+  picker.addEventListener('change', () => {
+    query.set('tables', picker.value);
+    location.search = query.toString();
+  });
+
   document.body.classList.toggle('touch', touch);
   const bar = document.getElementById('bar')!;
   const commands = toolbar(bar);
@@ -78,7 +111,8 @@ async function main() {
     const other = () => editors[1 - index];
     const editor = await createFolio({
       parent: document.getElementById(id)!,
-      markdown: index === 0 ? (large ? largeNote() : sample) : undefined,
+      markdown: index === 0 ? (large ? largeNote() : sample + bigTable()) : undefined,
+      tableSizing,
       check: !large,
       surfaces: { commands },
       selectionToolbar: !touch,
