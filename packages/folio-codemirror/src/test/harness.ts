@@ -5,7 +5,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { Text } from '@codemirror/state';
+import { EditorSelection, type Text } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import fc from 'fast-check';
 import { FolioEditor, initSync } from '../../wasm/folio_web.js';
@@ -165,7 +165,7 @@ function at(fraction: number, doc: Text) {
   return Math.round(fraction * doc.length);
 }
 
-function press(target: EditorView, name: string) {
+export function press(target: EditorView, name: string) {
   const [shift, key] = name.startsWith('Shift-') ? [true, name.slice(6)] : [false, name];
   const event = new KeyboardEvent('keydown', { key, shiftKey: shift, bubbles: true, cancelable: true });
   target.contentDOM.dispatchEvent(event);
@@ -173,7 +173,7 @@ function press(target: EditorView, name: string) {
 
 /** Type the way a browser does: one transaction with the change and the
  *  caret behind it. */
-function type(
+export function type(
   view: EditorView,
   text: string,
   from = view.state.selection.main.from,
@@ -184,6 +184,14 @@ function type(
     selection: { anchor: from + text.length },
     userEvent: 'input.type'
   });
+}
+
+/** Move the caret one character the way a browser's arrow key does, or
+ *  collapse a range to the end the key points at. */
+export function arrow(view: EditorView, forward: boolean) {
+  const range = view.state.selection.main;
+  const moved = range.empty ? view.moveByChar(range, forward) : EditorSelection.cursor(forward ? range.to : range.from);
+  view.dispatch({ selection: EditorSelection.create([moved]), userEvent: 'select' });
 }
 
 /** Put the caret into a table cell the way a press on it does. */

@@ -67,7 +67,7 @@ pnpm check
 pnpm test
 ```
 
-The tests run in happy-dom against the core built as Wasm. A property test drives two CodeMirror views on two replicas with random keys, edits, pastes, block moves, table cell edits and updates that arrive in any order, and requires after every step that the view holds the core's text. It runs 10 cases by default. Set `FC_NUM_RUNS=2000` for a deeper run, and `FC_SEED` and `FC_PATH` to replay the seed and path a failure prints.
+The tests run in happy-dom against the core built as Wasm. A property test drives two CodeMirror views on two replicas with random keys, edits, pastes, block moves, table cell edits and updates that arrive in any order, and requires after every step that the view holds the core's text. A model-based test types, deletes, splits, indents, moves the caret, selects and undoes in paragraphs, headings and bullets, and after every command compares the blocks, the text and the selection with a reference model of the core's rules, undo groups included. Each test runs 10 cases by default. Set `FC_NUM_RUNS=2000` for a deeper run, and `FC_SEED` and `FC_PATH` to replay the seed and path a failure prints (`FC_SEED` alone for the model-based test).
 
 ## Crates
 
