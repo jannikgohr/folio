@@ -42,10 +42,7 @@ export const everyBlock = Object.values(blocks).join('\n\n');
 /** A document of some of the blocks, in any order. */
 export const documents = fc
   .shuffledSubarray(Object.values(blocks), { minLength: 1 })
-  .map((picked) => picked.join('\n\n'))
-  // Known bug: in a note that is only a divider every command throws "no
-  // block has the caret" (`---`, then Enter).
-  .filter((markdown) => markdown !== blocks.divider);
+  .map((picked) => picked.join('\n\n'));
 
 export interface Side {
   core: FolioEditor;
@@ -63,9 +60,6 @@ export function replicaOf(side: Side): Side {
   const core = FolioEditor.replica();
   const other = mount(core);
   applyAnswer(other.view, core.applyUpdate(side.core.encodeUpdate(undefined)), false);
-  // Known bug: a replica throws "no block has the caret" on every command
-  // until its caret is set (`replica()`, `applyUpdate`, `command('enter')`).
-  applyAnswer(other.view, core.select(0, 0));
   return other;
 }
 
@@ -302,11 +296,6 @@ export class Outbox {
     while (blockless(to) && this.pending.length > 0) {
       applyAnswer(to.view, to.core.applyUpdate(this.pending.shift()!), false);
     }
-    // Known bug: a remote update that rebuilds the caret's block leaves the
-    // caret in no block (`a`, the other replica pastes `b\n\nc` at 0, then
-    // `command('enter')` throws "no block has the caret").
-    const { anchor, head } = to.view.state.selection.main;
-    if (!blockless(to)) applyAnswer(to.view, to.core.select(anchor, head), false);
     await settled();
   }
 }
