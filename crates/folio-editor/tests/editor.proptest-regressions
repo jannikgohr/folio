@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 630ba81be745f49962ef170ed3b7d92eef42451329490b77a84898b94b59be28 # shrinks to start = "***<_", steps = [Type(Ours, Stroke { at: Index(9223372036854775808), delete: 2, text: "" })]
+cc 3dd98e966f9ada5aaf62f0dcc99f383f1bc34053dac3042c4429b6d167f0118b # shrinks to start = "<*" and ten steps of <em> tags typed and deleted on both sides, after which the line is a divider that stores text

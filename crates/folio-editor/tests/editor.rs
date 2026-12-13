@@ -361,6 +361,28 @@ fn marks_that_cross_after_a_merge_survive_the_buffer() {
     assert_eq!(ours.doc().inline(&block), Some(crossed));
 }
 
+/// They delete the word between `**` and `**`, which leaves a divider's
+/// line, while we type `[` in front of it. The `[` lands in the divider,
+/// which shows no text.
+#[test]
+fn text_typed_into_a_line_that_became_a_divider_elsewhere_is_hidden() {
+    let (mut ours, mut theirs) = (editor(1), editor(2));
+    let block = paragraph(&mut ours, "a");
+    sync(&mut ours, &mut theirs);
+    focus_end(&mut ours, &block);
+    focus_end(&mut theirs, &block);
+
+    add_mark(&mut theirs, &block, 0, 1, mark::STRONG);
+    ours.replace(0..0, "[").unwrap();
+    assert_eq!(text(&theirs), "**a**");
+    theirs.replace(2..3, "").unwrap();
+    sync(&mut ours, &mut theirs);
+
+    check(&ours).unwrap();
+    check(&theirs).unwrap();
+    assert_eq!(ours.doc().tree(), theirs.doc().tree());
+}
+
 #[test]
 fn ranges_that_split_a_character_are_rejected() {
     let mut editor = editor(1);
@@ -439,13 +461,16 @@ fn apply(editor: &mut Editor, block: &BlockId, step: &Step) {
 }
 
 /// The one rule: the document holds exactly what the buffer parses to. It
-/// holds after typing, after a command and after a merge.
+/// holds after typing, after a command and after a merge. The tree is the
+/// document: a merge can leave text in a block that takes none, and the
+/// tree hides it.
 fn check(editor: &Editor) -> Result<(), TestCaseError> {
     let buffer = editor.buffer().expect("a block has the caret");
-    let stored = editor.doc().inline(buffer.block()).unwrap();
+    let tree = editor.doc().tree();
+    let stored = &tree.find(buffer.block()).unwrap().text;
     // A line such as `***` is a divider, which holds no text.
     let parsed = if buffer.is_divider() { Inline::new() } else { parse_inline(buffer.text()).content };
-    prop_assert_eq!(&parsed, &stored, "the document holds parse(buffer)");
+    prop_assert_eq!(&parsed, stored, "the document holds parse(buffer)");
     let selection = buffer.selection();
     prop_assert!(buffer.text().is_char_boundary(selection.anchor));
     prop_assert!(buffer.text().is_char_boundary(selection.head));
