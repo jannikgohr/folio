@@ -133,7 +133,7 @@ Writes follow the repaired tree too. Deleting a block deletes what the tree show
 
 The Yrs `UndoManager` tracks transactions with the local origin. Remote edits never enter the stack.
 
-The editor decides where a group ends. A command is one group. Typing joins one group until a word starts, a command runs or the selection moves, so undo takes back a word at a time. A host that wants groups by time ends them from a timer. Next to each group the editor keeps the selection before and after it, and undo and redo put it back.
+The editor decides where a group ends. A command is one group. Typing joins one group until a word starts, a command runs or the selection moves, so undo takes back a word at a time. A host that wants groups by time ends them from a timer. Next to each group the editor keeps the selection before and after it, and undo and redo put it back. A command that changes nothing opens no group and leaves the last one alone. A group that leaves the document as it found it is no step: Yrs passes over one whose items cancel out, and the editor goes on over one that only swapped text for the same text, such as a letter typed and the same letter in front of it deleted.
 
 ## Editing commands
 

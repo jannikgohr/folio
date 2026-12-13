@@ -755,3 +755,69 @@ fn deleting_the_language_of_an_empty_code_block_keeps_the_block() {
     editor.backspace().unwrap();
     assert_eq!(markdown(&editor), "```\n```\n");
 }
+
+/// Press keys at buffer offsets: a key, or `Err(offset)` to put the caret
+/// there. Returns the scenario after each undo or redo.
+fn undo_run(start: &str, steps: &[Result<&str, usize>]) -> Vec<String> {
+    let mut editor = load(start);
+    let mut seen = Vec::new();
+    for step in steps {
+        match *step {
+            Err(offset) => editor.set_selection(BufferSelection::caret(offset)).unwrap(),
+            Ok("undo") => seen.push((editor.undo(), show(&editor).trim_end().to_owned())),
+            Ok("redo") => seen.push((editor.redo(), show(&editor).trim_end().to_owned())),
+            Ok("backspace") => editor.backspace().unwrap(),
+            Ok("delete") => editor.delete().unwrap(),
+            Ok("tab") => editor.indent().unwrap(),
+            Ok("break") => editor.break_undo_group(),
+            Ok(text) => editor.insert(text).unwrap(),
+        }
+    }
+    seen.into_iter()
+        .map(|(done, scenario)| if done { scenario } else { format!("none {scenario}") })
+        .collect()
+}
+
+#[test]
+fn typing_that_cancels_out_is_no_step_for_undo() {
+    let typed = [Ok("y"), Ok("break"), Ok("z"), Err(0), Ok("x"), Ok("delete")];
+    let keys = |more: &[Result<&'static str, usize>]| [&typed[..], more].concat();
+    assert_eq!(undo_run("x|", &keys(&[Ok("undo")])), ["xy|"]);
+    assert_eq!(
+        undo_run(
+            "x|",
+            &keys(&[Ok("undo"), Ok("undo"), Ok("undo"), Ok("redo"), Ok("redo"), Ok("redo"), Ok("undo")])
+        ),
+        ["xy|", "x|", "none x|", "xy|", "xyz|", "none xyz|", "xy|"]
+    );
+    assert_eq!(
+        undo_run("x|", &[Ok("y"), Err(0), Ok("x"), Ok("delete"), Ok("undo"), Ok("redo")]),
+        ["x|", "xy|"]
+    );
+    // Also when the letter that goes is the one that was there, so Yrs
+    // has the group take something back.
+    assert_eq!(
+        undo_run("x|", &[Ok("y"), Err(0), Ok("x"), Ok("backspace"), Ok("undo"), Ok("redo")]),
+        ["x|", "xy|"]
+    );
+    assert_eq!(
+        undo_run("x|", &[Ok("y"), Err(1), Ok("x"), Ok("backspace"), Ok("undo"), Ok("redo")]),
+        ["x|", "xy|"]
+    );
+    let keys = [Ok("backspace"), Ok("break"), Ok(" 👍🏽"), Ok("backspace"), Ok("backspace"), Ok("undo")];
+    assert_eq!(undo_run("# a| 👍🏽", &keys), ["# a| 👍🏽"]);
+}
+
+#[test]
+fn a_key_that_changes_nothing_leaves_undo_alone() {
+    let run = |start, key| undo_run(start, &[Ok("b"), Err(0), Ok(key), Ok("undo"), Ok("redo")]);
+    assert_eq!(run("|a", "backspace"), ["|a", "b|a"]);
+    assert_eq!(run("|a", "tab"), ["|a", "b|a"]);
+    let run = |key| undo_run("a|", &[Ok("x"), Err(2), Ok(key), Ok("undo"), Ok("redo")]);
+    assert_eq!(run("delete"), ["a|", "ax|"]);
+    // Between undos and redos too.
+    assert_eq!(
+        undo_run("|a", &[Ok("b"), Ok("undo"), Ok("redo"), Err(0), Ok("backspace"), Ok("undo"), Ok("redo")]),
+        ["|a", "b|a", "|a", "b|a"]
+    );
+}

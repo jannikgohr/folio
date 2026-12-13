@@ -200,9 +200,12 @@ impl Editor {
     pub fn edit<R>(&mut self, origin: Origin, f: impl FnOnce(&mut Edit<'_>) -> R) -> R {
         self.end_typing();
         let before = self.selection();
+        let version = self.doc.version();
         let result = self.doc.edit(origin, f);
         self.refresh();
-        self.record(before);
+        if self.doc.version() != version {
+            self.record(before);
+        }
         self.close_undo_group();
         result
     }
@@ -250,25 +253,39 @@ impl Editor {
     /// Take back the last group of local changes and put the selection
     /// where it was before them. Returns whether there was one.
     pub fn undo(&mut self) -> bool {
-        self.end_typing();
-        if !self.doc.undo() {
-            return false;
-        }
-        let step = self.undone.pop().unwrap_or(Step { before: None, after: None });
-        self.restore(step.before.as_ref());
-        self.redone.push(step);
-        true
+        self.take_back(true)
     }
 
     pub fn redo(&mut self) -> bool {
+        self.take_back(false)
+    }
+
+    /// Undo or redo one group that changes the document. Yrs passes over
+    /// groups whose items cancel out, and this goes on over groups that
+    /// only swap text for the same text, so neither counts as a step. The
+    /// steps of the selection follow the groups Yrs moved.
+    fn take_back(&mut self, undo: bool) -> bool {
         self.end_typing();
-        if !self.doc.redo() {
-            return false;
+        let tree = self.doc.tree();
+        loop {
+            let done = if undo { self.doc.undo() } else { self.doc.redo() };
+            let (undone, redone) = self.doc.undo_depth();
+            let ((from, from_depth), (to, to_depth)) = match undo {
+                true => ((&mut self.undone, undone), (&mut self.redone, redone)),
+                false => ((&mut self.redone, redone), (&mut self.undone, undone)),
+            };
+            let step = pop_to(from, from_depth);
+            if !done {
+                self.refresh();
+                return false;
+            }
+            let selection = if undo { step.before.clone() } else { step.after.clone() };
+            push_to(to, to_depth, step);
+            if *self.doc.tree() != *tree {
+                self.restore(selection.as_ref());
+                return true;
+            }
         }
-        let step = self.redone.pop().unwrap_or(Step { before: None, after: None });
-        self.restore(step.after.as_ref());
-        self.undone.push(step);
-        true
     }
 
     /// Run one local change. Typing that follows typing joins its undo
@@ -282,8 +299,12 @@ impl Editor {
             self.close_undo_group();
         }
         let before = self.selection();
+        let version = self.doc.version();
         let result = f(self);
-        self.record(before);
+        // A command that changed nothing is no step and extends none.
+        if self.doc.version() != version {
+            self.record(before);
+        }
         self.typing = typing;
         if !typing {
             self.close_undo_group();
@@ -395,6 +416,20 @@ impl Editor {
         }
         refresh
     }
+}
+
+/// Take the steps above `depth` off a stack of steps and return the one
+/// Yrs took back. Yrs passes over groups that change nothing on the way,
+/// and those go with it.
+fn pop_to(steps: &mut Vec<Step>, depth: usize) -> Step {
+    let popped = steps.split_off(depth.min(steps.len()));
+    popped.into_iter().next().unwrap_or(Step { before: None, after: None })
+}
+
+/// Put a step on a stack of steps that Yrs has `depth` groups on.
+fn push_to(steps: &mut Vec<Step>, depth: usize, step: Step) {
+    steps.resize(depth.saturating_sub(1), Step { before: None, after: None });
+    steps.push(step);
 }
 
 /// The blocks that can hold the caret, in document order: those with text
