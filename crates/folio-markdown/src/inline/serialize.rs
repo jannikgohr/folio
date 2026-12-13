@@ -883,7 +883,10 @@ mod tests {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(2000))]
+        #![proptest_config(ProptestConfig {
+            cases: std::env::var_os("PROPTEST_CASES").map_or(2000, |_| ProptestConfig::default().cases),
+            ..ProptestConfig::default()
+        })]
 
         /// The spelling the serializer falls back on reads back exactly,
         /// whatever the content. Everything else rests on this.

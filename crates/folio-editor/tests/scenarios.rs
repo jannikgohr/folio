@@ -918,7 +918,10 @@ mod random {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(300))]
+        #![proptest_config(ProptestConfig {
+            cases: std::env::var_os("PROPTEST_CASES").map_or(300, |_| ProptestConfig::default().cases),
+            ..ProptestConfig::default()
+        })]
 
         /// Two people press keys in the same document and sync now and
         /// then. No key fails, the tree stays valid, each buffer stays in

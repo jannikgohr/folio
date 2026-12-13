@@ -465,7 +465,10 @@ const TYPED: &str = concat!(
 );
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(2000))]
+    #![proptest_config(ProptestConfig {
+        cases: std::env::var_os("PROPTEST_CASES").map_or(2000, |_| ProptestConfig::default().cases),
+        ..ProptestConfig::default()
+    })]
 
     /// The rule the block buffer rests on: whatever content a document
     /// holds, writing it and reading it back gives the same content.

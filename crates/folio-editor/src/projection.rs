@@ -953,7 +953,11 @@ mod tests {
     }
 
     proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(200))]
+        #![proptest_config(proptest::prelude::ProptestConfig {
+            cases: std::env::var_os("PROPTEST_CASES")
+                .map_or(200, |_| proptest::prelude::ProptestConfig::default().cases),
+            ..proptest::prelude::ProptestConfig::default()
+        })]
 
         /// Whatever the view does, it holds the projection's text after
         /// every answer, and every line reads back as its block.

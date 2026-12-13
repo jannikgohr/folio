@@ -103,7 +103,10 @@ fn a_long_document_keeps_what_stayed() {
 const FILE: &str = "((a|b|c|d|a b|\\*\\*a\\*\\*|# h|- i|  - j|1\\. k|> q|```\nx\n```|---|\\| t \\| u \\|\n\\| - \\| - \\||\\$\\$\nm\n\\$\\$|- \\[ \\] l)\n\n?){0,10}";
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(400))]
+    #![proptest_config(ProptestConfig {
+        cases: std::env::var_os("PROPTEST_CASES").map_or(400, |_| ProptestConfig::default().cases),
+        ..ProptestConfig::default()
+    })]
 
     /// Whatever the document held and whatever the file says now, after
     /// the sync the document holds the file.

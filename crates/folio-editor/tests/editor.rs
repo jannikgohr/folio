@@ -554,7 +554,10 @@ fn run(steps: &[Step], start: &str) -> Result<(Editor, BlockId), TestCaseError> 
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(400))]
+    #![proptest_config(ProptestConfig {
+        cases: std::env::var_os("PROPTEST_CASES").map_or(400, |_| ProptestConfig::default().cases),
+        ..ProptestConfig::default()
+    })]
 
     /// Two people type Markdown, markers and tags included, into one block,
     /// format stretches of it and sync at random moments. Both end with the
