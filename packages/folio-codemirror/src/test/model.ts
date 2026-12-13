@@ -82,10 +82,6 @@ export class Model {
   typing = false;
   nextId = 0;
 
-  /** A change that changed nothing moved the selection of the last undo
-   *  group, which the core then restores. */
-  movedLastStep = false;
-
   /** Undo took back the Markdown of an input rule after more than the
    *  rule's own undo, and the core leaves part of it. */
   undidTypedLate = false;
@@ -108,13 +104,6 @@ export class Model {
   /** A copy to try a command on. */
   copy(): Model {
     return Object.assign(Object.create(Model.prototype), structuredClone({ ...this }));
-  }
-
-  /** Whether an undo group took the document back to where it started. */
-  hasEmptyGroup() {
-    return [...this.undone, ...this.redone].some(
-      (step) => JSON.stringify(step.before.blocks) === JSON.stringify(step.after.blocks)
-    );
   }
 
   rows(): Row[] {
@@ -210,9 +199,7 @@ export class Model {
     run();
     const after = this.snapshot();
     const last = this.undone[this.undone.length - 1];
-    if (JSON.stringify(before.blocks) === JSON.stringify(after.blocks)) {
-      if (last && JSON.stringify(last.after.selection) !== JSON.stringify(after.selection)) this.movedLastStep = true;
-    } else {
+    if (JSON.stringify(before.blocks) !== JSON.stringify(after.blocks)) {
       if (typing && this.typing && last) last.after = after;
       else this.undone.push({ before, after });
       this.redone = [];
@@ -226,7 +213,7 @@ export class Model {
 
   undo() {
     this.endTyping();
-    const step = this.undone.pop();
+    const step = popChange(this.undone);
     if (!step) return;
     if (step.rule === 'typed' && this.redone[this.redone.length - 1]?.rule !== 'change') this.undidTypedLate = true;
     this.restore(step.before);
@@ -235,7 +222,7 @@ export class Model {
 
   redo() {
     this.endTyping();
-    const step = this.redone.pop();
+    const step = popChange(this.redone);
     if (!step) return;
     this.restore(step.after);
     this.undone.push(step);
@@ -505,6 +492,14 @@ export class Model {
       level: block.kind === 'heading' ? block.level : undefined
     }));
   }
+}
+
+/** The last step that changes the blocks. Undo passes over and drops a
+ *  group that took them back to where it started. */
+function popChange(steps: Step[]) {
+  let step = steps.pop();
+  while (step && JSON.stringify(step.before.blocks) === JSON.stringify(step.after.blocks)) step = steps.pop();
+  return step;
 }
 
 /** A document of the model as Markdown, to open the editor on. */
