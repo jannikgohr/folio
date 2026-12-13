@@ -1,0 +1,122 @@
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: fuzz
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # A day without commits on main has nothing new to search.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      fresh: ${{ steps.check.outputs.fresh }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        run: |
+          age=$(( $(date +%s) - $(git log -1 --format=%ct) ))
+          if [ "${{ github.event_name }}" = workflow_dispatch ] || [ "$age" -lt 86400 ]; then
+            echo fresh=true >> "$GITHUB_OUTPUT"
+          else
+            echo fresh=false >> "$GITHUB_OUTPUT"
+          fi
+
+  fuzz:
+    needs: changes
+    if: needs.changes.outputs.fresh == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      # What earlier runs found, so the search goes on from there.
+      - uses: actions/cache/restore@v4
+        with:
+          path: fuzz/found
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - run: cargo fuzz build --sanitizer none
+        working-directory: fuzz
+      # Two and a half minutes a target. New inputs go into the first
+      # directory, the checked-in seeds stay as they are.
+      - name: Fuzz
+        working-directory: fuzz
+        run: |
+          status=0
+          for target in markdown inline editor sync; do
+            mkdir -p "found/$target"
+            cargo fuzz run --sanitizer none "$target" "found/$target" "corpus/$target" -- \
+              -max_total_time=150 -rss_limit_mb=2048 || status=1
+          done
+          exit $status
+      - if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: fuzz/found
+          key: fuzz-corpus-${{ github.run_id }}
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashes
+          path: fuzz/artifacts
+          if-no-files-found: ignore
+
+  # The property tests with many more cases than CI runs.
+  properties:
+    needs: changes
+    if: needs.changes.outputs.fresh == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: >-
+          cargo test --release
+          -p folio-markdown --test meaning --test blocks --test inline
+          -p folio-editor --test editor --test scenarios --test round_trip --test sync
+        env:
+          PROPTEST_CASES: 5000
+
+  web-properties:
+    needs: changes
+    if: needs.changes.outputs.fresh == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: packages/folio-codemirror
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: packages/folio-codemirror/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:wasm
+      - run: pnpm test
+        env:
+          FC_NUM_RUNS: 1000
