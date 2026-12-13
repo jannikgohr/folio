@@ -315,7 +315,7 @@ impl BlockBuffer {
             let Some(previous) = previous_boundary(&self.text, range.start) else { return Ok(()) };
             range.start = previous;
         }
-        self.replace(doc, range, "")
+        self.delete_range(doc, range)
     }
 
     /// Delete the selection, or the character behind the caret.
@@ -324,6 +324,19 @@ impl BlockBuffer {
         if range.is_empty() {
             let Some(next) = next_boundary(&self.text, range.end) else { return Ok(()) };
             range.end = next;
+        }
+        self.delete_range(doc, range)
+    }
+
+    /// Delete a range of the text. An escaped character goes with its
+    /// backslash, which would otherwise turn into a character of its own.
+    pub(crate) fn delete_range(&mut self, doc: &mut Doc, mut range: Range<usize>) -> Result<(), EditorError> {
+        let escapes =
+            self.parsed.constructs.iter().filter(|construct| construct.kind == ConstructKind::Escape);
+        for escape in escapes {
+            if range.start <= escape.markers[0].end && escape.range.end <= range.end {
+                range.start = range.start.min(escape.range.start);
+            }
         }
         self.replace(doc, range, "")
     }

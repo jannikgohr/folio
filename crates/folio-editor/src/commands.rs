@@ -497,7 +497,7 @@ impl Editor {
             let in_buffer = |editor: &mut Editor| {
                 let buffer = editor.buffer.as_mut().ok_or(EditorError::NoFocus)?;
                 let range = buffer.selection().range();
-                buffer.replace(&mut editor.doc, range, "")
+                buffer.delete_range(&mut editor.doc, range)
             };
             // In one block only a document of that one block, other than a
             // paragraph, needs more than its text deleted.

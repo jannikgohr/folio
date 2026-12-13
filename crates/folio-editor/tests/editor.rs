@@ -193,6 +193,25 @@ fn a_paragraph_that_reads_like_a_heading_keeps_a_backslash_in_its_buffer() {
 }
 
 #[test]
+fn deleting_an_escaped_character_takes_its_escape_along() {
+    let delete = |selection: BufferSelection, forward: bool| {
+        let mut editor = load("|\\# a");
+        assert_eq!(text(&editor), "\\# a");
+        editor.set_selection(selection).unwrap();
+        match forward {
+            true => editor.delete().unwrap(),
+            false => editor.backspace().unwrap(),
+        }
+        let block = editor.buffer().unwrap().block().clone();
+        editor.doc().inline(&block).unwrap().plain_text()
+    };
+    assert_eq!(delete(BufferSelection::caret(2), false), " a");
+    assert_eq!(delete(BufferSelection::caret(1), true), " a");
+    assert_eq!(delete(BufferSelection { anchor: 1, head: 2 }, false), " a");
+    assert_eq!(delete(BufferSelection { anchor: 2, head: 1 }, true), " a");
+}
+
+#[test]
 fn a_new_level_from_elsewhere_rebuilds_the_prefix() {
     let mut editor = load("## Ti|tle");
     let block = editor.buffer().unwrap().block().clone();
