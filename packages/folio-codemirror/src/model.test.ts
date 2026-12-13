@@ -64,7 +64,8 @@ function hitsKnownBug(model: Model, change: (model: Model) => void) {
   // The model has no buffer, so it cannot follow the escape of a restored `\# a`.
   if (tried.escapedHeading) return true;
   // Known bug: undo leaves part of an input rule's Markdown after another change to it was undone.
-  return tried.undidTypedLate;
+  // Known bug in yrs: undo leaves part of typing that an undone Enter brought back and an edit split.
+  return tried.undidTypedLate || tried.undidSplitRedone;
 }
 
 /** A command that does the same to the model and to the editor. */
