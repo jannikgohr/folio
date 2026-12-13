@@ -133,4 +133,21 @@ describe('tables', () => {
     expect(cellEditor(view)?.state.doc.toString()).toBe('a**b**');
     expect(core.holds(view.state.doc.toString())).toBe(true);
   });
+
+  it('keep the main view on the core when that selection leaves a cell in a spelling of its own', async () => {
+    const { core, view } = open(table);
+    applyAnswer(view, core.select(0, 1));
+    await settled();
+    cellEditor(view)!.dispatch({ changes: { from: 0, to: 1, insert: '<b>x</b>' }, selection: { anchor: 8 } });
+    await settled();
+    expect(view.state.doc.toString()).toBe('<b>x</b>\n**b**\nc\nd');
+    view.dispatch({ selection: { anchor: 8, head: 11 } });
+    await settled();
+    const cell = cellEditor(view)!;
+    cell.dispatch({ changes: { from: 0, insert: 'a' }, selection: { anchor: 1 }, userEvent: 'input.type' });
+    await settled();
+    expect(view.state.doc.toString()).toBe(core.text());
+    expect(core.markdown()).toBe('| **x** | a**b** |\n| --- | ---: |\n| c | d |\n');
+    expect(cellEditor(view)?.state.doc.toString()).toBe('a**b**');
+  });
 });

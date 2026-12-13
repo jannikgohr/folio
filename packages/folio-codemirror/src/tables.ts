@@ -437,19 +437,29 @@ class CellEditor {
    *  text when this update ends. */
   forward(tr: Transaction) {
     if (tr.annotation(fromMain) || (!tr.docChanged && !tr.selection)) return tr;
-    const base = this.base();
+    let base = this.base();
     const selection = tr.newSelection.main;
     const { core } = this.context;
+    const main: TransactionSpec[] = [];
     let typed: { from: number; to: number; insert: string } | undefined;
     let update: CoreUpdate;
     try {
       if (tr.docChanged) {
         // A cell editor that opened under a selection reaching out of its
-        // cell shows a caret of its own, and the user typed there.
+        // cell shows a caret of its own, and the user typed there. Moving
+        // the core's selection there may rewrite the block it leaves.
         const shown = tr.startState.selection.main;
         const held = this.main.state.selection.main;
         if (held.anchor !== base + shown.anchor || held.head !== base + shown.head) {
-          core.select(base + shown.anchor, base + shown.head);
+          const moved = core.select(base + shown.anchor, base + shown.head);
+          for (const changes of moved.changes) {
+            main.push({ changes, sequential: true });
+            if (changes.to <= base) base += changes.insert.length - (changes.to - changes.from);
+          }
+          if (moved.changes.length > 0) {
+            const at = base;
+            this.base = () => at;
+          }
         }
         let [fromA, toA, fromB, toB] = [Infinity, -Infinity, Infinity, -Infinity];
         tr.changes.iterChangedRanges((fa, ta, fb, tb) => {
@@ -471,8 +481,7 @@ class CellEditor {
       );
       return tr;
     }
-    const main: TransactionSpec[] = [];
-    if (typed) main.push({ changes: typed });
+    if (typed) main.push({ changes: typed, sequential: main.length > 0 });
     for (const changes of update.changes) main.push({ changes, sequential: main.length > 0 });
     main.push({ selection: { anchor: update.anchor, head: update.head }, sequential: main.length > 0 });
     main[0] = { ...main[0], annotations: fromCore.of(true) };
