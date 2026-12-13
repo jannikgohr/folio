@@ -60,6 +60,8 @@ cargo run -p folio-markdown --example normalize -- note.md
 
 The second command prints a file the way Folio would save it.
 
+The fuzz targets in `fuzz/` feed random bytes to import and export, the inline codec, the editor driven through its UTF-16 projection, and two replicas syncing. They need nightly and `cargo install cargo-fuzz`. Run one from `fuzz/` with `cargo +nightly fuzz run -s none editor -- -max_total_time=300`; the targets are `markdown`, `inline`, `editor` and `sync`. A scheduled job fuzzes main once a day when it has new commits, and runs the property tests with more cases than CI does.
+
 TypeScript, in `packages/folio-codemirror`, after `pnpm build:wasm`:
 
 ```sh
