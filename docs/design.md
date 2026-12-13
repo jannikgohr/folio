@@ -246,7 +246,7 @@ A block that is matched keeps its identity, so the caret, a selection and what o
 
 The widget looks at the file's time of change at every key and click. If nothing is unsaved it takes the file in. Otherwise the document stays and the user is told that a save will replace the file.
 
-A host that syncs asks the document to keep its updates. Each transaction that was made here, undo included, gives one, and what came from another replica gives none, so nothing is sent back to where it came from. A replica that joins gets the whole document first. The widget hands the updates to the host as actions and takes those of the other replicas in. The demo shows this with two processes and one socket.
+A host that syncs asks the document to keep its updates. Each transaction that was made here, undo included, gives one, and what came from another replica gives none, so nothing is sent back to where it came from. A replica that joins gets the whole document first, and the caret lands at the start of its first block, as when a file opens. An update that removes the block with the caret puts the caret at the start of the block now in that place. The widget hands the updates to the host as actions and takes those of the other replicas in. The demo shows this with two processes and one socket.
 
 Version one merges edits made on other devices. It has no cursors of other users.
 

@@ -4,7 +4,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use folio_markdown::Syntax;
-use folio_model::{Affinity, Doc, Edit, Origin, Parent, Position, Schema, StickyPosition, TextKind};
+use folio_model::{
+    Affinity, Doc, Edit, Node, Origin, Parent, Position, Schema, StickyPosition, TextKind, Tree,
+};
 
 use crate::buffer::{BlockBuffer, BufferSelection, EditorError, Refresh};
 
@@ -90,8 +92,9 @@ impl Editor {
     }
 
     /// An editor on a Markdown file, read with `syntax`, with the caret at
-    /// the start of the first block that has text. An empty file is one
-    /// empty paragraph.
+    /// the start of the first block that has text, or of the first leaf,
+    /// such as a divider, when none has text. An empty file is one empty
+    /// paragraph.
     pub fn open(markdown: &str, syntax: Syntax) -> Self {
         let mut doc = Doc::new(Arc::new(Schema::core()));
         let mut blocks = syntax.import(markdown);
@@ -100,13 +103,8 @@ impl Editor {
         }
         doc.edit(Origin::System, |edit| edit.insert_trees(Parent::Root, 0, &blocks))
             .expect("an imported file is a valid document");
-        let tree = doc.tree();
-        let first = tree.iter().find(|node| doc.schema().spec(&node.kind).text != TextKind::None);
-        let caret = first.map(|node| Position::new(node.id.clone(), 0, Affinity::After));
         let mut editor = Editor::with_syntax(doc, syntax);
-        if let Some(caret) = caret {
-            editor.focus(&caret).expect("the block was just read from the tree");
-        }
+        editor.keep_caret(None);
         editor
     }
 
@@ -213,10 +211,19 @@ impl Editor {
     }
 
     /// Apply an update from another replica and say what it did to the
-    /// buffer.
+    /// buffer. When the buffer's block is gone, or no block had the caret
+    /// yet, the caret goes to the start of a block.
     pub fn apply_update(&mut self, update: &[u8]) -> Result<Refresh, EditorError> {
+        let before = self.doc.tree();
+        let open = self.buffer.as_ref().map(|buffer| buffer.block().clone());
         self.doc.apply_update(update)?;
-        Ok(self.refresh().max_gone(self.drop_unlisted()))
+        let refresh = self.refresh().max_gone(self.drop_unlisted());
+        if self.buffer.is_none() {
+            // The caret goes to the block now in the place of its own.
+            let near = open.and_then(|open| places(&self.doc, &before).position(|node| node.id == open));
+            self.keep_caret(near);
+        }
+        Ok(refresh)
     }
 
     /// End the current undo group. Typing joins one group until something
@@ -347,6 +354,25 @@ impl Editor {
         false
     }
 
+    /// With no block holding the caret, put it at the start of the block
+    /// at index `near` among the blocks that can hold it, or of the last
+    /// one when there are fewer. Without `near`, at the start of the first
+    /// block with text, or of the first leaf when none has text.
+    pub(crate) fn keep_caret(&mut self, near: Option<usize>) {
+        if self.buffer.is_some() {
+            return;
+        }
+        let tree = self.doc.tree();
+        let places: Vec<&Node> = places(&self.doc, &tree).collect();
+        let place = match near {
+            Some(near) => places.get(near.min(places.len().saturating_sub(1))),
+            None => places.iter().find(|node| self.doc.schema().spec(&node.kind).text != TextKind::None),
+        };
+        if let Some(block) = place.or(places.first()).map(|node| node.id.clone()) {
+            let _ = self.place_caret(&block, 0);
+        }
+    }
+
     pub(crate) fn refresh(&mut self) -> Refresh {
         let refresh = self.buffer.as_mut().map_or(Refresh::Unchanged, |buffer| buffer.refresh(&self.doc));
         if refresh == Refresh::Gone {
@@ -355,4 +381,11 @@ impl Editor {
         }
         refresh
     }
+}
+
+/// The blocks that can hold the caret, in document order: those with text
+/// and the leaves, such as a divider.
+fn places<'a>(doc: &Doc, tree: &'a Tree) -> impl Iterator<Item = &'a Node> {
+    let schema = doc.schema().clone();
+    tree.iter().filter(move |node| schema.spec(&node.kind).text != TextKind::None || node.children.is_empty())
 }
