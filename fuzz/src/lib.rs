@@ -136,14 +136,6 @@ impl Pane {
     }
 
     fn input(&mut self, from: usize, to: usize, insert: &str) {
-        // Known bug: a line break typed into a table cell leaves its line behind the cell.
-        let lines = self.projection.lines();
-        if insert.contains('\n')
-            && !lines.is_empty()
-            && lines[self.projection.locate(from).0].info.kind == "table_cell"
-        {
-            return;
-        }
         self.view.splice(from..to, insert.encode_utf16());
         let caret = from + Unit::Utf16.len(insert);
         let update = self.projection.input(&mut self.editor, from, to, insert, caret, caret);

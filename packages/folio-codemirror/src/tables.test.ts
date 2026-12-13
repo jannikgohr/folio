@@ -74,6 +74,18 @@ describe('tables', () => {
     expect(cellEditor(view)?.state.doc.toString()).toBe('');
   });
 
+  it('go to the cell below when a keyboard types a line break into a cell', async () => {
+    const { core, view } = open(`${table}\n\nend`);
+    applyAnswer(view, core.select(0, 0));
+    await settled();
+    const cell = cellEditor(view)!;
+    cell.dispatch({ changes: { from: 1, insert: '\n' }, selection: { anchor: 2 }, userEvent: 'input.type' });
+    await settled();
+    expect(core.markdown()).toBe('| a | **b** |\n| --- | ---: |\n| c | d |\n\nend\n');
+    expect(core.holds(view.state.doc.toString())).toBe(true);
+    expect(cellEditor(view)?.state.doc.toString()).toBe('c');
+  });
+
   it('offer the actions of a row and run one', async () => {
     const { core, view, tableMenu } = open(table);
     applyAnswer(view, core.select(view.state.doc.length, view.state.doc.length));
