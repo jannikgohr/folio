@@ -1,86 +1,117 @@
 /**
- * How a table sizes its columns, and the handles that resize them. A
- * prototype: each way follows another kind of editor.
+ * How a table sizes its columns, the handles that resize them, and how a
+ * table gets more room than the text column. A prototype: each way
+ * follows another kind of editor.
  *
- * - `auto`: the browser's table layout, as before.
+ * Sizing:
+ * - `auto`: the browser's table layout, as before. None of the rest
+ *   applies to it.
  * - `sheet`: a spreadsheet's. Columns fit their content between 64 and
  *   320 pixels, a cell keeps to one line and cuts its text off, and the
  *   cell being edited spreads over its neighbors.
  * - `document`: a word processor's "fit to window". The table is as wide
- *   as the editor, columns share that width by their content, and a
- *   border moves between the two columns next to it.
+ *   as its room, columns share that width by their content, and a border
+ *   moves between the two columns next to it.
  * - `content`: a column is as wide as its content up to 360 pixels, and
  *   longer text wraps. A small table stays small and a big one scrolls.
  *
  * Dragging the border at a column's right sets its width, and a double
  * click gives it back to the automatic sizing.
+ *
+ * Room, for when the host keeps text to a readable width:
+ * - `none`: a table keeps to the text column and scrolls.
+ * - `auto`: a table that does not fit the text column grows into the
+ *   margins on both sides as far as it needs, up to the editor's width.
+ * - `toggle`: a button gives one table the editor's whole width, and
+ *   takes it back.
+ * - `focus`: a button opens the table over the page, and Escape, the
+ *   button or a click beside it closes it.
  */
 import { type EditorState, StateEffect, StateField } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
+import { icon } from './icons';
 
 export type TableSizing = 'auto' | 'sheet' | 'document' | 'content';
+export type TableRoom = 'none' | 'auto' | 'toggle' | 'focus';
 
-/** Widths the user gave, by column: pixels, or in `document` a share of
- *  the table's width. `null` is a column that sizes itself. */
-type Widths = (number | null)[];
+/** What the user set on one table. `widths` holds pixels, or in
+ *  `document` shares of the table's width, and `null` for a column that
+ *  sizes itself. */
+interface Settings {
+  widths: (number | null)[];
+  wide: boolean;
+  open: boolean;
+}
 
-const setWidths = StateEffect.define<{ from: number; to: number; widths: Widths }>({
+const unset: Settings = { widths: [], wide: false, open: false };
+
+const setTable = StateEffect.define<{ from: number; to: number; settings: Settings }>({
   map: (value, changes) => ({ ...value, from: changes.mapPos(value.from, 1), to: changes.mapPos(value.to, -1) })
 });
 
-/** The widths the user gave, by where their table starts. They last as
- *  long as the view: Markdown has no place for them. */
-export const columnWidths = StateField.define<ReadonlyMap<number, Widths>>({
+/** What the user set on tables, by where each starts. It lasts as long as
+ *  the view: Markdown has no place for it. */
+export const tableSettings = StateField.define<ReadonlyMap<number, Settings>>({
   create: () => new Map(),
   update(value, tr) {
     let next = value;
     if (tr.docChanged && value.size > 0) {
-      next = new Map([...value].map(([at, widths]) => [tr.changes.mapPos(at, 1), widths]));
+      next = new Map([...value].map(([at, settings]) => [tr.changes.mapPos(at, 1), settings]));
     }
     for (const effect of tr.effects) {
-      if (!effect.is(setWidths)) continue;
-      const { from, to, widths } = effect.value;
+      if (!effect.is(setTable)) continue;
+      const { from, to, settings } = effect.value;
       const map = new Map([...next].filter(([at]) => at < from || at >= to));
-      map.set(from, widths);
+      map.set(from, settings);
       next = map;
     }
     return next;
   }
 });
 
-function stored(state: EditorState, from: number, to: number): Widths {
-  for (const [at, widths] of state.field(columnWidths, false) ?? []) {
-    if (at >= from && at < to) return widths;
+function stored(state: EditorState, from: number, to: number): Settings {
+  for (const [at, settings] of state.field(tableSettings, false) ?? []) {
+    if (at >= from && at < to) return settings;
   }
-  return [];
+  return unset;
 }
 
 interface Sizer {
   sizing: Exclude<TableSizing, 'auto'>;
+  room: TableRoom;
   view: EditorView;
+  /** The widget's DOM, in the text column. */
   wrap: HTMLElement;
+  /** The box that floats over the page when the table is open. */
+  frame: HTMLElement;
+  /** The box that scrolls the table and holds its handles. */
+  scroller: HTMLElement;
   table: HTMLTableElement;
   cols: HTMLTableColElement[];
   layer: HTMLElement;
   handles: HTMLElement[];
+  button?: HTMLButtonElement;
   edges(): { from: number; to: number } | undefined;
   pending: boolean;
   /** A drag sets the widths, and sizing again would undo it. */
   dragging: boolean;
   observer: ResizeObserver;
+  /** The width of the editor's text the table was last sized for. */
+  column: number;
 }
 
 const sizers = new WeakMap<HTMLElement, Sizer>();
 
 const narrowest = 48;
 
-/** Give a new table's DOM its columns and resize handles. */
+/** Give a new table's DOM its columns, resize handles and room button. */
 export function prepare(
   view: EditorView,
   wrap: HTMLElement,
   table: HTMLTableElement,
   columns: number,
   sizing: TableSizing,
+  room: TableRoom,
   edges: () => { from: number; to: number } | undefined
 ) {
   if (sizing === 'auto') return;
@@ -88,15 +119,42 @@ export function prepare(
   const group = document.createElement('colgroup');
   const cols = Array.from({ length: columns }, () => group.appendChild(document.createElement('col')));
   table.prepend(group);
+  const frame = document.createElement('div');
+  frame.className = 'cm-folio-table-frame';
+  const scroller = document.createElement('div');
+  scroller.className = 'cm-folio-table-scroller';
   const layer = document.createElement('div');
   layer.className = 'cm-folio-table-handles';
-  wrap.appendChild(layer);
+  scroller.append(table, layer);
+  frame.appendChild(scroller);
+  wrap.appendChild(frame);
   // The room a table gets changes after it is drawn, such as when a font
-  // loads or a pane opens next to the editor.
-  const observer = new ResizeObserver(() => resize(wrap));
-  const sizer: Sizer = { sizing, view, wrap, table, cols, layer, handles: [], edges, pending: false, dragging: false, observer };
+  // loads, a pane opens next to the editor or the text gets narrower.
+  const observer = new ResizeObserver((entries) => {
+    const text = entries.find((entry) => entry.target === view.contentDOM);
+    if (entries.length === 1 && text && text.contentRect.width === sizer.column) return;
+    resize(wrap);
+  });
+  const sizer: Sizer = {
+    sizing,
+    room,
+    view,
+    wrap,
+    frame,
+    scroller,
+    table,
+    cols,
+    layer,
+    handles: [],
+    edges,
+    pending: false,
+    dragging: false,
+    observer,
+    column: view.contentDOM.clientWidth
+  };
   observer.observe(wrap);
   observer.observe(table);
+  if (room !== 'none') observer.observe(view.contentDOM);
   // A word processor's table has no border to drag at its right edge.
   const count = sizing === 'document' ? columns - 1 : columns;
   for (let column = 0; column < count; column++) {
@@ -109,13 +167,41 @@ export function prepare(
     layer.appendChild(handle);
     sizer.handles.push(handle);
   }
+  if (room === 'toggle' || room === 'focus') {
+    const key = room === 'toggle' ? 'wide' : 'open';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'cm-folio-table-room';
+    button.addEventListener('mousedown', (event) => event.preventDefault());
+    button.addEventListener('click', () => store(sizer, (settings) => (settings[key] = !settings[key])));
+    frame.appendChild(button);
+    sizer.button = button;
+  }
+  if (room === 'focus') {
+    const backdrop = document.createElement('div');
+    backdrop.className = 'cm-folio-table-backdrop';
+    backdrop.addEventListener('mousedown', (event) => {
+      event.preventDefault();
+      store(sizer, (settings) => (settings.open = false));
+    });
+    wrap.appendChild(backdrop);
+    frame.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || !wrap.classList.contains('cm-folio-table-open')) return;
+      event.preventDefault();
+      store(sizer, (settings) => (settings.open = false));
+    });
+  }
   sizers.set(wrap, sizer);
 }
 
 /** Stop watching a table that is gone. */
 export function release(wrap: HTMLElement) {
-  sizers.get(wrap)?.observer.disconnect();
+  const sizer = sizers.get(wrap);
+  if (!sizer) return;
+  sizer.observer.disconnect();
   sizers.delete(wrap);
+  wrap.classList.remove('cm-folio-table-open');
+  lift(sizer.view);
 }
 
 /** Size the table again once the current update is drawn. */
@@ -140,9 +226,88 @@ export function clip(nodes: Node[]): HTMLElement {
 function layout(sizer: Sizer) {
   const edges = sizer.edges();
   if (!edges) return;
-  const given = stored(sizer.view.state, edges.from, edges.to);
-  apply(sizer, widthsFor(sizer, measure(sizer), given));
+  const settings = stored(sizer.view.state, edges.from, edges.to);
+  sizer.column = sizer.view.contentDOM.clientWidth;
+  const open = sizer.room === 'focus' && settings.open;
+  show(sizer, open);
+  const content = measure(sizer);
+  const fixed = sizer.sizing === 'document' ? undefined : pixels(sizer.sizing, content, settings.widths);
+  // A table in a callout stays in the callout's box.
+  const inCallout = sizer.wrap.classList.contains('cm-folio-callout');
+  if (open || inCallout || sizer.room === 'none' || sizer.room === 'focus') extend(sizer, 0);
+  else if (sizer.room === 'toggle') extend(sizer, settings.wide ? Infinity : 0);
+  else {
+    // The table's own width, with the scroller's padding, the borders and
+    // the handle on its right edge.
+    const need = sum(fixed ?? content) + 32 - (sizer.wrap.getBoundingClientRect().width - margins(sizer));
+    extend(sizer, need <= 0 ? 0 : fixed ? need : Infinity);
+  }
+  apply(sizer, fixed ?? shares(sizer, content, settings.widths));
   place(sizer);
+  label(sizer, settings);
+}
+
+function margins({ wrap }: Sizer) {
+  return -(parseFloat(wrap.style.marginLeft || '0') + parseFloat(wrap.style.marginRight || '0'));
+}
+
+/** Let the table reach `by` pixels into the margins beside the text, half
+ *  on each side where there is room, or as far as it can. */
+function extend(sizer: Sizer, by: number) {
+  const { wrap, table, view } = sizer;
+  let [left, right] = [0, 0];
+  if (by > 0) {
+    const text = view.contentDOM.getBoundingClientRect();
+    const style = getComputedStyle(view.contentDOM);
+    const scroller = view.scrollDOM.getBoundingClientRect();
+    const edge = 8;
+    const start = scroller.left + view.scrollDOM.clientLeft + edge;
+    const end = scroller.left + view.scrollDOM.clientLeft + view.scrollDOM.clientWidth - edge;
+    const reach = {
+      left: Math.max(0, text.left + parseFloat(style.paddingLeft) - start),
+      right: Math.max(0, end - (text.right - parseFloat(style.paddingRight)))
+    };
+    left = Math.min(by / 2, reach.left);
+    right = Math.min(by - left, reach.right);
+    left = Math.min(by - right, reach.left);
+  }
+  wrap.style.marginLeft = left ? `${-left}px` : '';
+  wrap.style.marginRight = right ? `${-right}px` : '';
+  wrap.classList.toggle('cm-folio-table-wide', left + right > 0);
+  // A table narrower than the room it was given stands in its middle.
+  table.style.marginInline = left + right > 0 ? 'auto' : '';
+}
+
+/** Open the table over the page or put it back, keeping its place in the
+ *  text as tall as it was. */
+function show({ wrap, view }: Sizer, open: boolean) {
+  if (open === wrap.classList.contains('cm-folio-table-open')) return;
+  wrap.style.height = open ? `${wrap.getBoundingClientRect().height}px` : '';
+  wrap.classList.toggle('cm-folio-table-open', open);
+  lift(view);
+}
+
+/** CodeMirror's scroller is a stacking context, which would keep an open
+ *  table under whatever the host draws over the editor. */
+function lift(view: EditorView) {
+  view.dom.classList.toggle('cm-folio-table-lifted', view.contentDOM.querySelector('.cm-folio-table-open') !== null);
+}
+
+function label({ button, room }: Sizer, settings: Settings) {
+  if (!button) return;
+  const [name, title] =
+    room === 'toggle'
+      ? settings.wide
+        ? ['fold-horizontal', 'Keep to the text width']
+        : ['unfold-horizontal', 'Use the full width']
+      : settings.open
+        ? ['x', 'Close']
+        : ['maximize-2', 'Open big'];
+  if (button.dataset.icon === name) return;
+  button.dataset.icon = name;
+  button.title = title;
+  button.setAttribute('aria-label', title);
+  button.replaceChildren(icon(name)!);
 }
 
 /** How wide each column's content is on one line. */
@@ -154,22 +319,25 @@ function measure({ table, cols }: Sizer): number[] {
   return widths;
 }
 
-/** The room the editor gives the table. */
-function room({ wrap }: Sizer) {
-  const style = getComputedStyle(wrap);
-  return wrap.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+/** The room the table has inside its scroller. */
+function room({ scroller }: Sizer) {
+  const style = getComputedStyle(scroller);
+  return scroller.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
 }
 
 const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
 
-function widthsFor(sizer: Sizer, content: number[], given: Widths): number[] {
-  if (sizer.sizing === 'sheet') return content.map((width, i) => given[i] ?? Math.min(Math.max(width, 64), 320));
-  if (sizer.sizing === 'content') return content.map((width, i) => given[i] ?? Math.min(width, 360));
-  // A word processor: the columns the user sized keep their share, and the
-  // others share the rest. When their content fits, each grows by its
-  // content. When it does not, a column narrower than an even share keeps
-  // its content's width, and the wider ones split what is left evenly, so
-  // short values stay on one line and long text wraps.
+function pixels(sizing: 'sheet' | 'content', content: number[], given: Settings['widths']): number[] {
+  if (sizing === 'sheet') return content.map((width, i) => given[i] ?? Math.min(Math.max(width, 64), 320));
+  return content.map((width, i) => given[i] ?? Math.min(width, 360));
+}
+
+/** A word processor: the columns the user sized keep their share, and the
+ *  others share the rest. When their content fits, each grows by its
+ *  content. When it does not, a column narrower than an even share keeps
+ *  its content's width, and the wider ones split what is left evenly, so
+ *  short values stay on one line and long text wraps. */
+function shares(sizer: Sizer, content: number[], given: Settings['widths']): number[] {
   const width = room(sizer);
   const widths = content.map((_, i) => (given[i] == null ? NaN : given[i]! * width));
   const open = content.map((_, i) => i).filter((i) => Number.isNaN(widths[i]));
@@ -200,14 +368,14 @@ function apply(sizer: Sizer, widths: number[], width = room(sizer)) {
 
 /** Put the handles on the columns' right borders. A spreadsheet has them
  *  only in its header. */
-function place({ sizing, wrap, table, layer, handles }: Sizer) {
+function place({ sizing, scroller, table, layer, handles }: Sizer) {
   const header = table.rows[0];
   if (!header) return;
-  const box = wrap.getBoundingClientRect();
-  const left = box.left + wrap.clientLeft - wrap.scrollLeft;
+  const box = scroller.getBoundingClientRect();
+  const left = box.left + scroller.clientLeft - scroller.scrollLeft;
   const top = table.getBoundingClientRect().top;
   layer.style.left = '0';
-  layer.style.top = `${top - box.top - wrap.clientTop + wrap.scrollTop}px`;
+  layer.style.top = `${top - box.top - scroller.clientTop + scroller.scrollTop}px`;
   layer.style.height = `${(sizing === 'sheet' ? header : table).getBoundingClientRect().height}px`;
   handles.forEach((handle, i) => {
     const cell = header.cells[i];
@@ -248,7 +416,7 @@ function drag(sizer: Sizer, column: number, event: PointerEvent) {
     handle.classList.remove('cm-folio-table-resize-active');
     if (widths === start) return;
     const pair = sizer.sizing === 'document' ? [column, column + 1] : [column];
-    store(sizer, (given) => {
+    store(sizer, ({ widths: given }) => {
       for (const i of pair) given[i] = sizer.sizing === 'document' ? widths[i] / width : widths[i];
     });
   };
@@ -258,23 +426,35 @@ function drag(sizer: Sizer, column: number, event: PointerEvent) {
 }
 
 function reset(sizer: Sizer, column: number) {
-  store(sizer, (given) => {
-    given[column] = null;
-    if (sizer.sizing === 'document') given[column + 1] = null;
+  store(sizer, ({ widths }) => {
+    widths[column] = null;
+    if (sizer.sizing === 'document') widths[column + 1] = null;
   });
 }
 
-function store(sizer: Sizer, change: (given: Widths) => void) {
+function store(sizer: Sizer, change: (settings: Settings) => void) {
   const edges = sizer.edges();
   if (!edges) return;
-  const given = sizer.cols.map((_, i) => stored(sizer.view.state, edges.from, edges.to)[i] ?? null);
-  change(given);
-  sizer.view.dispatch({ effects: setWidths.of({ ...edges, widths: given }) });
+  const before = stored(sizer.view.state, edges.from, edges.to);
+  const settings = { ...before, widths: sizer.cols.map((_, i) => before.widths[i] ?? null) };
+  change(settings);
+  sizer.view.dispatch({ effects: setTable.of({ ...edges, settings }) });
   layout(sizer);
 }
 
 export const sizingTheme = EditorView.baseTheme({
-  '.cm-folio-table-sized': { position: 'relative' },
+  // The scroller takes the wrap's padding, where the row and column
+  // controls stand, so it does not cut them off.
+  '.cm-folio-table-wrap.cm-folio-table-sized': { position: 'relative', overflow: 'visible', paddingLeft: '0' },
+  '.cm-folio-table-wrap.cm-folio-table-sized:not(.cm-folio-callout-first)': { paddingTop: '0' },
+  '.cm-folio-table-wrap.cm-folio-table-sized:not(.cm-folio-callout-last)': { paddingBottom: '0' },
+  '.cm-folio-table-frame': { position: 'relative' },
+  '.cm-folio-table-scroller': {
+    position: 'relative',
+    padding: '24px 0 4px 24px',
+    overflowX: 'auto',
+    contain: 'inline-size'
+  },
   '.cm-folio-table-sized .cm-folio-table': { tableLayout: 'fixed' },
   // Measuring lays the table out as wide as its content on one line.
   '.cm-folio-table-measure': {
@@ -303,6 +483,51 @@ export const sizingTheme = EditorView.baseTheme({
   },
   '.cm-folio-table-resizing, .cm-folio-table-resizing *': { cursor: 'col-resize !important', userSelect: 'none' },
   '.cm-folio-cell-clip': { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  '.cm-folio-table-room': {
+    position: 'absolute',
+    top: '2px',
+    right: '0',
+    zIndex: '5',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '22px',
+    height: '20px',
+    padding: '0',
+    border: '1px solid var(--folio-border, rgba(127, 127, 127, 0.35))',
+    borderRadius: '4px',
+    background: 'var(--folio-surface, #fff)',
+    color: 'inherit',
+    cursor: 'pointer',
+    opacity: '0.5'
+  },
+  '.cm-folio-table-wrap:hover .cm-folio-table-room, .cm-folio-table-room:focus-visible, .cm-folio-table-open .cm-folio-table-room':
+    { opacity: '1' },
+  '.cm-folio-table-room:hover': { background: 'var(--folio-highlight, rgba(37, 99, 235, 0.12))' },
+  '.cm-folio-table-room .cm-folio-icon': { width: '14px', height: '14px' },
+  // An open table floats over the page and scrolls both ways inside.
+  '&.cm-folio-table-lifted > .cm-scroller': { zIndex: 'auto !important' },
+  '.cm-folio-table-backdrop': { display: 'none' },
+  '.cm-folio-table-open .cm-folio-table-backdrop': {
+    display: 'block',
+    position: 'fixed',
+    inset: '0',
+    zIndex: '14',
+    background: 'rgba(0, 0, 0, 0.4)'
+  },
+  '.cm-folio-table-open .cm-folio-table-frame': {
+    position: 'fixed',
+    inset: 'max(8px, min(4vw, 32px))',
+    zIndex: '15',
+    display: 'flex',
+    flexDirection: 'column',
+    padding: '8px 12px 12px 4px',
+    background: 'var(--folio-surface, #fff)',
+    borderRadius: '8px',
+    boxShadow: '0 12px 40px rgba(0, 0, 0, 0.3)'
+  },
+  '.cm-folio-table-open .cm-folio-table-scroller': { flex: '1', overflow: 'auto', overscrollBehavior: 'contain' },
+  '.cm-folio-table-open .cm-folio-table-room': { top: '8px', right: '8px' },
   // The cell being edited lies over its neighbors, as wide as its text up
   // to 32em, and grows down when the text is longer. CodeMirror makes an
   // editor's position relative with `!important`.

@@ -18,7 +18,7 @@ import { handles } from './handles';
 import { looks, theme } from './looks';
 import { menus, menuTheme, passKey } from './menus';
 import { presence } from './presence';
-import { columnWidths, sizingTheme, type TableSizing } from './sizing';
+import { sizingTheme, tableSettings, type TableRoom, type TableSizing } from './sizing';
 import { tableTheme } from './tables';
 import { widgets } from './widgets';
 import type { FolioSurfaces } from './surface';
@@ -31,7 +31,7 @@ export { redraw } from './looks';
 export { openFind, openLink } from './menus';
 export { type Peer, setPeers } from './presence';
 export type * from './surface';
-export type { TableSizing } from './sizing';
+export type { TableRoom, TableSizing } from './sizing';
 
 function run(core: FolioCore, name: string) {
   return (view: EditorView) => {
@@ -149,6 +149,9 @@ export interface FolioOptions {
   check?: boolean;
   /** How tables size their columns. A prototype: see `sizing.ts`. */
   tableSizing?: TableSizing;
+  /** How a table gets more room than the text column. A prototype: see
+   *  `sizing.ts`. */
+  tableRoom?: TableRoom;
 }
 
 /** The extensions that make a CodeMirror editor show and edit `core`. */
@@ -168,8 +171,10 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
     lineSelection(),
     looks(core, host, undefined, code.tools),
     code.picker,
-    widgets(core, host, { core, host, surfaces, passKey, sizing: options.tableSizing ?? 'auto' }),
-    columnWidths,
+    widgets(core, host, { core, host, surfaces, passKey, sizing: options.tableSizing ?? 'auto',
+      room: options.tableRoom ?? 'none'
+    }),
+    tableSettings,
     EditorView.lineWrapping,
     theme,
     surfaceTheme,
