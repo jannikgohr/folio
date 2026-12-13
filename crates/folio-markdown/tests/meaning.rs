@@ -41,7 +41,10 @@ fn known_loss(markdown: &str, saved: &str) -> bool {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(1000))]
+    #![proptest_config(ProptestConfig {
+        cases: std::env::var_os("PROPTEST_CASES").map_or(1000, |_| ProptestConfig::default().cases),
+        ..ProptestConfig::default()
+    })]
 
     #[test]
     fn a_saved_file_means_what_the_file_it_read_meant(markdown in arb_markdown()) {
