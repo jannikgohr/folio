@@ -334,7 +334,7 @@ Wasm plugins are a host concern. A native mindstream client would connect its pl
 
 `folio-android` was not in the first outline either. Talking to Java takes unsafe code, which every other crate forbids, so it has a crate of its own.
 
-The TypeScript package of the web view lives in `packages/folio-codemirror`, so its tests run against the same core and scenarios as the Rust ones.
+The TypeScript package of the web view lives in `packages/folio-codemirror`, so its tests run against the same core as the Rust ones, built as Wasm. They don't run the Rust scenarios. A property test drives real CodeMirror views on two replicas with random steps and checks after each one that the view holds the core's text.
 
 `folio-view` and `folio-extensions` are not crates so far. What the view needs sits in `folio-masonry`. Wikilinks and mentions are rules in `folio-markdown`, and find and replace, completion, diagnostics, tasks and auto-pairing are modules of `folio-editor`.
 
