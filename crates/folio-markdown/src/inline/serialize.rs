@@ -95,7 +95,7 @@ fn serialize(content: &Inline, shape: Option<&Shape<'_>>, syntax: &Syntax) -> St
     let reads_back = |text: &str| {
         let parsed = parse_inline(text, syntax);
         parsed.content == expected
-            && shape.is_none_or(|shape| (shape.fits)(text) && gfm_strikes_agree(text, &parsed, syntax))
+            && shape.is_none_or(|shape| (shape.fits)(text) && other_apps_agree(text, &parsed, syntax))
     };
 
     // Most text needs no escapes, so try without first.
@@ -123,24 +123,32 @@ fn serialize(content: &Inline, shape: Option<&Shape<'_>>, syntax: &Syntax) -> St
     rendered.text
 }
 
-/// Whether GFM apps strike only what Folio does in text that goes into a
-/// file. Folio reads a single `~` as text, and GFM apps pair them by rules
-/// that differ from each other: cmark-gfm's and pulldown-cmark's are both
-/// asked.
-fn gfm_strikes_agree(text: &str, parsed: &ParsedInline, syntax: &Syntax) -> bool {
-    if !text.contains('~') {
+/// Whether other apps strike and link only what Folio does in text that
+/// goes into a file. Folio reads a single `~` as text, and GFM apps pair
+/// them by rules that differ from each other: cmark-gfm's and
+/// pulldown-cmark's are both asked. CommonMark forms a link around an
+/// autolink, which Folio does not.
+fn other_apps_agree(text: &str, parsed: &ParsedInline, syntax: &Syntax) -> bool {
+    use pulldown_cmark::{Event, Options, Parser, Tag};
+
+    let tildes = text.contains('~');
+    if !tildes && !text.contains('[') {
         return true;
     }
-    let strike = ConstructKind::Mark(mark::STRIKE.to_owned());
-    let folio: Vec<&Range<usize>> =
-        parsed.constructs.iter().filter(|c| c.kind == strike).map(|c| &c.range).collect();
-    let pulldown = pulldown_cmark::Parser::new_ext(text, pulldown_cmark::Options::ENABLE_STRIKETHROUGH)
-        .into_offset_iter()
-        .all(|(event, range)| {
-            !matches!(event, pulldown_cmark::Event::Start(pulldown_cmark::Tag::Strikethrough))
-                || folio.contains(&&range)
+    let folio = |name: &str| -> Vec<&Range<usize>> {
+        let kind = ConstructKind::Mark(name.to_owned());
+        parsed.constructs.iter().filter(|c| c.kind == kind).map(|c| &c.range).collect()
+    };
+    let (strikes, links) = (folio(mark::STRIKE), folio(mark::LINK));
+    let pulldown =
+        Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH).into_offset_iter().all(|(event, range)| {
+            match event {
+                Event::Start(Tag::Strikethrough) => strikes.contains(&&range),
+                Event::Start(Tag::Link { .. }) => links.contains(&&range),
+                _ => true,
+            }
         });
-    pulldown && parse_gfm_tildes(text, syntax).content == parsed.content
+    pulldown && (!tildes || parse_gfm_tildes(text, syntax).content == parsed.content)
 }
 
 /// Take back the escapes at `indexes` where the text still reads back
@@ -773,7 +781,7 @@ fn escape(text: &str, special: &str, out: &mut String) {
 }
 
 /// Write `](destination "title")` for a link value.
-fn link_tail(value: &MarkValue, out: &mut String) {
+pub(crate) fn link_tail(value: &MarkValue, out: &mut String) {
     let attrs = match value {
         MarkValue::Attrs(attrs) => Some(attrs),
         MarkValue::On => None,
