@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use folio_markdown::Syntax;
 use folio_model::{
-    Affinity, Doc, Edit, Node, Origin, Parent, Position, Schema, StickyPosition, TextKind, Tree,
+    Affinity, Doc, Edit, NewBlock, Node, Origin, Parent, Position, Schema, StickyPosition, TextKind, Tree,
 };
 
 use crate::buffer::{BlockBuffer, BufferSelection, EditorError, Refresh};
@@ -153,6 +153,20 @@ impl Editor {
     pub fn select(&mut self, selection: &Selection) -> Result<(), EditorError> {
         self.end_typing();
         self.place(selection)
+    }
+
+    /// In a document without blocks, write the empty paragraph a view shows
+    /// there and put the caret in it. A merge can leave no block, and the
+    /// update that brings one back may still be on its way, so the
+    /// paragraph is written only when someone types into it.
+    pub fn open_empty(&mut self) -> Result<(), EditorError> {
+        if !self.doc.tree().blocks.is_empty() {
+            return Ok(());
+        }
+        let block = self.doc.edit(Origin::System, |edit| {
+            edit.insert_block(Parent::Root, 0, NewBlock::new(folio_model::kind::PARAGRAPH))
+        })?;
+        self.place_caret(&block, 0)
     }
 
     /// Take the caret out of the document.

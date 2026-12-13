@@ -246,6 +246,11 @@ impl Projection {
         anchor: usize,
         head: usize,
     ) -> Result<Update> {
+        // A document without blocks shows one empty line.
+        if self.lines.is_empty() && to == 0 {
+            editor.open_empty()?;
+            self.catch_up(editor);
+        }
         let result = self.take_input(editor, from, to, insert, anchor, head);
         if result.is_err() {
             self.stale = true;
@@ -332,6 +337,9 @@ impl Projection {
 
     /// The view moved its selection to `anchor..head`.
     pub fn select(&mut self, editor: &mut Editor, anchor: usize, head: usize) -> Result<Update> {
+        if self.lines.is_empty() && anchor == 0 && head == 0 {
+            return Ok(self.catch_up(editor));
+        }
         let starts = self.starts();
         let end = starts.last().map_or(0, |end| end.saturating_sub(1));
         if self.lines.is_empty() || anchor > end || head > end {
