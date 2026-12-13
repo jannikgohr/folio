@@ -1318,6 +1318,14 @@ impl Editor {
     /// into the block as text. Anything more splits the block and goes
     /// between the halves as blocks.
     pub fn paste(&mut self, markdown: &str) -> Result<()> {
+        if self.buffer.as_ref().is_some_and(BlockBuffer::is_empty_container) && !self.has_range() {
+            return self.one_step(|editor| {
+                editor.change(false, |editor| {
+                    editor.buffer.as_mut().ok_or(EditorError::NoFocus)?.fill(&mut editor.doc)
+                })?;
+                editor.paste(markdown)
+            });
+        }
         if self.in_textless_block() {
             return self.one_step(|editor| {
                 editor.exit_block()?;

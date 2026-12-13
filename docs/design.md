@@ -33,6 +33,8 @@ The buffer of a code or math block stands between its fences, as in the file: ``
 
 A divider's buffer is its line, `---`, and edits the same way. A paragraph whose buffer becomes a line such as `---`, `***` or `___` turns into a divider at the third mark, and a divider whose line stops being one is a paragraph again. A paragraph whose text only looks like such a line keeps a backslash in front of it in its buffer. Enter on the line starts a paragraph below it, or above it from the start of the line. Away from the caret the divider shows as a rule.
 
+An empty quote or table holds no text, and its buffer stays empty. The first text typed or pasted there writes the block it takes into it, a paragraph into a quote or a row with a cell into a table, and goes there. Deleting that text again takes the block back out. Nothing is written while the caret only rests there, so two replicas that look at the same empty quote do not each add a paragraph.
+
 When anything else changes the block, a remote update or a command such as a mark toggle, the editor rebuilds the buffer as `serialize(text)` and maps the selection through Yrs sticky indexes. The rule then holds because the serializer is exact, see below. The user's unparsed markers survive a rebuild because they are literal text in Yrs. The one visible cost is spelling. If the user wrote `__bold__`, the rebuilt buffer says `**bold**`. A block nothing else touched keeps its buffer.
 
 ### The exact codec
