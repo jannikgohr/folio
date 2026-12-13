@@ -271,8 +271,15 @@ impl Editor {
             // Last first, so the children a block moves out do not shift
             // the ones still to come.
             for row in rows.iter().rev() {
+                let mut attrs = attrs.clone();
+                // A task keeps its tick and a numbered item its start.
+                for (key, kind) in [(attr::CHECKED, attr::CHECKED), (attr::START, attr::ORDERED)] {
+                    if let (true, Some(value)) = (attrs.contains_key(kind), row.attrs.get(key)) {
+                        attrs.insert(key.to_owned(), value.clone());
+                    }
+                }
                 let outline = Outline::of(&editor.doc);
-                editor.turn_into_at(outline.row(&row.id)?, kind, attrs.clone())?;
+                editor.turn_into_at(outline.row(&row.id)?, kind, attrs)?;
             }
             editor.keep_selection(selection)
         })?;

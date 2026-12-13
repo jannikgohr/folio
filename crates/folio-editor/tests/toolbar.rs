@@ -295,6 +295,10 @@ fn a_list_kind_changes_the_whole_list() {
         "- one\n  - [ ] t|wo\n  - [ ] three\n- four"
     );
     assert_eq!(press("1. one\n\n- t|wo", Tool::TaskList), "1. one\n\n- [ ] t|wo");
+    // Items that have the kind already keep their state.
+    assert_eq!(press("- [x] one\n- t|wo", Tool::TaskList), "- [x] one\n- [ ] t|wo");
+    assert_eq!(press("1. [x] one\n2. t|wo", Tool::TaskList), "- [x] one\n- [ ] t|wo");
+    assert_eq!(press("3. «one\n\n- t|wo", Tool::NumberedList), "3. «one\n4. t|wo");
     // Out of the list goes only what is selected.
     assert_eq!(press("- one\n- t|wo\n- three", Tool::BulletList), "- one\n\nt|wo\n\n- three");
 }
