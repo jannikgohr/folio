@@ -143,6 +143,10 @@ pub struct Projection {
     index: HashMap<BlockId, usize>,
     /// The block whose line shows its buffer.
     active: Option<BlockId>,
+    /// The line the view typed into ahead of the core. The core may leave
+    /// its block as it was, as Enter in a table cell does, so the next
+    /// answer writes the line again.
+    typed: Option<BlockId>,
     /// The shape counter of the document when the lines were laid out.
     shape: u64,
     /// The lines no longer stand one for each block, after the view
@@ -158,6 +162,7 @@ impl Projection {
             lines: Vec::new(),
             index: HashMap::new(),
             active: editor.buffer().map(|buffer| buffer.block().clone()),
+            typed: None,
             shape: editor.doc().take_changes().shape,
             stale: false,
         };
@@ -299,6 +304,7 @@ impl Projection {
                 let caret = self.position(editor, first, start);
                 editor.select(&Selection::caret(caret))?;
             }
+            self.typed = Some(block.clone());
             // Code or a divider that just opened has fences or a line in
             // its buffer that its line did not show yet.
             let (before, after) = match editor.buffer() {
@@ -393,6 +399,7 @@ impl Projection {
         let doc_changes = editor.doc().take_changes();
         let active = editor.buffer().map(|buffer| buffer.block().clone());
         let was_active = std::mem::replace(&mut self.active, active.clone());
+        let typed = self.typed.take();
         let mut changes = Vec::new();
         if doc_changes.shape != self.shape || self.stale {
             self.shape = doc_changes.shape;
@@ -404,6 +411,7 @@ impl Projection {
                 .iter()
                 .chain(&was_active)
                 .chain(&active)
+                .chain(&typed)
                 .filter_map(|block| self.index.get(block).copied())
                 .collect();
             touched.sort_unstable();
@@ -895,6 +903,15 @@ mod tests {
         view.select(&mut editor, &mut projection, 1, 2);
         view.typed(&mut editor, &mut projection, "");
         assert_eq!((view.text.as_str(), view.selection), ("ab", (1, 1)));
+    }
+
+    #[test]
+    fn a_line_break_typed_into_a_cell_without_the_caret_goes_to_the_next_row() {
+        let (mut editor, mut projection, mut view) = open("$$\nx‸\n$$\n\n| < |\n|-|\n| k |");
+        assert_eq!(view.text, "$$\nx\n$$\n<\nk");
+        view.selection = (9, 9);
+        view.typed(&mut editor, &mut projection, "\n");
+        assert_eq!((view.text.as_str(), view.selection), ("x\n<\nk", (5, 5)));
     }
 
     #[test]
