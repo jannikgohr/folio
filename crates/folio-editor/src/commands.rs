@@ -514,13 +514,13 @@ impl Editor {
             let len = |at: usize| editor.doc.inline(&outline.rows[at].id).map_or(0, |text| text.len());
             let has_text = |row: &Row| text_kind(&editor.doc, &row.kind) != TextKind::None;
             // The selection takes the whole document when it runs from the
-            // start of the first leaf to the end of the last block.
+            // start of the first text to the end of the last block.
             let ancestors: Vec<&BlockId> = std::iter::successors(Some(&outline.rows[first]), |row| {
                 row.parent.as_ref().and_then(|parent| outline.row(parent).ok())
             })
             .map(|row| &row.id)
             .collect();
-            let whole = outline.rows[..first].iter().all(|row| ancestors.contains(&&row.id))
+            let whole = (0..first).all(|at| ancestors.contains(&&outline.rows[at].id) && len(at) == 0)
                 && last + 1 == outline.rows.len()
                 && start.offset == 0
                 && end.offset >= len(last);
