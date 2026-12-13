@@ -341,7 +341,8 @@ The TypeScript package of the web view lives in `packages/folio-codemirror`, so 
 ## Testing
 
 - Scenario tests drive the headless editor with a document, a selection and key events. The mindstream-notes plugin tests get ported to this form.
-- The CommonMark spec examples run through import, with the result rendered to HTML and compared. 603 of 652 agree. The rest differ on purpose and are listed in a file that the test holds the importer to in both directions.
+- The CommonMark spec examples run through import, with the result rendered to HTML and compared. 604 of 652 agree. The rest differ on purpose and are listed in a file that the test holds the importer to in both directions.
+- The examples of the GFM extensions run the same way. All 12 of the tables, task list items and strikethrough agree. Bare autolinks and the raw HTML filter are left out because Folio has neither.
 - Property tests generate block trees with text that looks like block syntax and require `import(export(t)) == t`. A second property feeds arbitrary text to import and requires that a save changes nothing further.
 - A corpus test saves and reloads real files. It runs over this repository's documents in CI and over any folder named in `FOLIO_CORPUS`.
 - Property tests generate arbitrary inline content, marks without syntax and crossing marks included, and require `parse(serialize(c)) == c`.
