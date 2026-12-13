@@ -275,8 +275,10 @@ impl<'a> Reader<'a> {
                     // Up to three blanks may stand in front of the block.
                     // Kept, they would push it into another container when
                     // it is written out again.
+                    // In a list item, a block that runs to the end of the
+                    // item takes the empty lines in front of that end.
                     let html = self.verbatim();
-                    let html = html.trim_start_matches(blank).to_owned();
+                    let html = html.trim_start_matches(blank).trim_end_matches('\n').to_owned();
                     out.push(match html.as_str() {
                         EMPTY => Raw::source(kind::PARAGRAPH, ""),
                         _ => Raw::new(kind::OPAQUE, RawText::Plain(html)),
