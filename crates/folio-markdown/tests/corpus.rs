@@ -1,12 +1,17 @@
 //! Real files: whatever import makes of a file must survive a save.
 //!
-//! The test always runs over this repository's own documents. Set
+//! The test always runs over this repository's own documents and the
+//! notes in `tests/corpus`, and checks that a saved file means what the
+//! file it read meant, as `tests/meaning.rs` does. Set
 //! `FOLIO_CORPUS` to more files or directories, separated by `:`, to run
 //! it over notes that are not checked in.
+
+mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use common::{html, known_loss};
 use folio_markdown::{export, export_checked, import};
 
 fn collect(path: &Path, out: &mut Vec<PathBuf>) {
@@ -27,6 +32,7 @@ fn a_saved_file_reads_back_the_same() {
     collect(&root.join("README.md"), &mut files);
     collect(&root.join("docs"), &mut files);
     collect(&root.join("crates/folio-markdown/tests/data"), &mut files);
+    collect(&root.join("crates/folio-markdown/tests/corpus"), &mut files);
     if let Ok(extra) = std::env::var("FOLIO_CORPUS") {
         extra.split(':').for_each(|path| collect(Path::new(path), &mut files));
     }
@@ -41,6 +47,9 @@ fn a_saved_file_reads_back_the_same() {
             Err(error) => failures.push(format!("{}: {error}", file.display())),
             Ok(saved) if export(&import(&saved)) != saved => {
                 failures.push(format!("{}: a second save changes the file", file.display()));
+            }
+            Ok(saved) if html(&markdown) != html(&saved) && !known_loss(&markdown, &saved) => {
+                failures.push(format!("{}: the saved file means something else", file.display()));
             }
             Ok(_) => {}
         }

@@ -3,36 +3,9 @@
 
 mod common;
 
-use common::{arb_markdown, html, raw_html};
+use common::{arb_markdown, html, known_loss};
 use folio_markdown::{export, import};
 use proptest::prelude::*;
-
-/// Whether a difference is a loss that is known and reported, each with its
-/// smallest file.
-fn known_loss(markdown: &str, saved: &str) -> bool {
-    // "```\n\n```\n" saves as "```\n```\n": a code block of one blank
-    // line is empty.
-    if raw_html(markdown).contains(">\n</code></pre>") {
-        return true;
-    }
-    // "</div>\n" saves as a paragraph "\\</div>" between tags: the HTML
-    // block is the closing tag of the spelling for other blocks.
-    if saved.contains("<div data-block=\"opaque\" data-text>") && markdown.contains("</div>") {
-        return true;
-    }
-    // "[<https://a.b>](/u)" saves as "\\[<https://a.b>](/u)": Folio forms
-    // no link around an autolink, CommonMark does.
-    if raw_html(markdown).split("</a>").any(|piece| piece.matches("<a ").count() > 1) {
-        return true;
-    }
-    // "*a<b>c*</b>" reads as "*a" and strong "c*": Folio does not pair
-    // emphasis across a tag, CommonMark does.
-    let tag_and_delimiter = |text: &str| {
-        ["<b>", "<strong>", "<em>", "<del>", "<code>"].iter().any(|tag| text.contains(tag))
-            && text.contains(['*', '_'])
-    };
-    tag_and_delimiter(markdown) || tag_and_delimiter(saved)
-}
 
 proptest! {
     #![proptest_config(ProptestConfig {
