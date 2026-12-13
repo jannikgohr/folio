@@ -40,6 +40,9 @@ interface Step {
   after: State;
   /** The typed Markdown of an input rule, or the rule's change. */
   rule?: 'typed' | 'change';
+  typing?: boolean;
+  /** Enter moved an item's text in front of its children. */
+  splitsItem?: boolean;
 }
 
 export interface Row {
@@ -90,6 +93,15 @@ export class Model {
    *  heading. Its buffer then spells the `#` with an escape, which stays
    *  through edits until the caret leaves, and the model has no buffer. */
   escapedHeading = false;
+
+  /** Undo took back typing that an undone Enter had moved and brought
+   *  back, after an edit since. Yrs's `follow_redone` finds only the first
+   *  part of a restored item that was split, and the core keeps the rest. */
+  undidSplitRedone = false;
+  /** How many steps were left when undo took back an Enter that split an
+   *  item, and whether the blocks changed since. */
+  restoredSplit: number | undefined;
+  editedSinceSplit = false;
 
   constructor(blocks: Shape[]) {
     const number = (block: Shape): Block => ({
@@ -201,8 +213,9 @@ export class Model {
     const last = this.undone[this.undone.length - 1];
     if (JSON.stringify(before.blocks) !== JSON.stringify(after.blocks)) {
       if (typing && this.typing && last) last.after = after;
-      else this.undone.push({ before, after });
+      else this.undone.push({ before, after, typing });
       this.redone = [];
+      this.editedSinceSplit = this.restoredSplit !== undefined;
     }
     this.typing = typing;
   }
@@ -216,6 +229,9 @@ export class Model {
     const step = popChange(this.undone);
     if (!step) return;
     if (step.rule === 'typed' && this.redone[this.redone.length - 1]?.rule !== 'change') this.undidTypedLate = true;
+    const beforeSplit = this.restoredSplit !== undefined && this.undone.length < this.restoredSplit;
+    if (step.typing && beforeSplit && this.editedSinceSplit) this.undidSplitRedone = true;
+    if (step.splitsItem) [this.restoredSplit, this.editedSinceSplit] = [this.undone.length, false];
     this.restore(step.before);
     this.redone.push(step);
   }
@@ -396,6 +412,7 @@ export class Model {
 
   enter() {
     if (this.hasRange()) this.deleteSelection();
+    let splits = false;
     this.change(false, () => {
       const { row } = this.caret();
       const block = row.block;
@@ -420,8 +437,10 @@ export class Model {
         row.siblings.splice(row.index, 0, this.newBlock(kind, head));
         block.text = tail;
         this.selection = this.caretAt(block.id, 0);
+        splits = true;
       }
     });
+    if (splits) this.undone[this.undone.length - 1].splitsItem = true;
   }
 
   /** The outermost blocks of the selection, when they are siblings. */
