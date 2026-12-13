@@ -284,3 +284,17 @@ fn a_code_block_takes_the_selected_text() {
     assert_eq!(press("a\n\nb« **c** d|\n\ne", Tool::CodeBlock), "a\n\n```\n«b **c** d|\n```\n\ne");
     assert_eq!(press("# «one\n\ntwo|", Tool::Diagram), "```mermaid\n«one\ntwo|\n```");
 }
+
+#[test]
+fn a_list_kind_changes_the_whole_list() {
+    assert_eq!(press("- one\n- t|wo\n- three", Tool::NumberedList), "1. one\n2. t|wo\n3. three");
+    assert_eq!(press("- [ ] one\n- t|wo", Tool::NumberedList), "1. one\n2. t|wo");
+    // Only the level of the list the item is on, and only its own list.
+    assert_eq!(
+        press("- one\n  - t|wo\n  - three\n- four", Tool::TaskList),
+        "- one\n  - [ ] t|wo\n  - [ ] three\n- four"
+    );
+    assert_eq!(press("1. one\n\n- t|wo", Tool::TaskList), "1. one\n\n- [ ] t|wo");
+    // Out of the list goes only what is selected.
+    assert_eq!(press("- one\n- t|wo\n- three", Tool::BulletList), "- one\n\nt|wo\n\n- three");
+}
