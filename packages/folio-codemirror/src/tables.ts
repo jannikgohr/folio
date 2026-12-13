@@ -18,7 +18,7 @@ import {
 import type { FolioHost } from './host';
 import { icon, tableIcons } from './icons';
 import { looks, paintCallout, theme, uncheck, unchecked } from './looks';
-import { clip, prepare, release, resize, type TableSizing } from './sizing';
+import { clip, prepare, release, resize, type TableRoom, type TableSizing } from './sizing';
 import { type FolioSurfaces, subViews, type TableMenuActions } from './surface';
 
 /** Marks a change of a cell's editor that comes from the main editor. */
@@ -41,6 +41,7 @@ export interface TableContext {
   host: Required<FolioHost>;
   surfaces: FolioSurfaces;
   sizing: TableSizing;
+  room: TableRoom;
   /** Hooks for the main editor's keys that a cell's editor passes on,
    *  such as those of an open completion menu. */
   passKey(main: EditorView, key: string): boolean;
@@ -123,7 +124,7 @@ export class TableWidget extends WidgetType {
     }
     // The DOM outlives this widget when an update reuses it.
     wrap.addEventListener('mousedown', (event) => mounted.get(wrap)?.widget.press(view, wrap, event));
-    prepare(view, wrap, table, this.columns, this.context.sizing, () =>
+    prepare(view, wrap, table, this.columns, this.context.sizing, this.context.room, () =>
       wrap.isConnected ? mounted.get(wrap)?.widget.edges(view, wrap) : undefined
     );
     this.fill(view, wrap, state);

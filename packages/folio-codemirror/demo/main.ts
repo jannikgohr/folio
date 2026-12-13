@@ -1,7 +1,7 @@
 // The Folio web demo: a note in the editor, and a second copy of it that
 // shares every change and shows where the other caret is, the way two
 // people in one note would.
-import { createFolio, type Folio, type FolioHost, type TableSizing } from '../src/index';
+import { createFolio, type Folio, type FolioHost, type TableRoom, type TableSizing } from '../src/index';
 import sample from './sample.md?raw';
 import { aboveKeyboard, toolbar } from './toolbar';
 
@@ -78,6 +78,8 @@ const large = query.has('large');
 const single = query.has('single');
 const sizings = ['auto', 'sheet', 'document', 'content'];
 const tableSizing = (sizings.includes(query.get('tables') ?? '') ? query.get('tables') : 'auto') as TableSizing;
+const rooms = ['none', 'auto', 'toggle', 'focus'];
+const tableRoom = (rooms.includes(query.get('room') ?? '') ? query.get('room') : 'none') as TableRoom;
 /** On a touch screen the toolbar stands above the keyboard, and selected
  *  text gets the system's menu to copy and paste instead of the editor's
  *  toolbar. */
@@ -95,12 +97,19 @@ async function main() {
     if (!large) output.textContent = editors[0].markdown();
   };
 
-  const picker = document.getElementById('sizing') as HTMLSelectElement;
-  picker.value = tableSizing;
-  picker.addEventListener('change', () => {
-    query.set('tables', picker.value);
-    location.search = query.toString();
-  });
+  for (const [id, name, value] of [
+    ['sizing', 'tables', tableSizing],
+    ['room', 'room', tableRoom]
+  ]) {
+    const picker = document.getElementById(id) as HTMLSelectElement;
+    picker.value = value;
+    picker.addEventListener('change', () => {
+      query.set(name, picker.value);
+      location.search = query.toString();
+    });
+  }
+  // The browser's own table layout has no room to give.
+  (document.getElementById('room') as HTMLSelectElement).disabled = tableSizing === 'auto';
 
   document.body.classList.toggle('touch', touch);
   const bar = document.getElementById('bar')!;
@@ -113,6 +122,7 @@ async function main() {
       parent: document.getElementById(id)!,
       markdown: index === 0 ? (large ? largeNote() : sample + bigTable()) : undefined,
       tableSizing,
+      tableRoom,
       check: !large,
       surfaces: { commands },
       selectionToolbar: !touch,

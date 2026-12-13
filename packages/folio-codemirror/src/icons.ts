@@ -21,6 +21,7 @@ import {
   Copy,
   createElement,
   Flame,
+  FoldHorizontal,
   GripHorizontal,
   GripVertical,
   Heading1,
@@ -31,6 +32,7 @@ import {
   List,
   ListOrdered,
   ListTodo,
+  Maximize2,
   Pencil,
   Pilcrow,
   Quote,
@@ -44,6 +46,7 @@ import {
   TextAlignStart,
   Trash,
   TriangleAlert,
+  UnfoldHorizontal,
   X,
   Zap
 } from 'lucide';
@@ -65,6 +68,7 @@ const icons: Record<string, IconNode> = {
   'clipboard-list': ClipboardList,
   copy: Copy,
   flame: Flame,
+  'fold-horizontal': FoldHorizontal,
   'grip-horizontal': GripHorizontal,
   'grip-vertical': GripVertical,
   'heading-1': Heading1,
@@ -74,6 +78,7 @@ const icons: Record<string, IconNode> = {
   list: List,
   'list-ordered': ListOrdered,
   'list-todo': ListTodo,
+  'maximize-2': Maximize2,
   pencil: Pencil,
   pilcrow: Pilcrow,
   quote: Quote,
@@ -87,6 +92,7 @@ const icons: Record<string, IconNode> = {
   'text-align-start': TextAlignStart,
   trash: Trash,
   'triangle-alert': TriangleAlert,
+  'unfold-horizontal': UnfoldHorizontal,
   x: X,
   zap: Zap
 };
