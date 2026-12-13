@@ -335,6 +335,20 @@ const hidden = Decoration.replace({});
 const marker = Decoration.mark({ class: 'cm-folio-marker' });
 const codeSpan = Decoration.mark({ class: 'cm-folio-code-span' });
 
+/** Puts `replacement` over `from..to`. A plugin may not replace a line
+ *  break, which a soft break inside an atom puts there, so the text on the
+ *  lines after the first is only hidden. */
+function replace(view: EditorView, replacement: Decoration, from: number, to: number, ranges: Range<Decoration>[]) {
+  const { doc } = view.state;
+  let line = doc.lineAt(from);
+  ranges.push(replacement.range(from, Math.min(to, line.to)));
+  while (line.to < to) {
+    line = doc.line(line.number + 1);
+    const end = Math.min(to, line.to);
+    if (end > line.from) ranges.push(hidden.range(line.from, end));
+  }
+}
+
 /** The dollars around the source of a formula in a line, shown pale like
  *  other markers. Away from the caret a picture covers them. */
 function mathMarkers(view: EditorView, from: number, to: number, ranges: Range<Decoration>[]) {
@@ -485,7 +499,7 @@ function decorations(
       switch (decoration.look) {
         case 'hidden':
           if (decoration.to > decoration.from) {
-            ranges.push(hidden.range(decoration.from, decoration.to));
+            replace(view, hidden, decoration.from, decoration.to, ranges);
           }
           break;
         case 'replaced': {
@@ -493,7 +507,7 @@ function decorations(
           const widget = atom
             ? atomWidget(atom, decoration.value ?? '', host)
             : new Replaced(decoration.value ?? '', false);
-          ranges.push(Decoration.replace({ widget }).range(decoration.from, decoration.to));
+          replace(view, Decoration.replace({ widget }), decoration.from, decoration.to, ranges);
           break;
         }
         case 'marker':
@@ -505,7 +519,7 @@ function decorations(
           break;
         case 'icon': {
           const widget = new CalloutIcon(decoration.value ?? '', decoration.to - decoration.from);
-          ranges.push(Decoration.replace({ widget }).range(decoration.from, decoration.to));
+          replace(view, Decoration.replace({ widget }), decoration.from, decoration.to, ranges);
           break;
         }
         case 'title':
