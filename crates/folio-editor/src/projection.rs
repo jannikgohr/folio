@@ -255,8 +255,10 @@ impl Projection {
         if result.is_err() {
             self.stale = true;
         }
-        result?;
-        Ok(self.catch_up(editor))
+        let correction = result?;
+        let mut update = self.catch_up(editor);
+        update.changes.splice(0..0, correction);
+        Ok(update)
     }
 
     fn take_input(
@@ -267,16 +269,30 @@ impl Projection {
         insert: &str,
         anchor: usize,
         head: usize,
-    ) -> Result<()> {
+    ) -> Result<Option<Change>> {
         let starts = self.starts();
         let end = starts.last().map_or(0, |end| end.saturating_sub(1));
         if self.lines.is_empty() || from > to || to > end {
             return Err(EditorError::InvalidRange(from..to));
         }
-        let (first, start) = locate(&starts, from);
-        let (last, end) = locate(&starts, to);
-        let start = self.unit.to_byte(&self.lines[first].text, start);
-        let end = self.unit.to_byte(&self.lines[last].text, end);
+        let (first, from_local) = locate(&starts, from);
+        let (last, to_local) = locate(&starts, to);
+        let start = self.unit.to_byte(&self.lines[first].text, from_local);
+        let floor = self.unit.to_byte(&self.lines[last].text, to_local);
+        let place = |index: usize, byte: usize| self.unit.len(&self.lines[index].text[..byte]);
+        let ceil = match place(last, floor) < to_local {
+            true => floor + self.lines[last].text[floor..].chars().next().map_or(0, char::len_utf8),
+            false => floor,
+        };
+        // A change that cuts into a character takes all of it, and text put
+        // into one goes in front of it. The answer then tells the view what
+        // it holds in place of the halves.
+        let end = if from < to { ceil } else { floor };
+        let correction = (place(first, start) < from_local || to_local < place(last, ceil)).then(|| Change {
+            from: from - (from_local - place(first, start)),
+            to: from + self.unit.len(insert) + (place(last, ceil) - to_local),
+            insert: format!("{insert}{}", &self.lines[last].text[end..ceil]),
+        });
         if first == last {
             let block = self.lines[first].block.clone();
             if editor.buffer().map(|buffer| buffer.block()) != Some(&block) {
@@ -332,7 +348,7 @@ impl Projection {
                 editor.insert(insert)?;
             }
         }
-        Ok(())
+        Ok(correction)
     }
 
     /// The view moved its selection to `anchor..head`.
@@ -982,6 +998,28 @@ mod tests {
         assert_eq!(differ("aé", "aè"), Some((1, 3, 1..3)));
         assert_eq!(differ("abc", "abc"), None);
         assert_eq!(differ("aaa", "aa"), Some((2, 3, 2..2)));
+    }
+
+    #[test]
+    fn a_change_that_cuts_an_emoji_in_half_answers_with_the_text_in_its_place() {
+        for (from, to, insert, expected) in
+            [(0, 1, "", "x"), (1, 2, "", "x"), (1, 3, "", ""), (1, 1, "a", "a😀x"), (1, 2, "b", "bx")]
+        {
+            let (mut editor, mut projection, _) = open_in("|😀x", Unit::Utf16);
+            let mut view: Vec<u16> = projection.text().encode_utf16().collect();
+            view.splice(from..to, insert.encode_utf16());
+            let caret = from + insert.len();
+            let update = projection.input(&mut editor, from, to, insert, caret, caret).unwrap();
+            for change in update.changes {
+                view.splice(change.from..change.to, change.insert.encode_utf16());
+            }
+            assert_eq!(
+                String::from_utf16(&view).ok().as_deref(),
+                Some(expected),
+                "{from}..{to} to {insert:?}"
+            );
+            assert_eq!(projection.text(), expected);
+        }
     }
 
     #[test]

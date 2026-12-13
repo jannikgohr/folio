@@ -160,13 +160,9 @@ export const steps: fc.Arbitrary<Step> = fc.oneof(
   { weight: 1, arbitrary: fc.record({ kind: fc.constant('cellSelect' as const), anchor: place, head: place }) }
 );
 
-/** The place `fraction` of the way through `doc`. Known bug: a change that
- *  splits a surrogate pair puts view and core out of step (type `😀` in
- *  `x`, delete 0..1), so places stay out of pairs. */
+/** The place `fraction` of the way through `doc`. */
 function at(fraction: number, doc: Text) {
-  const place = Math.round(fraction * doc.length);
-  const low = doc.sliceString(place, place + 1).charCodeAt(0);
-  return low >= 0xdc00 && low <= 0xdfff ? place - 1 : place;
+  return Math.round(fraction * doc.length);
 }
 
 function press(target: EditorView, name: string) {
