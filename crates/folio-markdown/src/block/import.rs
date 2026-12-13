@@ -4,12 +4,13 @@
 
 use std::ops::Range;
 
-use folio_model::{AttrValue, Attrs, Block, Inline, kind};
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag};
+use folio_model::{AttrValue, Attrs, Block, Inline, MarkValue, kind};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag};
 
 use super::export::canonical;
 use super::{EMPTY, attr, wrap};
 use crate::inline::parse::{LinkRefs, parse};
+use crate::inline::serialize::link_tail;
 use crate::inline::syntax::Syntax;
 
 /// A block as it stands in the file, before inline parsing.
@@ -123,7 +124,8 @@ fn read(src: &str) -> (Vec<Raw>, LinkRefs) {
         refs.insert(label, def.dest.to_string(), def.title.as_ref().map(|title| title.to_string()));
     }
     let events: Vec<(Event<'_>, Range<usize>)> = parser.into_offset_iter().collect();
-    let mut reader = Reader { src, events, at: 0, quotes: 0, boundary: 0, inner_refs: LinkRefs::new() };
+    let mut reader =
+        Reader { src, events, at: 0, quotes: 0, indent: 0, boundary: 0, inner_refs: LinkRefs::new() };
     let blocks = reader.blocks(src.len());
     refs.merge(reader.inner_refs);
     (blocks, refs)
@@ -135,6 +137,9 @@ struct Reader<'a> {
     at: usize,
     /// How many quotes enclose the current position.
     quotes: usize,
+    /// Where the content of the enclosing list items starts, counted from
+    /// the innermost quote.
+    indent: usize,
     /// Where the previous block ended. Text that stands directly in a
     /// list item has no event of its own, so its start is found from here.
     boundary: usize,
@@ -218,7 +223,9 @@ impl<'a> Reader<'a> {
                 }
                 Tag::BlockQuote(_) => {
                     self.quotes += 1;
+                    let indent = std::mem::take(&mut self.indent);
                     let children = self.blocks(range.end);
+                    self.indent = indent;
                     self.quotes -= 1;
                     out.push(Raw { children, ..Raw::new(kind::QUOTE, RawText::None) });
                 }
@@ -287,12 +294,13 @@ impl<'a> Reader<'a> {
                 // A footnote definition, or anything a later version of the
                 // parser adds: keep the source.
                 _ => {
+                    let links = self.reference_links();
                     self.skip_block();
-                    let source = self.raw_lines(range.clone());
                     // A lazy line reads differently once it is written out
                     // with its full prefix. Take the block as its source
                     // reads on its own, so that a save changes nothing.
-                    let alone = source.len() >= self.src.trim_end().len();
+                    let alone = self.raw_lines(range.clone(), &[]).len() >= self.src.trim_end().len();
+                    let source = self.raw_lines(range.clone(), &links);
                     let opaque = Raw::new(kind::OPAQUE, RawText::Plain(source.clone()));
                     if alone {
                         out.push(opaque);
@@ -330,6 +338,54 @@ impl<'a> Reader<'a> {
             self.at += 1;
         }
         starts
+    }
+
+    /// The reference links in the block whose start event was just read,
+    /// each as the stretch of source that names its reference and the
+    /// inline destination and title to put there. A block that keeps its
+    /// source would lose them with the definitions.
+    fn reference_links(&self) -> Vec<(Range<usize>, String)> {
+        let mut links = Vec::new();
+        let mut depth = 0usize;
+        for (event, range) in &self.events[self.at..] {
+            match event {
+                Event::End(_) if depth == 0 => break,
+                Event::End(_) => depth -= 1,
+                Event::Start(tag) => {
+                    depth += 1;
+                    let (Tag::Link { link_type, dest_url, title, .. }
+                    | Tag::Image { link_type, dest_url, title, .. }) = tag
+                    else {
+                        continue;
+                    };
+                    // The range of `[label][]` leaves out the `[]`.
+                    let mut end = range.end;
+                    if *link_type == LinkType::Collapsed && self.src[end..].starts_with("[]") {
+                        end += 2;
+                    }
+                    let source = &self.src[range.start..end];
+                    let label = match link_type {
+                        LinkType::Shortcut => source.len() - 1,
+                        LinkType::Collapsed => source.len() - 3,
+                        LinkType::Reference => source.rfind("][").unwrap_or(0),
+                        _ => continue,
+                    };
+                    if title.contains('\n') {
+                        continue;
+                    }
+                    let mut attrs =
+                        std::collections::BTreeMap::from([("href".to_owned(), dest_url.to_string())]);
+                    if !title.is_empty() {
+                        attrs.insert("title".to_owned(), title.to_string());
+                    }
+                    let mut tail = String::new();
+                    link_tail(&MarkValue::Attrs(attrs), &mut tail);
+                    links.push((range.start + label..end, tail));
+                }
+                _ => {}
+            }
+        }
+        links
     }
 
     /// Skip to behind the end of the block whose start event was just read.
@@ -377,7 +433,17 @@ impl<'a> Reader<'a> {
                 None => 1,
             };
             self.boundary = range.end - marker.len() + marker_len.min(marker.len());
+            let after = &marker[marker_len.min(marker.len())..];
+            let blanks = after.bytes().take_while(|b| *b == b' ').count();
+            let gap = if after.trim_start_matches(blank).starts_with('\n') || blanks > 4 {
+                1
+            } else {
+                blanks.max(1)
+            };
+            let outer = self.indent;
+            self.indent += item.len() - marker.len() + marker_len + gap;
             let mut children = self.blocks(range.end);
+            self.indent = outer;
             self.boundary = range.end;
 
             let mut item = Raw::source(kind::LIST_ITEM, "");
@@ -433,7 +499,7 @@ impl<'a> Reader<'a> {
     /// are enclosing quotes. A lazy line has fewer. `at` is where the line
     /// starts in the source and `starts` tells content from markers: no
     /// inline event starts at a marker.
-    fn strip_quotes(&self, mut line: &'a str, mut at: usize, starts: &[usize]) -> &'a str {
+    fn strip_quotes<'s>(&self, mut line: &'s str, mut at: usize, starts: &[usize]) -> &'s str {
         for _ in 0..self.quotes {
             let rest = line.trim_start_matches(blank);
             let marker = at + line.len() - rest.len();
@@ -468,21 +534,25 @@ impl<'a> Reader<'a> {
     }
 
     /// The source of a block that covers `range`, kept as it is except for
-    /// the prefixes of the enclosing containers.
-    fn raw_lines(&self, range: Range<usize>) -> String {
-        let line_start = self.src[..range.start].rfind('\n').map_or(0, |at| at + 1);
-        // How far the block is indented inside its containers.
-        let indent = self.strip_quotes(&self.src[line_start..range.start], line_start, &[]).len();
-        let mut lines = Vec::new();
+    /// the prefixes of the enclosing containers, with the stretches of
+    /// source in `edits` replaced.
+    fn raw_lines(&self, range: Range<usize>, edits: &[(Range<usize>, String)]) -> String {
+        let mut text = String::new();
         let mut at = range.start;
-        for (index, line) in self.src[range].split('\n').enumerate() {
-            let mut stripped = if index == 0 { line } else { self.strip_quotes(line, at, &[]) };
+        for (edit, replacement) in edits {
+            text.push_str(&self.src[at..edit.start]);
+            text.push_str(replacement);
+            at = edit.end;
+        }
+        text.push_str(&self.src[at..range.end]);
+        let mut lines = Vec::new();
+        for (index, line) in text.split('\n').enumerate() {
+            let mut stripped = if index == 0 { line } else { self.strip_quotes(line, 0, &[]) };
             if index > 0 {
                 let blanks = stripped.len() - stripped.trim_start_matches(' ').len();
-                stripped = &stripped[blanks.min(indent)..];
+                stripped = &stripped[blanks.min(self.indent)..];
             }
             lines.push(stripped);
-            at += line.len() + 1;
         }
         while lines.last().is_some_and(|line| line.trim_matches(blank).is_empty()) {
             lines.pop();

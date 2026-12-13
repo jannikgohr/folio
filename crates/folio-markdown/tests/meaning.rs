@@ -26,18 +26,7 @@ fn known_loss(markdown: &str, saved: &str) -> bool {
         ["<b>", "<strong>", "<em>", "<del>", "<code>"].iter().any(|tag| text.contains(tag))
             && text.contains(['*', '_'])
     };
-    if tag_and_delimiter(markdown) || tag_and_delimiter(saved) {
-        return true;
-    }
-    // "[^1]: see [ref]\n\n[ref]: /url\n" saves as "[^1]: see [ref]\n": the
-    // definition goes although a footnote uses it.
-    if saved.contains("[^1]:") && markdown.contains("[ref]:") {
-        return true;
-    }
-    // "- > [^1]: A note\n  >\n  >     x\n" cuts "x" off the footnote in a
-    // quote in an item, and "  [^1]: n\n\n        x\n" makes the code in
-    // the footnote a paragraph.
-    markdown.contains("[^1]: ")
+    tag_and_delimiter(markdown) || tag_and_delimiter(saved)
 }
 
 proptest! {

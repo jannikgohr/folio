@@ -159,6 +159,28 @@ fn strikes(markdown: &str) -> bool {
         .any(|event| matches!(event, Event::Start(Tag::Strikethrough)))
 }
 
+/// A footnote is kept as its source, with every line behind the first
+/// indented as far as it was inside its containers.
+#[test]
+fn a_footnote_keeps_its_continuation_lines() {
+    let cases = [
+        (
+            "- > [^1]: A note\n  >\n  >     x\n",
+            vec![item("").child(quote(vec![opaque("[^1]: A note\n\n    x")]))],
+        ),
+        ("  [^1]: n\n\n        x\n", vec![opaque("[^1]: n\n\n        x")]),
+        ("- [^1]: n\n\n          x\n", vec![item("").child(opaque("[^1]: n\n\n        x"))]),
+        (
+            "> - [^1]: n\n>\n>           x\n",
+            vec![quote(vec![item("").child(opaque("[^1]: n\n\n        x"))])],
+        ),
+    ];
+    for (markdown, blocks) in cases {
+        assert_eq!(import(markdown), blocks, "reading {markdown:?}");
+        assert_eq!(import(&export(&blocks)), blocks, "writing {markdown:?}");
+    }
+}
+
 /// GFM apps read a pair of single tildes as strikethrough, Folio as text.
 /// A save escapes a tilde only where such an app would pair it.
 #[test]
@@ -195,6 +217,11 @@ fn import_normalizes() {
         ("a &copy; b\n", "a © b\n"),
         ("- [ ]\n", "- [ ] <br>\n"),
         ("-\n- a\n", "- <br>\n- a\n"),
+        ("[^1]: see [ref]\n\n[ref]: /url\n", "[^1]: see [ref](/url)\n"),
+        (
+            "> [^1]: [a][r], [r][] and ![i][R]\n\n[r]: </u v> \"t\"\n",
+            "> [^1]: [a](</u v> \"t\"), [r](</u v> \"t\") and ![i](</u v> \"t\")\n",
+        ),
         ("- <?\n\nx\n", "- <br>\n\n  <?\n\nx\n"),
         ("- <!-- a\n\nx\n", "- <br>\n\n  <!-- a\n\nx\n"),
     ];
