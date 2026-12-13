@@ -675,8 +675,13 @@ impl Edit<'_> {
             Some(value) => {
                 map.insert(&mut self.txn, key, attr_to_any(&value));
             }
+            // Yrs cannot undo the removal of a key once a value set there
+            // later was undone and the redo stack emptied, so a removed
+            // attribute holds null, which reads as no value.
             None => {
-                map.remove(&mut self.txn, &key);
+                if map.get(&self.txn, &key).is_some_and(|out| !matches!(out, Out::Any(Any::Null))) {
+                    map.insert(&mut self.txn, key, Any::Null);
+                }
             }
         }
         self.touched.push(id.clone());

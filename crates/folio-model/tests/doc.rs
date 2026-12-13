@@ -273,6 +273,29 @@ fn undo_takes_back_local_changes_only() {
 }
 
 #[test]
+fn undo_brings_back_a_removed_attribute_that_was_set_and_taken_back_since() {
+    let mut a = doc(1);
+    let level = |value: i64| Some(AttrValue::Int(value));
+    let id = a.edit(Origin::Local, |edit| {
+        edit.insert_block(Parent::Root, 0, NewBlock::new(kind::HEADING).attr("level", 2i64)).unwrap()
+    });
+    a.close_undo_group();
+    let step = |a: &mut Doc, value: Option<AttrValue>| {
+        a.edit(Origin::Local, |edit| edit.set_attr(&id, "level", value)).unwrap();
+        a.close_undo_group();
+    };
+    step(&mut a, None);
+    step(&mut a, level(1));
+    assert!(a.undo());
+    // A new change empties the redo stack, which knew of the one taken back.
+    step(&mut a, level(3));
+    assert!(a.undo());
+    assert_eq!(a.attr(&id, "level"), None);
+    assert!(a.undo());
+    assert_eq!(a.attr(&id, "level"), level(2));
+}
+
+#[test]
 fn sticky_positions_follow_remote_edits() {
     let (mut a, mut b) = (doc(1), doc(2));
     let id =
