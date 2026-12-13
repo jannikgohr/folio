@@ -289,8 +289,8 @@ function fit({ frame, scroller }: Sizer, table: number | undefined) {
   const outer = getComputedStyle(frame);
   const inner = getComputedStyle(scroller);
   const padding = (style: CSSStyleDeclaration) => parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
-  // The borders and the handle on the table's right edge.
-  frame.style.width = `${table + padding(outer) + padding(inner) + 8}px`;
+  // The table's outer borders.
+  frame.style.width = `${table + padding(outer) + padding(inner) + 2}px`;
 }
 
 /** Open the table over the page or put it back, keeping its place in the
@@ -544,18 +544,36 @@ export const sizingTheme = EditorView.baseTheme({
     zIndex: '15',
     display: 'flex',
     flexDirection: 'column',
-    padding: '8px 12px 12px 4px',
+    padding: '0',
+    overflow: 'hidden',
     background: 'var(--folio-surface, #fff)',
     borderRadius: '8px',
     boxShadow: '0 12px 40px rgba(0, 0, 0, 0.3)'
   },
+  // The same gap on every side, wide enough for the row and column
+  // controls.
   '.cm-folio-table-open .cm-folio-table-scroller': {
+    padding: '24px',
     flex: '0 1 auto',
     minHeight: '0',
     overflow: 'auto',
     overscrollBehavior: 'contain'
   },
-  '.cm-folio-table-open .cm-folio-table-room': { top: '8px', right: '8px' },
+  // A dialog's close button in the corner, without the frame of the
+  // table's controls.
+  '.cm-folio-table-open .cm-folio-table-room': {
+    top: '2px',
+    right: '2px',
+    width: '22px',
+    height: '22px',
+    border: 'none',
+    background: 'transparent',
+    opacity: '0.6'
+  },
+  '.cm-folio-table-open .cm-folio-table-room:hover': {
+    opacity: '1',
+    background: 'var(--folio-highlight, rgba(37, 99, 235, 0.12))'
+  },
   // The cell being edited lies over its neighbors, as wide as its text up
   // to 32em, and grows down when the text is longer. CodeMirror makes an
   // editor's position relative with `!important`.
