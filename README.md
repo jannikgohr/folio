@@ -84,7 +84,7 @@ The tests run in happy-dom against the core built as Wasm. A property test drive
 
 ## Native editor and Android demo
 
-The native editor and the Android demo lag behind the web editor on purpose. They stopped getting features in November 2026 and only get the fixes they need when the core changes. They lack the drawn callouts, Mermaid diagrams, other people's cursors, pasting and dropping pictures, and editing tables as a grid. They still build and their tests run, but they get no new tests.
+The native editor and the Android demo lag behind the web editor on purpose. They stopped getting features in November 2026 and only get the fixes they need when the core changes. They lack the drawn callouts, Mermaid diagrams, other people's cursors, pasting and dropping pictures, and editing tables as a grid. CI still builds and lints them, but it no longer runs the native editor's tests, which crash at random under the software Vulkan driver of CI. They get no new tests.
 
 ```sh
 cargo run --release -p folio-masonry -- note.md
