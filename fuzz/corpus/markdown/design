@@ -1,0 +1,9 @@
+### The block buffer
+
+While the cursor is inside a block, the editor keeps that block's inline content as a local Markdown string, the buffer. A keystroke edits the buffer. The inline parser runs over the whole buffer and the result is diffed into the block's Yrs text.
+
+One rule holds at every moment. The Yrs text equals `parse(buffer)`.
+
+After a local edit it holds because the editor writes `parse(buffer)` into Yrs. Half-typed syntax such as an unclosed `**` is literal text in Yrs until it parses as a mark. Peers see literal characters, never half-open marks.
+
+A heading's buffer also starts with its prefix, such as `## `, and the rule covers the level as well. Typing or deleting a `#` changes the level. A buffer that no longer starts with one to six `#` and a space makes the heading a paragraph, with the rest as literal text. Backspace right behind the prefix also makes it a paragraph, 

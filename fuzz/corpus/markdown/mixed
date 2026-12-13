@@ -1,0 +1,26 @@
+# Title
+
+first **bold** text
+
+- one
+  - two
+- [ ] three
+
+> [!tip]
+> quote
+
+```rust
+code
+```
+
+$$
+x^2
+$$
+
+---
+
+| h1 | h2 |
+| --- | --- |
+| c1 | c2 |
+
+last [[Note]] @bob $a$ ~~gone~~
