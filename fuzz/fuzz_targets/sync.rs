@@ -62,10 +62,5 @@ fuzz_target!(|data: &[u8]| {
         to_b.extend(a.editor.doc().take_updates());
         to_a.extend(b.editor.doc().take_updates());
     }
-    // Known bug: the outbox leaves out deletions yrs makes while it takes in a remote update.
-    let missing = a.editor.doc().encode_update(Some(&b.editor.doc().state_vector())).unwrap();
-    b.editor.apply_update(&missing).unwrap();
-    let missing = b.editor.doc().encode_update(Some(&a.editor.doc().state_vector())).unwrap();
-    a.editor.apply_update(&missing).unwrap();
     assert_eq!(a.editor.doc().tree().to_blocks(), b.editor.doc().tree().to_blocks());
 });
