@@ -358,7 +358,7 @@ The TypeScript package of the web view lives in `packages/folio-codemirror`, so 
 - The serializer parses its output once per mark it moves to a tag, and a bounded number of times to find the escapes it can take back. A block of 4,000 characters that is all literal markers takes about 50 ms. Past the bound, escapes that are not needed stay in the text.
 - A block that needs an escape is imported once per trial while it is written, with the same caps. Ordinary blocks need one import.
 - Import follows CommonMark with a few deliberate differences, listed at the top of `crates/folio-markdown/tests/commonmark.rs`. The ones a user may notice: nested emphasis of the same kind is one emphasis, bullet lists with different markers merge, and unused link reference definitions are dropped.
-- A lazy continuation line gets its full prefix on save. In rare cases that changes how an opaque block reads, so import takes such a block the way its source reads on its own.
+- A lazy continuation line gets its full prefix on save. In a footnote in a nested quote that prefix can let the line start a block, so import indents such a line far enough that it stays text of its paragraph. Where an opaque block still reads differently, import takes it the way its source reads on its own.
 - Names that stand for two characters, such as `&NotEqualTilde;`, are not read as character references.
 - Every command walks the tree once to find its block, and a change to the structure makes the view read the tree again. In a note of 22,000 blocks that is about 5 ms and 10 ms.
 - The accessibility tree holds the blocks on the screen, not the whole document.

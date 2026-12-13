@@ -8,3 +8,4 @@ cc c83dc22b28c00d13b054fee752d65ea39584ca5ab4b600300e9777a09baf1893 # shrinks to
 cc bd409251e24825914780fc07ace9269a88526a97168c42fb62f963da41c73efe # shrinks to markdown = "> - 1\\\n>    <!-- c -->\n>   ==="
 cc ef103139b434c60bc7f94634293de162f25c6edb4e9318ae03da03a00c87baec # shrinks to markdown = "- > [^1]: A note\n  >\n  >     x"
 cc da46e19fca13dd2f18fadbe95b6b4be70f4cb541f3c2e64fd17d0d1f6d8eea9b # shrinks to markdown = "- [ ] task\n\n  * ***\n    a[^1]\n\n    [^1]: n\n\n          x"
+cc 61e96e0a9b473b3e5b0a7ebf20330ad9c4e1581e672b233a10efbb9e59830933 # shrinks to markdown = "> > [^1]: A note\n>     * x"

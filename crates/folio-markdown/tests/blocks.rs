@@ -194,6 +194,29 @@ fn a_footnote_keeps_its_continuation_lines() {
     }
 }
 
+/// A lazy line of a footnote in a nested quote continues the footnote's
+/// paragraph. A save writes it with its full prefix, which must not turn it
+/// into a block of the footnote.
+#[test]
+fn a_lazy_line_of_a_footnote_stays_text_when_saved() {
+    let events = |markdown: &str| -> Vec<Event<'static>> {
+        Parser::new_ext(markdown, Options::ENABLE_FOOTNOTES | Options::ENABLE_TABLES)
+            .map(Event::into_static)
+            .collect()
+    };
+    for markdown in [
+        "> > [^1]: A note\n>     * x",
+        "> > [^1]: A note\n>     # x",
+        "> > [^1]: A note\n>     ```",
+        "> > [^1]: > A note\n>       - x",
+        "> > - a\n> >\n> >   [^1]: A note\n>       * x",
+        "> > [^1]: A note\n> > b\n>     * x",
+    ] {
+        let saved = export(&import(markdown));
+        assert_eq!(events(&saved), events(markdown), "{markdown:?} saved as {saved:?}");
+    }
+}
+
 /// GFM apps read a pair of single tildes as strikethrough, Folio as text.
 /// A save escapes a tilde only where such an app would pair it.
 #[test]
