@@ -329,13 +329,21 @@ impl BlockBuffer {
     }
 
     /// Delete a range of the text. An escaped character goes with its
-    /// backslash, which would otherwise turn into a character of its own.
+    /// backslash, which would otherwise turn into a character of its own,
+    /// and a character reference such as `&amp;` goes whole.
     pub(crate) fn delete_range(&mut self, doc: &mut Doc, mut range: Range<usize>) -> Result<(), EditorError> {
-        let escapes =
-            self.parsed.constructs.iter().filter(|construct| construct.kind == ConstructKind::Escape);
-        for escape in escapes {
-            if range.start <= escape.markers[0].end && escape.range.end <= range.end {
-                range.start = range.start.min(escape.range.start);
+        for construct in &self.parsed.constructs {
+            let whole = match construct.kind {
+                ConstructKind::Escape => {
+                    range.start <= construct.markers[0].end && construct.range.end <= range.end
+                }
+                ConstructKind::Entity => {
+                    range.start < construct.range.end && construct.range.start < range.end
+                }
+                _ => false,
+            };
+            if whole {
+                range = range.start.min(construct.range.start)..range.end.max(construct.range.end);
             }
         }
         self.replace(doc, range, "")
