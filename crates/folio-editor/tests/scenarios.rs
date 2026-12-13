@@ -863,6 +863,14 @@ mod random {
                     let stored = doc.attr(buffer.block(), attr::LEVEL);
                     prop_assert_eq!(level.map(|level| AttrValue::Int(level.into())), stored);
                 }
+                // A paragraph whose buffer reads as a heading is one.
+                if kind == kind::PARAGRAPH {
+                    prop_assert!(
+                        Syntax::standard().parse_heading(buffer.text()).is_none(),
+                        "paragraph with buffer {:?}",
+                        buffer.text()
+                    );
+                }
                 prop_assert_eq!(
                     Some(parsed.content),
                     stored,
@@ -877,6 +885,27 @@ mod random {
         Ok(())
     }
 
+    fn start() -> (Editor, Editor) {
+        let mut a = load(
+            "# Title\n\nfirst **bold** |text\n\n- one\n  - two\n- [ ] three\n\n> quote\n\n```\ncode\n```\n\n---\n\n| h1 | h2 |\n| --- | --- |\n| c1 | c2 |\n\nlast",
+        );
+        let mut b = Editor::new(Doc::new(Arc::new(Schema::core())));
+        sync(&mut a, &mut b);
+        let start = place(&b, (0, 0)).unwrap();
+        b.focus(&start).unwrap();
+        (a, b)
+    }
+
+    #[test]
+    fn undo_that_brings_a_heading_back_brings_its_level_along() {
+        use Key::*;
+        let (_, mut b) = start();
+        for key in [DeleteWordLeft, Enter, Undo, Type("# "), Undo, Down, Undo, Undo, Undo] {
+            press(&mut b, key);
+            sound(&b).unwrap_or_else(|error| panic!("after {key:?}: {error}"));
+        }
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(300))]
 
@@ -885,11 +914,7 @@ mod random {
         /// step with its block, and both end up with the same document.
         #[test]
         fn any_keys_on_two_replicas_keep_the_document_sound(steps in prop::collection::vec(arb_step(), 0..40)) {
-            let mut a = load("# Title\n\nfirst **bold** |text\n\n- one\n  - two\n- [ ] three\n\n> quote\n\n```\ncode\n```\n\n---\n\n| h1 | h2 |\n| --- | --- |\n| c1 | c2 |\n\nlast");
-            let mut b = Editor::new(Doc::new(Arc::new(Schema::core())));
-            sync(&mut a, &mut b);
-            let start = place(&b, (0, 0)).unwrap();
-            b.focus(&start).unwrap();
+            let (mut a, mut b) = start();
 
             for step in steps {
                 match step {

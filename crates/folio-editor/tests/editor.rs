@@ -167,6 +167,32 @@ fn a_heading_keeps_its_prefix_in_the_buffer() {
 }
 
 #[test]
+fn a_letter_typed_and_taken_back_in_front_of_a_prefix_leaves_the_heading() {
+    for (scenario, saved) in [("# |a", "# a\n"), ("> # |a", "> # a\n")] {
+        let mut editor = load(scenario);
+        editor.set_selection(BufferSelection::caret(0)).unwrap();
+        editor.insert("x").unwrap();
+        assert_eq!((text(&editor), heading(&editor)), ("x# a", (kind::PARAGRAPH.to_owned(), None)));
+        editor.backspace().unwrap();
+        assert_eq!(
+            (text(&editor), heading(&editor)),
+            ("# a", (kind::HEADING.to_owned(), Some(AttrValue::Int(1)))),
+            "{scenario:?}"
+        );
+        assert_eq!(markdown(&editor), saved);
+    }
+}
+
+#[test]
+fn a_paragraph_that_reads_like_a_heading_keeps_a_backslash_in_its_buffer() {
+    let mut editor = load("|\\# a");
+    assert_eq!(text(&editor), "\\# a");
+    editor.set_selection(BufferSelection::caret(1)).unwrap();
+    editor.backspace().unwrap();
+    assert_eq!(heading(&editor), (kind::HEADING.to_owned(), Some(AttrValue::Int(1))));
+}
+
+#[test]
 fn a_new_level_from_elsewhere_rebuilds_the_prefix() {
     let mut editor = load("## Ti|tle");
     let block = editor.buffer().unwrap().block().clone();
