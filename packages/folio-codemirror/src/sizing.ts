@@ -234,6 +234,7 @@ function layout(sizer: Sizer) {
   const fixed = sizer.sizing === 'document' ? undefined : pixels(sizer.sizing, content, settings.widths);
   // A table in a callout stays in the callout's box.
   const inCallout = sizer.wrap.classList.contains('cm-folio-callout');
+  fit(sizer, open ? sum(fixed ?? content) : undefined);
   if (open || inCallout || sizer.room === 'none' || sizer.room === 'focus') extend(sizer, 0);
   else if (sizer.room === 'toggle') extend(sizer, settings.wide ? Infinity : 0);
   else {
@@ -276,6 +277,20 @@ function extend(sizer: Sizer, by: number) {
   wrap.classList.toggle('cm-folio-table-wide', left + right > 0);
   // A table narrower than the room it was given stands in its middle.
   table.style.marginInline = left + right > 0 ? 'auto' : '';
+}
+
+/** Make an open table's panel as wide as the table's content needs. The
+ *  stylesheet keeps it inside the window. */
+function fit({ frame, scroller }: Sizer, table: number | undefined) {
+  if (table === undefined) {
+    frame.style.width = '';
+    return;
+  }
+  const outer = getComputedStyle(frame);
+  const inner = getComputedStyle(scroller);
+  const padding = (style: CSSStyleDeclaration) => parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+  // The borders and the handle on the table's right edge.
+  frame.style.width = `${table + padding(outer) + padding(inner) + 8}px`;
 }
 
 /** Open the table over the page or put it back, keeping its place in the
@@ -515,9 +530,17 @@ export const sizingTheme = EditorView.baseTheme({
     zIndex: '14',
     background: 'rgba(0, 0, 0, 0.4)'
   },
+  // The panel stands in the middle of the window, as big as the table up
+  // to the window's size less a gap.
   '.cm-folio-table-open .cm-folio-table-frame': {
+    '--folio-table-gap': 'max(8px, min(4vw, 32px))',
     position: 'fixed',
-    inset: 'max(8px, min(4vw, 32px))',
+    inset: '0',
+    margin: 'auto',
+    boxSizing: 'border-box',
+    height: 'fit-content',
+    maxWidth: 'calc(100% - 2 * var(--folio-table-gap))',
+    maxHeight: 'calc(100% - 2 * var(--folio-table-gap))',
     zIndex: '15',
     display: 'flex',
     flexDirection: 'column',
@@ -526,7 +549,12 @@ export const sizingTheme = EditorView.baseTheme({
     borderRadius: '8px',
     boxShadow: '0 12px 40px rgba(0, 0, 0, 0.3)'
   },
-  '.cm-folio-table-open .cm-folio-table-scroller': { flex: '1', overflow: 'auto', overscrollBehavior: 'contain' },
+  '.cm-folio-table-open .cm-folio-table-scroller': {
+    flex: '0 1 auto',
+    minHeight: '0',
+    overflow: 'auto',
+    overscrollBehavior: 'contain'
+  },
   '.cm-folio-table-open .cm-folio-table-room': { top: '8px', right: '8px' },
   // The cell being edited lies over its neighbors, as wide as its text up
   // to 32em, and grows down when the text is longer. CodeMirror makes an
