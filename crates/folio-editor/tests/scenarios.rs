@@ -856,6 +856,21 @@ mod random {
         a.apply_update(&to_a).unwrap();
     }
 
+    fn deliver(a: &mut Editor, b: &mut Editor) {
+        loop {
+            let (to_b, to_a) = (a.doc().take_updates(), b.doc().take_updates());
+            if to_b.is_empty() && to_a.is_empty() {
+                return;
+            }
+            for update in to_b {
+                b.apply_update(&update).unwrap();
+            }
+            for update in to_a {
+                a.apply_update(&update).unwrap();
+            }
+        }
+    }
+
     /// The rule of the block buffer, with every command in play.
     fn sound(editor: &Editor) -> Result<(), TestCaseError> {
         let doc = editor.doc();
@@ -902,6 +917,8 @@ mod random {
         );
         let mut b = Editor::new(Doc::new(Arc::new(Schema::core())));
         sync(&mut a, &mut b);
+        a.doc().share_updates();
+        b.doc().share_updates();
         let start = place(&b, (0, 0)).unwrap();
         b.focus(&start).unwrap();
         (a, b)
@@ -944,12 +961,12 @@ mod random {
                             editor.select(&Selection { anchor, head }).unwrap();
                         }
                     }
-                    Step::Sync => sync(&mut a, &mut b),
+                    Step::Sync => deliver(&mut a, &mut b),
                 }
                 sound(&a)?;
                 sound(&b)?;
             }
-            sync(&mut a, &mut b);
+            deliver(&mut a, &mut b);
             sound(&a)?;
             sound(&b)?;
             prop_assert_eq!(a.doc().tree().to_blocks(), b.doc().tree().to_blocks());
