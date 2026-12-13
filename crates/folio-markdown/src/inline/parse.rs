@@ -170,8 +170,26 @@ impl Syntax {
 }
 
 pub(crate) fn parse(src: &str, refs: &LinkRefs, syntax: &Syntax) -> ParsedInline {
-    let mut parser =
-        Parser { src, refs, syntax, items: Vec::new(), escapes: Vec::new(), entities: Vec::new() };
+    parse_tildes(src, refs, syntax, false)
+}
+
+/// Parse as [`parse`] does, but pair single tildes into strikethrough the
+/// way cmark-gfm does: by the flanking rules of `*`, a run of one with a
+/// run of one.
+pub(crate) fn parse_gfm_tildes(src: &str, syntax: &Syntax) -> ParsedInline {
+    parse_tildes(src, &LinkRefs::default(), syntax, true)
+}
+
+fn parse_tildes(src: &str, refs: &LinkRefs, syntax: &Syntax, single_tildes: bool) -> ParsedInline {
+    let mut parser = Parser {
+        src,
+        refs,
+        syntax,
+        single_tildes,
+        items: Vec::new(),
+        escapes: Vec::new(),
+        entities: Vec::new(),
+    };
     parser.scan();
     let nodes = process_emphasis(src, parser.items);
 
@@ -298,6 +316,7 @@ struct Parser<'a> {
     src: &'a str,
     refs: &'a LinkRefs,
     syntax: &'a Syntax,
+    single_tildes: bool,
     items: Vec<Item>,
     escapes: Vec<Range<usize>>,
     entities: Vec<Range<usize>>,
@@ -368,7 +387,7 @@ impl Parser<'_> {
                 b'`' => i = self.code_span(i),
                 b'*' | b'_' | b'~' => {
                     let len = self.run_len(i, byte);
-                    if byte == b'~' && len != 2 {
+                    if byte == b'~' && !(len == 2 || (len == 1 && self.single_tildes)) {
                         self.push_literal(i..i + len);
                     } else {
                         let delim = self.delimiter(i, len);
@@ -952,7 +971,10 @@ fn process_emphasis(src: &str, mut items: Vec<Item>) -> Vec<Node> {
         let bottom = bottom_of(closing);
         let opener = (bottoms[bottom]..closer).rev().find(|&index| match &items[index] {
             Item::Delim(opening) => {
-                opening.ch == closing.ch && opening.can_open && !breaks_rule_of_three(opening, closing)
+                opening.ch == closing.ch
+                    && opening.can_open
+                    && !breaks_rule_of_three(opening, closing)
+                    && (opening.ch != b'~' || opening.orig == closing.orig)
             }
             _ => false,
         });
@@ -970,7 +992,13 @@ fn process_emphasis(src: &str, mut items: Vec<Item>) -> Vec<Node> {
         let ch = closing.ch;
         let closing_len = closing.range.len();
         let Item::Delim(opening) = &mut items[opener] else { unreachable!() };
-        let used = if ch == b'~' || (opening.range.len() >= 2 && closing_len >= 2) { 2 } else { 1 };
+        let used = if ch == b'~' {
+            closing_len
+        } else if opening.range.len() >= 2 && closing_len >= 2 {
+            2
+        } else {
+            1
+        };
         // Markers come from the inner ends of both runs.
         let open = opening.range.end - used..opening.range.end;
         opening.range.end -= used;
