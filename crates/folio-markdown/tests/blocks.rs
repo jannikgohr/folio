@@ -7,6 +7,7 @@ use folio_model::{
     Atom, AttrValue, Block, Doc, Inline, MarkValue, Marks, Origin, Parent, Schema, kind, mark,
 };
 use proptest::prelude::*;
+use pulldown_cmark::{Event, Options, Parser, Tag};
 
 fn marks(names: &[&str]) -> Marks {
     names.iter().map(|name| ((*name).to_owned(), MarkValue::On)).collect()
@@ -151,6 +152,29 @@ fn text_that_looks_like_a_block_is_escaped() {
     assert_eq!(export(&[heading(2, "a\nb #")]), "## a&#10;b \\#\n");
     assert_eq!(export(&[item("[ ] not a task")]), "- \\[ ] not a task\n");
     assert_eq!(export(&[item("[x] task").attr(attr::CHECKED, true)]), "- [x] [x] task\n");
+}
+
+fn strikes(markdown: &str) -> bool {
+    Parser::new_ext(markdown, Options::ENABLE_STRIKETHROUGH)
+        .any(|event| matches!(event, Event::Start(Tag::Strikethrough)))
+}
+
+/// GFM apps read a pair of single tildes as strikethrough, Folio as text.
+/// A save escapes a tilde only where such an app would pair it.
+#[test]
+fn saved_tildes_strike_only_where_folio_does() {
+    for file in ["about ~5 minutes\n", "~/notes and ~/code\n", "~~gone~~ ~\n", "x~~~y\n"] {
+        assert_eq!(export(&import(file)), file);
+    }
+    assert_eq!(export(&import("\\~a~\n")), "\\~a~\n");
+    // cmark-gfm strikes inside a word, pulldown-cmark does not.
+    assert!(export(&[p("a~b~c")]).contains("\\~"));
+    for file in ["\\~a~", "~\\~~x", "a ~b~ c ~d", "~~a~ b~", "~~~rust\n~~~"] {
+        let blocks = import(file);
+        let saved = export(&blocks);
+        assert_eq!(import(&saved), blocks, "{saved:?}");
+        assert!(!strikes(&saved), "{file:?} saved as {saved:?}");
+    }
 }
 
 /// What other tools write differently comes out in Folio's style.

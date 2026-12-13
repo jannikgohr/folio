@@ -20,7 +20,7 @@ use folio_model::{Atom, Inline, MarkValue, Marks, Span, is_name, mark};
 
 use super::atom;
 use super::entity::entity;
-use super::parse::{ConstructKind, LinkRefs, ParsedInline, autolink, parse};
+use super::parse::{ConstructKind, LinkRefs, ParsedInline, autolink, parse, parse_gfm_tildes};
 use super::syntax::Syntax;
 
 /// The order of marks that open at the same place and cover the same
@@ -93,7 +93,9 @@ fn serialize(content: &Inline, shape: Option<&Shape<'_>>, syntax: &Syntax) -> St
     autolinks(&mut plan);
     let expected = expected(&plan);
     let reads_back = |text: &str| {
-        parse_inline(text, syntax).content == expected && shape.is_none_or(|shape| (shape.fits)(text))
+        let parsed = parse_inline(text, syntax);
+        parsed.content == expected
+            && shape.is_none_or(|shape| (shape.fits)(text) && gfm_strikes_agree(text, &parsed, syntax))
     };
 
     // Most text needs no escapes, so try without first.
@@ -119,6 +121,26 @@ fn serialize(content: &Inline, shape: Option<&Shape<'_>>, syntax: &Syntax) -> St
     let mut trials = (TRIAL_BYTES / rendered.text.len().max(1)).clamp(16, MAX_ESCAPE_TRIALS);
     clear_escapes(&mut plan, &escaped, &reads_back, &mut rendered, &mut trials, syntax);
     rendered.text
+}
+
+/// Whether GFM apps strike only what Folio does in text that goes into a
+/// file. Folio reads a single `~` as text, and GFM apps pair them by rules
+/// that differ from each other: cmark-gfm's and pulldown-cmark's are both
+/// asked.
+fn gfm_strikes_agree(text: &str, parsed: &ParsedInline, syntax: &Syntax) -> bool {
+    if !text.contains('~') {
+        return true;
+    }
+    let strike = ConstructKind::Mark(mark::STRIKE.to_owned());
+    let folio: Vec<&Range<usize>> =
+        parsed.constructs.iter().filter(|c| c.kind == strike).map(|c| &c.range).collect();
+    let pulldown = pulldown_cmark::Parser::new_ext(text, pulldown_cmark::Options::ENABLE_STRIKETHROUGH)
+        .into_offset_iter()
+        .all(|(event, range)| {
+            !matches!(event, pulldown_cmark::Event::Start(pulldown_cmark::Tag::Strikethrough))
+                || folio.contains(&&range)
+        });
+    pulldown && parse_gfm_tildes(text, syntax).content == parsed.content
 }
 
 /// Take back the escapes at `indexes` where the text still reads back

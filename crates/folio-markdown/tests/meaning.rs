@@ -37,12 +37,7 @@ fn known_loss(markdown: &str, saved: &str) -> bool {
     // "- > [^1]: A note\n  >\n  >     x\n" cuts "x" off the footnote in a
     // quote in an item, and "  [^1]: n\n\n        x\n" makes the code in
     // the footnote a paragraph.
-    if markdown.contains("[^1]: ") {
-        return true;
-    }
-    // "~a~" is a strikethrough in GFM and text in Folio, and Folio's
-    // escapes in a run of tildes leave single ones, as in "~\\~~x".
-    saved.contains("\\~")
+    markdown.contains("[^1]: ")
 }
 
 proptest! {
