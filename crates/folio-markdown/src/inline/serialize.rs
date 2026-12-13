@@ -118,16 +118,23 @@ fn serialize(content: &Inline, shape: Option<&Shape<'_>>, syntax: &Syntax) -> St
 
     // Otherwise take back every escape the text parses the same without.
     // Each trial parses the whole text, so a long text gets fewer of them.
+    // Tildes are taken back apart from the rest, since other apps pair them
+    // by rules of their own.
     let mut trials = (TRIAL_BYTES / rendered.text.len().max(1)).clamp(16, MAX_ESCAPE_TRIALS);
-    clear_escapes(&mut plan, &escaped, &reads_back, &mut rendered, &mut trials, syntax);
+    let (tildes, others): (Vec<usize>, Vec<usize>) =
+        escaped.into_iter().partition(|index| is_char(&plan[*index], '~'));
+    for group in [others, tildes] {
+        clear_escapes(&mut plan, &group, &reads_back, &mut rendered, &mut trials, syntax);
+    }
     rendered.text
 }
 
 /// Whether other apps strike and link only what Folio does in text that
-/// goes into a file. Folio reads a single `~` as text, and GFM apps pair
-/// them by rules that differ from each other: cmark-gfm's and
-/// pulldown-cmark's are both asked. CommonMark forms a link around an
-/// autolink, which Folio does not.
+/// goes into a file, and pulldown-cmark strikes what Folio strikes with
+/// tildes. Folio reads a single `~` as text, and GFM apps pair them by
+/// rules that differ from each other: cmark-gfm's and pulldown-cmark's are
+/// both asked. CommonMark forms a link around an autolink, which Folio
+/// does not.
 fn other_apps_agree(text: &str, parsed: &ParsedInline, syntax: &Syntax) -> bool {
     use pulldown_cmark::{Event, Options, Parser, Tag};
 
@@ -140,15 +147,20 @@ fn other_apps_agree(text: &str, parsed: &ParsedInline, syntax: &Syntax) -> bool 
         parsed.constructs.iter().filter(|c| c.kind == kind).map(|c| &c.range).collect()
     };
     let (strikes, links) = (folio(mark::STRIKE), folio(mark::LINK));
+    let mut struck = Vec::new();
     let pulldown =
         Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH).into_offset_iter().all(|(event, range)| {
             match event {
-                Event::Start(Tag::Strikethrough) => strikes.contains(&&range),
+                Event::Start(Tag::Strikethrough) => {
+                    struck.push(range.clone());
+                    strikes.contains(&&range)
+                }
                 Event::Start(Tag::Link { .. }) => links.contains(&&range),
                 _ => true,
             }
         });
-    pulldown && (!tildes || parse_gfm_tildes(text, syntax).content == parsed.content)
+    let kept = strikes.iter().all(|range| !text[(*range).clone()].starts_with('~') || struck.contains(range));
+    pulldown && kept && (!tildes || parse_gfm_tildes(text, syntax).content == parsed.content)
 }
 
 /// Take back the escapes at `indexes` where the text still reads back
