@@ -104,4 +104,19 @@ describe('the view and the core', { timeout: 30 * 60_000 }, () => {
       })
     );
   });
+
+  it('draw an image whose alt text another replica split over two lines', async () => {
+    const left = open(new FolioEditor('![a cat](https://example.com/cat.png)\n\n```mermaid\ngraph LR\n```'));
+    const right = replicaOf(left);
+    sides.push(right);
+    const outbox = new Outbox(right);
+    await take(right, { kind: 'select', anchor: 0.033, head: -1 });
+    await take(right, { kind: 'paste', text: 'a\nb' });
+    await take(right, { kind: 'paste', text: 'one\n\n- two' });
+    outbox.collect();
+    while (outbox.pending.length > 0) await outbox.deliver(left, 0);
+    expectQuiet(left);
+    expect(left.view.dom.querySelector('.cm-folio-image')).not.toBeNull();
+    expect(left.core.markdown()).toBe(right.core.markdown());
+  });
 });
