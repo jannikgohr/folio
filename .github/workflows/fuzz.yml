@@ -49,7 +49,9 @@ jobs:
           path: fuzz/found
           key: fuzz-corpus-${{ github.run_id }}
           restore-keys: fuzz-corpus-
-      - run: cargo fuzz build --sanitizer none
+      # The prebuilt cargo-fuzz is a musl binary and builds for its own
+      # target unless told otherwise.
+      - run: cargo fuzz build --sanitizer none --target x86_64-unknown-linux-gnu
         working-directory: fuzz
       # Two and a half minutes a target. New inputs go into the first
       # directory, the checked-in seeds stay as they are.
@@ -59,7 +61,8 @@ jobs:
           status=0
           for target in markdown inline editor sync; do
             mkdir -p "found/$target"
-            cargo fuzz run --sanitizer none "$target" "found/$target" "corpus/$target" -- \
+            cargo fuzz run --sanitizer none --target x86_64-unknown-linux-gnu \
+              "$target" "found/$target" "corpus/$target" -- \
               -max_total_time=150 -rss_limit_mb=2048 || status=1
           done
           exit $status
