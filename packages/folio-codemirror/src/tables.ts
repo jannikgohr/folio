@@ -18,6 +18,7 @@ import {
 import type { FolioHost } from './host';
 import { icon, tableIcons } from './icons';
 import { looks, paintCallout, theme, uncheck, unchecked } from './looks';
+import { clip, prepare, release, resize, type TableSizing } from './sizing';
 import { type FolioSurfaces, subViews, type TableMenuActions } from './surface';
 
 /** Marks a change of a cell's editor that comes from the main editor. */
@@ -39,6 +40,7 @@ export interface TableContext {
   core: FolioCore;
   host: Required<FolioHost>;
   surfaces: FolioSurfaces;
+  sizing: TableSizing;
   /** Hooks for the main editor's keys that a cell's editor passes on,
    *  such as those of an open completion menu. */
   passKey(main: EditorView, key: string): boolean;
@@ -121,6 +123,9 @@ export class TableWidget extends WidgetType {
     }
     // The DOM outlives this widget when an update reuses it.
     wrap.addEventListener('mousedown', (event) => mounted.get(wrap)?.widget.press(view, wrap, event));
+    prepare(view, wrap, table, this.columns, this.context.sizing, () =>
+      wrap.isConnected ? mounted.get(wrap)?.widget.edges(view, wrap) : undefined
+    );
     this.fill(view, wrap, state);
     paintCallout(wrap, this.callout);
     return wrap;
@@ -139,6 +144,7 @@ export class TableWidget extends WidgetType {
     const state = mounted.get(dom);
     state?.editor?.destroy();
     mounted.delete(dom);
+    release(dom);
   }
 
   ignoreEvent() {
@@ -163,7 +169,8 @@ export class TableWidget extends WidgetType {
       const drawn = JSON.stringify([cell.text, cell.decorations]);
       if (element.dataset.drawn !== drawn) {
         element.dataset.drawn = drawn;
-        element.replaceChildren(...drawCell(cell, this.context.host));
+        const nodes = drawCell(cell, this.context.host);
+        element.replaceChildren(...(this.context.sizing === 'sheet' ? [clip(nodes)] : nodes));
       }
     }
     const focus = wantsFocus.has(view) || view.hasFocus;
@@ -178,6 +185,7 @@ export class TableWidget extends WidgetType {
       state.editor = undefined;
     }
     this.controls(view, dom, state, active);
+    resize(dom);
   }
 
   /** Give the active cell its editor, or bring the one it has up to
