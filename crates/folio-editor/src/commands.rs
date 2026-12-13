@@ -102,7 +102,7 @@ impl Outline {
     }
 
     /// The sibling at `offset` places from the row, if there is one.
-    fn sibling(&self, row: &Row, offset: i64) -> Option<&Row> {
+    pub(crate) fn sibling(&self, row: &Row, offset: i64) -> Option<&Row> {
         let index = u32::try_from(i64::from(row.index) + offset).ok()?;
         self.rows.iter().find(|other| other.parent == row.parent && other.index == index)
     }

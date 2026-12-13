@@ -3,7 +3,9 @@
 //! each button does, whether it applies at the caret and whether it is on.
 
 use folio_markdown::attr;
-use folio_model::{Affinity, AttrValue, Attrs, Inline, NewBlock, Node, Origin, Position, kind, mark};
+use folio_model::{
+    Affinity, AttrValue, Attrs, BlockId, Inline, NewBlock, Node, Origin, Position, kind, mark,
+};
 
 use crate::buffer::EditorError;
 use crate::commands::{Outline, Row, parts_have};
@@ -261,11 +263,14 @@ impl Editor {
             false => tool,
         };
         let Some((kind, attrs)) = target.turn_into() else { return Ok(false) };
+        let list = matches!(target, Tool::BulletList | Tool::NumberedList | Tool::TaskList);
         self.change(false, |editor| {
             let selection = editor.selection();
+            let rows = editor.selected_turnable();
+            let rows = if list { editor.whole_lists(&rows) } else { rows };
             // Last first, so the children a block moves out do not shift
             // the ones still to come.
-            for row in editor.selected_turnable().iter().rev() {
+            for row in rows.iter().rev() {
                 let outline = Outline::of(&editor.doc);
                 editor.turn_into_at(outline.row(&row.id)?, kind, attrs.clone())?;
             }
@@ -282,6 +287,28 @@ impl Editor {
             return Vec::new();
         };
         outline.rows[first..=last].iter().filter(|row| TURNS.contains(&row.kind.as_str())).cloned().collect()
+    }
+
+    /// The rows and every other item of the lists they are in, in reading
+    /// order. A list is a run of sibling items that are all numbered or all
+    /// not, as Markdown reads it.
+    fn whole_lists(&self, rows: &[Row]) -> Vec<Row> {
+        let outline = Outline::of(&self.doc);
+        let numbered = |row: &Row| row.attrs.get(attr::ORDERED) == Some(&AttrValue::Bool(true));
+        let mut ids: Vec<&BlockId> = rows.iter().map(|row| &row.id).collect();
+        for row in rows.iter().filter(|row| row.is(kind::LIST_ITEM)) {
+            for step in [-1, 1] {
+                let mut at = row;
+                while let Some(next) = outline
+                    .sibling(at, step)
+                    .filter(|next| next.is(kind::LIST_ITEM) && numbered(next) == numbered(row))
+                {
+                    ids.push(&next.id);
+                    at = next;
+                }
+            }
+        }
+        outline.rows.iter().filter(|row| ids.contains(&&row.id)).cloned().collect()
     }
 
     /// Put the text of the selected blocks into one new block of `kind`,
