@@ -182,6 +182,11 @@
       .pane .cm-content {
         padding: 16px 20px 24px 32px;
       }
+      /* Obsidian's readable line length: at most 700px of text, centered. */
+      .readable .pane .cm-content {
+        max-width: calc(700px + 32px + 20px);
+        margin: 0 auto;
+      }
       details {
         max-width: 1400px;
         margin: 0 auto;
@@ -219,6 +224,7 @@
         <a href="?">Two copies</a>
         <a href="?single">One copy</a>
         <a href="?large&amp;single">A 1 MB note</a>
+        <label><input type="checkbox" id="readable" checked /> Readable line length</label>
         <span id="status" role="status">Loading</span>
       </nav>
     </header>

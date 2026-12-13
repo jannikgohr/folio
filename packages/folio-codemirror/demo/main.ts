@@ -98,6 +98,13 @@ async function main() {
     editors.push(editor);
   }
   showMarkdown();
+  const readable = document.getElementById('readable') as HTMLInputElement;
+  const showReadable = () => {
+    document.body.classList.toggle('readable', readable.checked);
+    for (const editor of editors) editor.view.requestMeasure();
+  };
+  readable.addEventListener('change', showReadable);
+  showReadable();
   status.textContent = `Opened in ${Math.round(performance.now() - opening)} ms`;
   editors[0].focus();
   Object.assign(window, { editors, left: editors[0], right: editors[1] });
