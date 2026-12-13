@@ -194,21 +194,33 @@ fn a_paragraph_that_reads_like_a_heading_keeps_a_backslash_in_its_buffer() {
 
 #[test]
 fn deleting_an_escaped_character_takes_its_escape_along() {
-    let delete = |selection: BufferSelection, forward: bool| {
-        let mut editor = load("|\\# a");
-        assert_eq!(text(&editor), "\\# a");
-        editor.set_selection(selection).unwrap();
-        match forward {
-            true => editor.delete().unwrap(),
-            false => editor.backspace().unwrap(),
-        }
-        let block = editor.buffer().unwrap().block().clone();
-        editor.doc().inline(&block).unwrap().plain_text()
-    };
+    let delete = |selection: BufferSelection, forward: bool| delete_in("\\# a", selection, forward);
     assert_eq!(delete(BufferSelection::caret(2), false), " a");
     assert_eq!(delete(BufferSelection::caret(1), true), " a");
     assert_eq!(delete(BufferSelection { anchor: 1, head: 2 }, false), " a");
     assert_eq!(delete(BufferSelection { anchor: 2, head: 1 }, true), " a");
+}
+
+#[test]
+fn deleting_a_character_reference_takes_all_of_it() {
+    let delete = |selection: BufferSelection, forward: bool| delete_in("a&amp;b", selection, forward);
+    assert_eq!(delete(BufferSelection::caret(6), false), "ab");
+    assert_eq!(delete(BufferSelection::caret(1), true), "ab");
+    assert_eq!(delete(BufferSelection { anchor: 1, head: 6 }, false), "ab");
+}
+
+/// The text of a paragraph whose buffer reads `buffer` after a deletion.
+fn delete_in(buffer: &str, selection: BufferSelection, forward: bool) -> String {
+    let mut editor = load("|");
+    editor.replace(0..0, buffer).unwrap();
+    assert_eq!(text(&editor), buffer);
+    editor.set_selection(selection).unwrap();
+    match forward {
+        true => editor.delete().unwrap(),
+        false => editor.backspace().unwrap(),
+    }
+    let block = editor.buffer().unwrap().block().clone();
+    editor.doc().inline(&block).unwrap().plain_text()
 }
 
 #[test]
