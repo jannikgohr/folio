@@ -38,10 +38,6 @@ proptest! {
     fn a_letter_typed_and_deleted_in_every_block_changes_no_meaning(markdown_in in arb_markdown()) {
         let mut editor = Editor::open(&markdown_in, Syntax::standard());
         let before = markdown(&editor);
-        // The caret enters every block from outside and lands behind its
-        // prefix. At the start of "# a", "x" and Backspace leave the
-        // paragraph "\# a".
-        editor.blur();
         let mut projection = Projection::new(&editor, Unit::Utf16);
         for index in 0..projection.lines().len() {
             let start = projection.starts()[index];

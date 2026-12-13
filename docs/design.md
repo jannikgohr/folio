@@ -27,7 +27,7 @@ One rule holds at every moment. The Yrs text equals `parse(buffer)`.
 
 After a local edit it holds because the editor writes `parse(buffer)` into Yrs. Half-typed syntax such as an unclosed `**` is literal text in Yrs until it parses as a mark. Peers see literal characters, never half-open marks.
 
-A heading's buffer also starts with its prefix, such as `## `, and the rule covers the level as well. Typing or deleting a `#` changes the level. A buffer that no longer starts with one to six `#` and a space makes the heading a paragraph, with the rest as literal text. Backspace right behind the prefix also makes it a paragraph, so leaving a heading still takes one key.
+A heading's buffer also starts with its prefix, such as `## `, and the rule covers the level as well. Typing or deleting a `#` changes the level. A buffer that no longer starts with one to six `#` and a space makes the heading a paragraph, with the rest as literal text. Backspace right behind the prefix also makes it a paragraph, so leaving a heading still takes one key. A paragraph whose buffer comes to start with such a prefix turns into a heading. Typing that gets it there is one undo step and the new heading another, as for any input rule. A paragraph whose text only starts like a heading keeps a backslash in front of it in its buffer.
 
 The buffer of a code or math block stands between its fences, as in the file: `` ```rust ``, the code and `` ``` ``, or `$$`, the formula and `$$`. They are edited like any text, the way Obsidian lets you. The opening fence names the language. Fences that are no longer whole make the block a paragraph with the whole buffer as its text, and a paragraph whose buffer becomes a whole fenced block turns into code or math. A file reads those texts the same way, since a paragraph cannot start with a fence. Blocks without the caret show only their code.
 
@@ -96,7 +96,7 @@ blocks: Y.Map<block id, Y.Map>
 root: Y.Array<block id>
 ```
 
-Blocks live in one flat map and parents hold arrays of child ids. A move rewrites two id arrays and leaves the block untouched, so text typed on another device during the move survives. Every block has `text` and `children`, even when its kind uses neither. Changing a paragraph into a list item is then one write to `kind`.
+Blocks live in one flat map and parents hold arrays of child ids. A move rewrites two id arrays and leaves the block untouched, so text typed on another device during the move survives. Every block has `text` and `children`, even when its kind uses neither. Changing a paragraph into a list item is then one write to `kind`. A removed attribute holds null rather than losing its key. Yrs cannot undo the removal of a key once a value set there later was undone and the redo stack emptied, so undo would turn a level 2 heading back into one without a level.
 
 Marks are Yrs format attributes. `strong`, `em`, `strike` and `code` hold `true`. `link` holds a map with `href` and `title`.
 

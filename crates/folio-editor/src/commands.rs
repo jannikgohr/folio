@@ -6,7 +6,7 @@ use folio_model::{
     Unit, kind,
 };
 
-use crate::buffer::EditorError;
+use crate::buffer::{BlockBuffer, EditorError};
 use crate::editor::{Editor, Selection};
 
 type Result<T> = std::result::Result<T, EditorError>;
@@ -255,8 +255,14 @@ impl Editor {
         self.change(true, |editor| {
             let buffer = editor.buffer.as_mut().ok_or(EditorError::NoFocus)?;
             let range = buffer.selection().range();
-            buffer.replace(&mut editor.doc, range, text)
+            buffer.type_over(&mut editor.doc, range, text)
         })?;
+        // One undo brings the prefix of a heading back as text.
+        if self.buffer.as_ref().is_some_and(BlockBuffer::reads_as_heading) {
+            self.change(false, |editor| {
+                editor.buffer.as_mut().ok_or(EditorError::NoFocus)?.settle(&mut editor.doc)
+            })?;
+        }
         if text.ends_with(' ') {
             self.input_rule()?;
         }
@@ -1457,10 +1463,10 @@ impl Editor {
         self.set_selection(crate::BufferSelection { anchor: 0, head: len })
     }
 
-    /// Markdown typed at the start of a block changes the block: `# `
-    /// makes a heading, `- ` a list item, `1. ` a numbered item, `> ` a
-    /// quote and `[ ] ` a task. The typed characters stay their own undo
-    /// group, so one undo brings them back as text.
+    /// Markdown typed at the start of a block changes the block: `- `
+    /// makes a list item, `1. ` a numbered item, `> ` a quote and `[ ] ` a
+    /// task. The typed characters stay their own undo group, so one undo
+    /// brings them back as text. The buffer takes care of `# `.
     fn input_rule(&mut self) -> Result<()> {
         let buffer = self.buffer.as_ref().ok_or(EditorError::NoFocus)?;
         let caret = buffer.selection().head;
@@ -1471,10 +1477,6 @@ impl Editor {
         let mut attrs = Attrs::new();
         let digits = prefix.bytes().take_while(u8::is_ascii_digit).count();
         let target = match (block_kind.as_str(), prefix) {
-            (kind::PARAGRAPH, "# " | "## " | "### " | "#### " | "##### " | "###### ") => {
-                attrs.insert(attr::LEVEL.to_owned(), AttrValue::Int(prefix.len() as i64 - 1));
-                kind::HEADING
-            }
             (kind::PARAGRAPH, "- " | "* " | "+ ") => kind::LIST_ITEM,
             (kind::PARAGRAPH, "> ") => kind::QUOTE,
             (kind::PARAGRAPH, _) if (1..=9).contains(&digits) && matches!(&prefix[digits..], ". " | ") ") => {

@@ -81,8 +81,8 @@ impl BufferSelection {
 /// What the text of a block says besides its content.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Shape {
-    /// Markdown. A paragraph whose text is a whole fenced block or a
-    /// divider's line becomes that block.
+    /// Markdown. A paragraph whose text is a whole fenced block, a
+    /// divider's line or a heading becomes that block.
     Paragraph,
     /// Markdown in any other block, such as a list item or a cell.
     Text,
@@ -238,13 +238,51 @@ impl BlockBuffer {
         range: Range<usize>,
         insert: &str,
     ) -> Result<(), EditorError> {
+        self.splice(doc, range, insert, true)
+    }
+
+    /// Replace as [`replace`](Self::replace) does, but leave a paragraph
+    /// that now starts with a heading's prefix a paragraph until
+    /// [`settle`](Self::settle) runs, so typing and the new heading are
+    /// steps of their own.
+    pub(crate) fn type_over(
+        &mut self,
+        doc: &mut Doc,
+        range: Range<usize>,
+        insert: &str,
+    ) -> Result<(), EditorError> {
+        self.splice(doc, range, insert, false)
+    }
+
+    /// Whether the block is a paragraph whose text reads as a heading.
+    pub(crate) fn reads_as_heading(&self) -> bool {
+        self.shape == Shape::Paragraph && self.syntax.parse_heading(&self.text).is_some()
+    }
+
+    /// Give the block the shape its text reads as.
+    pub(crate) fn settle(&mut self, doc: &mut Doc) -> Result<(), EditorError> {
+        let selection = self.selection;
+        self.splice(doc, 0..0, "", true)?;
+        self.set_selection(doc, selection)
+    }
+
+    fn splice(
+        &mut self,
+        doc: &mut Doc,
+        range: Range<usize>,
+        insert: &str,
+        headings: bool,
+    ) -> Result<(), EditorError> {
         self.check_range(&range)?;
         debug_assert_eq!(doc.inline(&self.block).as_ref(), Some(&self.seen), "the buffer is in step");
         let mut text = String::with_capacity(self.text.len() - range.len() + insert.len());
         text.push_str(&self.text[..range.start]);
         text.push_str(insert);
         text.push_str(&self.text[range.end..]);
-        let (shape, parsed) = read(&text, &self.shape, &self.syntax);
+        let (mut shape, mut parsed) = read(&text, &self.shape, &self.syntax);
+        if !headings && self.shape == Shape::Paragraph && matches!(shape, Shape::Heading(_)) {
+            (shape, parsed) = (Shape::Paragraph, self.syntax.parse_inline(&text));
+        }
         doc.edit(Origin::Local, |edit| {
             // Marks go into a block only once it takes them, and text
             // only into one that has any.
@@ -350,9 +388,10 @@ fn heading_level(doc: &Doc, block: &BlockId) -> u8 {
 pub(crate) fn write(content: &Inline, shape: &Shape, syntax: &Syntax) -> String {
     match shape {
         Shape::Paragraph => {
-            // Text such as `***` would read as a divider's line.
+            // Text such as `***` or `# a` would read as a divider's line
+            // or a heading.
             let text = syntax.serialize_inline(content);
-            if parse_divider(&text).is_none() {
+            if parse_divider(&text).is_none() && syntax.parse_heading(&text).is_none() {
                 return text;
             }
             let indent = text.len() - text.trim_start_matches(' ').len();
@@ -370,7 +409,7 @@ pub(crate) fn write(content: &Inline, shape: &Shape, syntax: &Syntax) -> String 
 /// shape the block has now: a heading without its prefix, code without
 /// whole fences and a divider that lost its line are paragraphs, a
 /// paragraph between fences is code or math, and a paragraph that is a
-/// divider's line is a divider.
+/// divider's line or starts with a heading's prefix is that block.
 pub(crate) fn read(text: &str, shape: &Shape, syntax: &Syntax) -> (Shape, ParsedInline) {
     match shape {
         Shape::Plain => (Shape::Plain, parse_plain(text)),
@@ -384,6 +423,8 @@ pub(crate) fn read(text: &str, shape: &Shape, syntax: &Syntax) -> (Shape, Parsed
                 (Shape::Fenced(fence), parsed)
             } else if let Some(parsed) = parse_divider(text) {
                 (Shape::Divider, parsed)
+            } else if let Some((level, parsed)) = syntax.parse_heading(text) {
+                (Shape::Heading(level), parsed)
             } else {
                 (Shape::Paragraph, syntax.parse_inline(text))
             }
