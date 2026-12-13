@@ -284,6 +284,11 @@ impl Session {
             "strong" | "em" | "strike" | "code" => editor.toggle_mark(name).map(|_| ()),
             _ => return Err(format!("no command {name}")),
         };
+        // Without a block a command has nothing to act on.
+        let done = match done {
+            Err(EditorError::NoFocus) if self.editor.doc().tree().blocks.is_empty() => Ok(()),
+            done => done,
+        };
         self.finish(done)
     }
 
@@ -306,7 +311,7 @@ impl Session {
     }
 
     pub fn paste(&mut self, markdown: &str) -> Result<ViewUpdate, String> {
-        let done = self.editor.paste(markdown);
+        let done = self.editor.open_empty().and_then(|()| self.editor.paste(markdown));
         self.finish(done)
     }
 
@@ -1268,6 +1273,45 @@ mod tests {
         let mut session = Session::open("a\n\n- [ ] b");
         session.toggle_task(3).unwrap();
         assert_eq!(session.markdown(), "a\n\n- [x] b\n");
+    }
+
+    fn meet(a: &mut Session, b: &mut Session) {
+        let to_b = a.encode_update(Some(&b.state_vector())).unwrap();
+        let to_a = b.encode_update(Some(&a.state_vector())).unwrap();
+        b.apply_update(&to_b).unwrap();
+        a.apply_update(&to_a).unwrap();
+    }
+
+    #[test]
+    fn a_note_without_blocks_shows_an_empty_line_and_writes_it_on_the_first_key() {
+        let mut a = Session::open("1. first\n2. second");
+        let mut b = Session::replica();
+        b.apply_update(&a.encode_update(None).unwrap()).unwrap();
+        a.move_block(0, 6, true).unwrap();
+        b.input(0, 6, "", 0, 0).unwrap();
+        a.input(0, 7, "", 0, 0).unwrap();
+        meet(&mut a, &mut b);
+        for session in [&mut a, &mut b] {
+            assert_eq!((session.markdown().as_str(), session.text().as_str()), ("", ""));
+            assert_eq!(session.select(0, 0).unwrap(), ViewUpdate { changes: vec![], anchor: 0, head: 0 });
+            session.command("enter").unwrap();
+            session.command("strong").unwrap();
+            assert_eq!(session.markdown(), "");
+        }
+        a.input(0, 0, "x", 1, 1).unwrap();
+        b.paste("y").unwrap();
+        assert_eq!((a.markdown().as_str(), a.text().as_str()), ("x\n", "x"));
+        assert_eq!((b.markdown().as_str(), b.text().as_str()), ("y\n", "y"));
+        meet(&mut a, &mut b);
+        assert_eq!(a.markdown(), b.markdown());
+    }
+
+    #[test]
+    fn a_replica_without_content_takes_commands_and_does_nothing() {
+        let mut session = Session::replica();
+        session.command("enter").unwrap();
+        session.command("backspace").unwrap();
+        assert_eq!(session.markdown(), "");
     }
 
     #[test]
