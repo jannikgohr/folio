@@ -43,6 +43,11 @@ pub fn known_loss(markdown: &str, saved: &str) -> bool {
     if raw_html(markdown).split("</a>").any(|piece| piece.matches("<a ").count() > 1) {
         return true;
     }
+    // "- a\n     </div>\n  b" saves the HTML block as "  </div>": it loses
+    // the blanks in front of it, which show between the item's lines.
+    if html_block_lost_blanks(markdown, saved) {
+        return true;
+    }
     // "*a<b>c*</b>" reads as "*a" and strong "c*": Folio does not pair
     // emphasis across a tag, CommonMark does.
     let tag_and_delimiter = |text: &str| {
@@ -50,6 +55,17 @@ pub fn known_loss(markdown: &str, saved: &str) -> bool {
             && text.contains(['*', '_'])
     };
     tag_and_delimiter(markdown) || tag_and_delimiter(saved)
+}
+
+/// Whether a line of `markdown` that starts with a tag is a line of
+/// `saved` with fewer blanks in front, inside a container that indents it.
+fn html_block_lost_blanks(markdown: &str, saved: &str) -> bool {
+    let blanks = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    markdown.lines().filter(|line| line.trim_start().starts_with('<')).any(|line| {
+        saved
+            .lines()
+            .any(|kept| kept.trim_start() == line.trim_start() && (1..blanks(line)).contains(&blanks(kept)))
+    })
 }
 
 /// The HTML pulldown-cmark renders, before normalizing.

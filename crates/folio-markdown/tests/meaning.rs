@@ -5,6 +5,22 @@ mod common;
 
 use common::{arb_markdown, html, known_loss};
 use folio_markdown::{export, import};
+
+#[test]
+fn an_html_block_in_a_tight_item_loses_the_blanks_in_front_of_it() {
+    let markdown = "- a\n     </div>\n  b\n";
+    let saved = export(&import(markdown));
+    assert_ne!(html(markdown), html(&saved));
+    assert!(known_loss(markdown, &saved));
+}
+
+#[test]
+fn an_html_block_at_the_items_indent_keeps_its_meaning() {
+    let markdown = "- a\n  </div>\n  b\n";
+    let saved = export(&import(markdown));
+    assert_eq!(html(markdown), html(&saved));
+    assert!(!known_loss(markdown, &saved));
+}
 use proptest::prelude::*;
 
 proptest! {
