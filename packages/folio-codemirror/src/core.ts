@@ -196,8 +196,8 @@ export function switched(update: ViewUpdate) {
 
 
 /** Features a host switches, at the start through `FolioOptions` and
- *  later through `configure`. Each is on unless set. None of them change
- *  the note or its Markdown. */
+ *  later through `configure`. Each is on unless set, but `spellcheck` and
+ *  `openLinksOnClick`. None of them change the note or its Markdown. */
 export interface FolioFeatures {
   /** Draw formulas and offer the math block. Off, a formula shows its
    *  source. */
@@ -209,8 +209,11 @@ export interface FolioFeatures {
   /** A quote that starts with `[!type]` is a callout. Off, it is a quote. */
   callouts?: boolean;
   /** The browser checks the spelling of prose, for a host without
-   *  checkers of its own. Unlike the others, off unless set. */
+   *  checkers of its own. */
   spellcheck?: boolean;
+  /** A plain click opens a link or a wikilink drawn as one, as Ctrl or
+   *  Cmd and a click always does. See `links.ts`. */
+  openLinksOnClick?: boolean;
 }
 
 /** Marks a transaction that carries the core's answer, so it is not sent

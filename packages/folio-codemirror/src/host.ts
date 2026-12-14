@@ -76,6 +76,10 @@ export interface LinkLook {
   after?: HTMLElement;
 }
 
+/** What a followed link is: a link with an `href` or a wikilink by its
+ *  target. */
+export type LinkKind = 'link' | 'wikilink';
+
 /** What drawing a diagram answers: nothing, or a function to stop it. */
 export type Drawn = void | (() => void);
 
@@ -83,9 +87,10 @@ export interface FolioHost {
   /** What `[[` and `@` offer for a query, and the host's own items for
    *  `/`, which follow the built-in ones. */
   complete?(kind: CompletionKind, query: string): CompletionItem[] | Promise<CompletionItem[]>;
-  /** Open a link the user followed with Ctrl or Cmd and a click. By
-   *  default it opens in a new tab. */
-  openLink?(href: string): void;
+  /** Open a link or a wikilink the user followed: a link by its `href`,
+   *  a wikilink by its target. By default a link opens in a new tab and a
+   *  wikilink does nothing. */
+  openLink?(address: string, kind: LinkKind): void;
   /** The URL that shows the picture of an image's `src`, or `undefined`
    *  to show the image as text. By default a `src` with a scheme or a
    *  leading slash is its own URL. */
@@ -139,7 +144,7 @@ export interface FolioHost {
 export function withDefaults(host: FolioHost): Required<FolioHost> {
   return {
     complete: host.complete ?? (() => []),
-    openLink: host.openLink ?? ((href) => void window.open(href, '_blank', 'noopener')),
+    openLink: host.openLink ?? ((address, kind) => kind === 'link' && void window.open(address, '_blank', 'noopener')),
     imageUrl: host.imageUrl ?? ownUrl,
     storeFile: host.storeFile ?? (async () => undefined),
     presence: host.presence ?? (() => {}),

@@ -26,6 +26,7 @@ import {
 } from './core';
 import type { FolioHost, LinkLook } from './host';
 import { icon, tableIcons } from './icons';
+import { follow, followLinks, linksOnClick } from './links';
 import {
   drawnAfter,
   linkLooks,
@@ -283,8 +284,13 @@ export class TableWidget extends WidgetType {
     const row = (element.parentElement as HTMLTableRowElement).rowIndex;
     const cell = this.cells.find((cell) => cell.row === row && cell.column === element.cellIndex);
     if (!cell) return;
+    const start = view.posAtDOM(dom) + cell.start;
+    const part = target.closest<HTMLElement>('[data-from]');
+    const onClick = view.state.facet(linksOnClick);
+    const { core, host } = this.context;
+    if (part && element.contains(part) && follow(core, host, onClick, event, start + Number(part.dataset.from))) return;
     const offset = offsetAt(event, element) ?? cell.text.length;
-    const at = view.posAtDOM(dom) + cell.start + Math.min(offset, cell.text.length);
+    const at = start + Math.min(offset, cell.text.length);
     wantsFocus.add(view);
     applyAnswer(view, this.context.core.select(at, at));
   }
@@ -563,6 +569,7 @@ class CellEditor {
             }
           }),
           looks(core, host, () => this.base()),
+          followLinks(core, host, () => main.state.facet(linksOnClick), () => this.base()),
           cellSpellcheck.of(spellchecked.of(main.state.facet(spellchecked))),
           spellcheck,
           EditorView.lineWrapping,

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { StateEffect } from '@codemirror/state';
+import { Prec, StateEffect } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
@@ -374,6 +374,51 @@ describe('tables', () => {
     expect(cell.contentDOM.querySelector('.missing, .missing-icon')).toBeNull();
     expect(view.dom.querySelector('th:not(.cm-folio-cell-active) .missing')).toBeNull();
     expect(view.dom.querySelector('th:not(.cm-folio-cell-active) .missing-icon')).toBeNull();
+  });
+
+  it('follow links in cells like in the note, open or not', async () => {
+    const opened: string[][] = [];
+    const { core, view } = open('| [A](https://a.b) [[Note]] @me x |\n|-|\n| c |\n\nend', {
+      openLink: (address, kind) => void opened.push([address, kind])
+    });
+    const end = view.state.doc.length;
+    view.dispatch({ selection: { anchor: end } });
+    const press = (root: Element, text: string, init: MouseEventInit = {}) => {
+      const part = Array.from(root.querySelectorAll('.cm-folio-mark-link, .cm-folio-atom')).find(
+        (part) => part.textContent === text
+      )!;
+      part.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, ...init }));
+      return opened.splice(0);
+    };
+    const ctrl = { ctrlKey: true };
+    const cell = () => view.dom.querySelector('th')!;
+    expect(press(cell(), 'A')).toEqual([]);
+    view.dispatch({ selection: { anchor: end } });
+    expect(press(cell(), 'A', ctrl)).toEqual([['https://a.b', 'link']]);
+    expect(press(cell(), 'Note', ctrl)).toEqual([['Note', 'wikilink']]);
+    expect(press(cell(), '@me', ctrl)).toEqual([]);
+
+    configure(view, { openLinksOnClick: true });
+    view.dispatch({ selection: { anchor: end } });
+    expect(press(cell(), 'A')).toEqual([['https://a.b', 'link']]);
+    expect(press(cell(), 'Note')).toEqual([['Note', 'wikilink']]);
+    expect(view.state.selection.main.head).toBe(end);
+
+    // The cell with the caret, away from its links.
+    const inCell = view.state.doc.toString().indexOf(' x') + 2;
+    applyAnswer(view, core.select(inCell, inCell));
+    await settled();
+    const editor = cellEditor(view)!;
+    // CodeMirror's own handling of a press that follows nothing needs a
+    // real browser.
+    const swallow = Prec.lowest(EditorView.domEventHandlers({ mousedown: () => true }));
+    editor.dispatch({ effects: StateEffect.appendConfig.of(swallow) });
+    expect(press(editor.contentDOM, 'A')).toEqual([['https://a.b', 'link']]);
+    expect(press(editor.contentDOM, 'Note')).toEqual([['Note', 'wikilink']]);
+    expect(press(editor.contentDOM, '@me')).toEqual([]);
+    configure(view, { openLinksOnClick: false });
+    expect(press(editor.contentDOM, 'A')).toEqual([]);
+    expect(press(editor.contentDOM, 'A', ctrl)).toEqual([['https://a.b', 'link']]);
   });
 
   it('switch the spellcheck of an open cell with the note', async () => {
