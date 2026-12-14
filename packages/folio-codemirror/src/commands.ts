@@ -11,6 +11,28 @@ import { redraw } from './looks';
 import { openLink } from './menus';
 import { type CommandsActions, type CommandsState, focused, type Surface } from './surface';
 
+/** The keys of undo, redo and the marks, which `hostKeys` leaves to the
+ *  host, and the core commands they run. */
+export const editKeys = [
+  ['Mod-z', 'undo'],
+  ['Mod-y', 'redo'],
+  ['Mod-Shift-z', 'redo'],
+  ['Mod-b', 'strong'],
+  ['Mod-i', 'em'],
+  ['Mod-e', 'code'],
+  ['Mod-Shift-x', 'strike']
+] as const;
+
+/** Run a command or a toolbar button of the core by its name and show
+ *  the answer. Answers whether the note or the selection changed. */
+export function runCore(view: EditorView, core: FolioCore, name: string): boolean {
+  const version = core.version();
+  const { anchor, head } = view.state.selection.main;
+  const update = core.run(name);
+  applyAnswer(view, update);
+  return update.changes.length > 0 || core.version() !== version || update.anchor !== anchor || update.head !== head;
+}
+
 class Commands {
   shown = '';
   actions: CommandsActions;
@@ -48,7 +70,7 @@ class Commands {
   run(command: string) {
     if (command === 'link') return void openLink(this.view);
     if (command === 'image') return this.pickImage();
-    applyAnswer(this.view, this.core.runTool(command));
+    runCore(this.view, this.core, command);
     if (!focused(this.view)) this.view.focus();
   }
 

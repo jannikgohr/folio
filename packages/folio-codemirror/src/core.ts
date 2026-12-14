@@ -127,6 +127,7 @@ export interface FolioCore {
   toolbar(): { mark: string; label: string; active: boolean }[];
   tools(): Record<string, { enabled: boolean; active: boolean }>;
   runTool(name: string): CoreUpdate;
+  run(name: string): CoreUpdate;
   linkHref(): string | undefined;
   setLink(href: string | undefined): CoreUpdate;
   find(query: string, options: CoreFindOptions): CoreRange[];
@@ -146,6 +147,7 @@ export interface FolioCore {
   readOnly(): boolean;
   setReadOnly(on: boolean): void;
   configure(features: FolioFeatures): void;
+  version(): number;
 }
 
 /** The update turned read-only on or off. */

@@ -14,6 +14,7 @@ import {
   type Step,
   steps,
   take,
+  type,
   unmount
 } from './test/harness';
 
@@ -120,6 +121,24 @@ describe('the view and the core', { timeout: 30 * 60_000 }, () => {
     expectQuiet(left);
     expect(left.view.dom.querySelector('.cm-folio-image')).not.toBeNull();
     expect(left.core.markdown()).toBe(right.core.markdown());
+  });
+
+  it('keep what a peer typed into a block that a replace leaves as it was', async () => {
+    const left = open(new FolioEditor('# Note\n\nkept\n\nold'));
+    const right = replicaOf(left);
+    sides.push(right);
+    const outboxes = [new Outbox(left), new Outbox(right)];
+    right.view.dispatch({ selection: { anchor: 'Note\nkept'.length + 2 } });
+    type(right.view, ' by a peer');
+    applyAnswer(left.view, left.core.replaceMarkdown('# Note\n\nkept\n\nnew'), false);
+    outboxes[0].collect();
+    outboxes[1].collect();
+    await outboxes[0].deliver(right, 0);
+    await outboxes[1].deliver(left, 0);
+    expectQuiet(left);
+    expectQuiet(right);
+    expect(left.core.markdown()).toBe('# Note\n\nkept by a peer\n\nnew\n');
+    expect(right.core.markdown()).toBe(left.core.markdown());
   });
 
   it('show a note seeded twice on a replica once', async () => {

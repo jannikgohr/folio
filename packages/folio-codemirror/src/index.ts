@@ -7,9 +7,9 @@
  * Nothing here changes the document on its own.
  */
 import { Compartment, EditorSelection, EditorState, Facet, Prec, type Extension } from '@codemirror/state';
-import { EditorView, keymap, ViewPlugin } from '@codemirror/view';
+import { Decoration, EditorView, keymap, ViewPlugin, WidgetType } from '@codemirror/view';
 import { codeTheme, codeTools } from './code';
-import { commands } from './commands';
+import { commands, editKeys } from './commands';
 import { applyAnswer, type FolioCore, type FolioFeatures, handOver, reconfigured, switched } from './core';
 import { type FolioHost, withDefaults } from './host';
 import { defaultSurfaces, surfaceTheme } from './defaults';
@@ -43,7 +43,7 @@ function run(core: FolioCore, name: string) {
 
 /** Keys with a meaning are core commands. Plain typing and caret movement
  *  stay with CodeMirror. */
-function keys(core: FolioCore) {
+function keys(core: FolioCore, hostKeys: boolean) {
   return Prec.high(
     keymap.of([
       { key: 'Enter', run: run(core, 'enter') },
@@ -51,13 +51,7 @@ function keys(core: FolioCore) {
       { key: 'Delete', run: run(core, 'delete') },
       { key: 'Tab', run: run(core, 'indent') },
       { key: 'Shift-Tab', run: run(core, 'outdent') },
-      { key: 'Mod-z', run: run(core, 'undo') },
-      { key: 'Mod-y', run: run(core, 'redo') },
-      { key: 'Mod-Shift-z', run: run(core, 'redo') },
-      { key: 'Mod-b', run: run(core, 'strong') },
-      { key: 'Mod-i', run: run(core, 'em') },
-      { key: 'Mod-e', run: run(core, 'code') },
-      { key: 'Mod-Shift-x', run: run(core, 'strike') },
+      ...(hostKeys ? [] : editKeys.map(([key, name]) => ({ key, run: run(core, name) }))),
       { key: 'Mod-Enter', run: run(core, 'exit') },
       { key: 'Mod-Shift-Enter', run: run(core, 'open_above') },
       { key: 'Mod-ArrowUp', run: run(core, 'move_up') },
@@ -67,6 +61,11 @@ function keys(core: FolioCore) {
     ])
   );
 }
+
+/** With `hostKeys` the host binds undo, redo and the marks. Folio still
+ *  takes those keys below every other binding, so the browser's own undo
+ *  or bold never changes the DOM behind the core. */
+const keptFromBrowser = Prec.lowest(keymap.of(editKeys.map(([key]) => ({ key, run: () => true }))));
 
 /** Blocks that Enter does not leave. */
 const closed = new Set(['code_block', 'math', 'table_cell']);
@@ -135,6 +134,75 @@ function lineSelection() {
   });
 }
 
+/** Put the caret at `at` and the focus in the editor. */
+export function focusAt(view: EditorView, core: FolioCore, at: number) {
+  applyAnswer(view, core.select(at, at));
+  view.focus();
+}
+
+/** A click in the empty space below the last block puts the caret at the
+ *  end of the note. CodeMirror leaves a click outside its content alone,
+ *  and one in the content's padding goes to the nearest line. */
+function clickBelow(core: FolioCore) {
+  return ViewPlugin.define((view) => {
+    const down = (event: MouseEvent) => {
+      if (event.button !== 0 || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+      const end = view.state.doc.length;
+      if (event.clientY <= view.documentTop + view.lineBlockAt(end).bottom) return;
+      event.preventDefault();
+      focusAt(view, core, end);
+    };
+    view.scrollDOM.addEventListener('mousedown', down, true);
+    return { destroy: () => view.scrollDOM.removeEventListener('mousedown', down, true) };
+  });
+}
+
+class PlaceholderWidget extends WidgetType {
+  constructor(readonly text: string) {
+    super();
+  }
+
+  eq(other: PlaceholderWidget) {
+    return other.text === this.text;
+  }
+
+  toDOM() {
+    const span = document.createElement('span');
+    span.className = 'cm-placeholder';
+    span.style.pointerEvents = 'none';
+    span.setAttribute('aria-hidden', 'true');
+    span.textContent = this.text;
+    return span;
+  }
+}
+
+/** The note is one empty paragraph, or has no block yet. An empty list
+ *  item or quote has no text in the view either. */
+function blank(core: FolioCore, length: number) {
+  if (length > 0) return false;
+  const { blocks } = core.view(0, 0);
+  if (blocks.length === 0) return true;
+  const [block] = blocks;
+  return blocks.length === 1 && block.kind === 'paragraph' && block.depth === 0 && block.quotes === 0;
+}
+
+/** Text shown in an empty note. Like CodeMirror's `placeholder`, screen
+ *  readers get it from `aria-placeholder`, not from the drawn text. */
+function placeholder(core: FolioCore, text: string) {
+  const shown = Decoration.set([Decoration.widget({ widget: new PlaceholderWidget(text), side: 1 }).range(0)]);
+  const plugin = ViewPlugin.define(
+    (view) => ({
+      decorations: blank(core, view.state.doc.length) ? shown : Decoration.none,
+      // A change of kind, such as to an empty list item, leaves the text.
+      update(update) {
+        this.decorations = blank(core, update.state.doc.length) ? shown : Decoration.none;
+      }
+    }),
+    { decorations: (value) => value.decorations }
+  );
+  return [plugin, EditorView.contentAttributes.of({ 'aria-placeholder': text })];
+}
+
 const readOnlyMode = new Compartment();
 
 /** Turn read-only on or off. The view keeps its caret and selection, so
@@ -179,6 +247,11 @@ export interface FolioOptions extends FolioFeatures {
   /** Whether a table wider than the text column grows into the margins or
    *  fits the column, until the user switches it: `grow` unless set. */
   tableWidth?: TableWidth;
+  /** Leave Mod-Z, Mod-Y, Mod-Shift-Z, Mod-B, Mod-I, Mod-E and Mod-Shift-X
+   *  to the host, which binds them to `Folio.run` or its own commands. */
+  hostKeys?: boolean;
+  /** Text shown while the note is empty. */
+  placeholder?: string;
 }
 
 const coreOf = Facet.define<FolioCore, FolioCore | undefined>({ combine: (cores) => cores[0] });
@@ -207,10 +280,13 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
     commands(core, host, options.host?.storeFile !== undefined, surfaces.commands),
     handles(core),
     presence(core, host),
-    keys(core),
+    keys(core, options.hostKeys ?? false),
+    options.hostKeys ? keptFromBrowser : [],
     files(core, host),
     clipboard(core),
     lineSelection(),
+    clickBelow(core),
+    options.placeholder ? placeholder(core, options.placeholder) : [],
     looks(core, host, undefined, code.tools),
     code.picker,
     widgets(core, host, {
@@ -218,6 +294,7 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
       host,
       surfaces,
       passKey,
+      hostKeys: options.hostKeys ?? false,
       sizing: options.tableSizing ?? 'content',
       width: options.tableWidth ?? 'grow'
     }),

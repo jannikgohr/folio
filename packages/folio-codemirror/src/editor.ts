@@ -6,8 +6,9 @@
 import type { Extension } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import init, { FolioEditor } from '../wasm/folio_web.js';
+import { runCore } from './commands';
 import { applyAnswer, type FolioFeatures } from './core';
-import { configure, type FolioOptions, folioState, setReadOnly } from './index';
+import { configure, type FolioOptions, focusAt, folioState, setReadOnly } from './index';
 import { type Peer, setPeers } from './presence';
 
 export interface CreateOptions extends FolioOptions {
@@ -21,8 +22,9 @@ export interface CreateOptions extends FolioOptions {
   markdown?: string;
   /** More CodeMirror extensions, such as a theme. */
   extensions?: Extension;
-  /** The document changed: `local` for the user's own change, not for one
-   *  from `applyUpdate`. A host saves here and sends updates to others. */
+  /** The document changed: `local` for a change made here, by the user
+   *  or `replaceMarkdown`, not for one from `applyUpdate`. A host saves
+   *  here and sends updates to others. */
   onChange?(local: boolean): void;
 }
 
@@ -43,7 +45,20 @@ export interface Folio {
   setReadOnly(on: boolean): void;
   /** Switch features while the note is open. */
   configure(features: FolioFeatures): void;
-  focus(): void;
+  /** Make the note hold `markdown` by the smallest change, so what a peer
+   *  edits in a block that stays survives. Undo passes it by, and it
+   *  works while read-only, like `applyUpdate`. */
+  replaceMarkdown(markdown: string): void;
+  /** Insert at the caret, as a paste does, in one undo step. Nothing
+   *  while read-only. */
+  insertMarkdown(markdown: string): void;
+  /** Run a command or a toolbar button by its name, such as `undo` or
+   *  `strong`. Answers whether the note or the selection changed, so
+   *  false while read-only. */
+  run(command: string): boolean;
+  /** Focus the editor, with the caret where it was or at the start or
+   *  end of the note. */
+  focus(at?: 'start' | 'end'): void;
   destroy(): void;
 }
 
@@ -94,7 +109,13 @@ export async function createFolio(options: CreateOptions): Promise<Folio> {
     readOnly: () => view.state.readOnly,
     setReadOnly: (on) => setReadOnly(view, on),
     configure: (features) => configure(view, features),
-    focus: () => view.focus(),
+    replaceMarkdown: (markdown) => applyAnswer(view, core.replaceMarkdown(markdown), false),
+    insertMarkdown: (markdown) => applyAnswer(view, core.paste(markdown)),
+    run: (command) => runCore(view, core, command),
+    focus(at) {
+      if (at === undefined) view.focus();
+      else focusAt(view, core, at === 'start' ? 0 : view.state.doc.length);
+    },
     destroy() {
       view.destroy();
       core.free();

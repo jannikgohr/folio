@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { EditorView } from '@codemirror/view';
+import { EditorView, keymap } from '@codemirror/view';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
 import {
@@ -43,6 +43,13 @@ function type(view: EditorView, text: string) {
 
 function caret(view: EditorView, at: number) {
   view.dispatch({ selection: { anchor: at } });
+}
+
+/** Press a key with Ctrl, which is Mod off a Mac. */
+function pressMod(view: EditorView, key: string) {
+  const event = new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true });
+  view.contentDOM.dispatchEvent(event);
+  return event;
 }
 
 describe('folio in CodeMirror', () => {
@@ -396,6 +403,109 @@ describe('folio in CodeMirror', () => {
     expect(folio.markdown()).toBe('one?!\n');
     folio.destroy();
     peer.destroy();
+  });
+
+  it('replaces the note outside undo, while read-only too, and tells the host to save', async () => {
+    const changes: boolean[] = [];
+    const folio = await createFolio({ parent: document.body, markdown: 'one\n\ntwo', onChange: (local) => changes.push(local) });
+    caret(folio.view, 3);
+    type(folio.view, '!');
+    folio.setReadOnly(true);
+    folio.replaceMarkdown('one!\n\nthree');
+    expect(folio.view.state.doc.toString()).toBe('one!\nthree');
+    expect(changes).toEqual([true, true]);
+    folio.setReadOnly(false);
+    // Undo takes back what the user typed, not the replace.
+    expect(folio.run('undo')).toBe(true);
+    expect(folio.markdown()).toBe('one\n\nthree\n');
+    expect(folio.run('undo')).toBe(false);
+    expect(folio.view.state.doc.toString()).toBe('one\nthree');
+    folio.destroy();
+  });
+
+  it('inserts Markdown at the caret in one undo step, but not while read-only', async () => {
+    const folio = await createFolio({ parent: document.body, markdown: 'one' });
+    caret(folio.view, 3);
+    folio.insertMarkdown('**two**\n\n- three');
+    expect(folio.markdown()).toBe('one**two**\n\n- three\n');
+    folio.setReadOnly(true);
+    folio.insertMarkdown('four');
+    expect(folio.markdown()).toBe('one**two**\n\n- three\n');
+    folio.setReadOnly(false);
+    folio.run('undo');
+    expect(folio.markdown()).toBe('one\n');
+    expect(folio.view.state.doc.toString()).toBe('one');
+    folio.destroy();
+  });
+
+  it('runs commands and toolbar buttons by name and answers false while read-only', async () => {
+    const folio = await createFolio({ parent: document.body, markdown: 'one' });
+    folio.view.dispatch({ selection: { anchor: 0, head: 3 } });
+    expect(folio.run('strong')).toBe(true);
+    expect(folio.run('heading_2')).toBe(true);
+    expect(folio.markdown()).toBe('## **one**\n');
+    expect(() => folio.run('nothing')).toThrow('no command nothing');
+    folio.setReadOnly(true);
+    for (const command of ['em', 'heading_1', 'undo', 'enter']) expect(folio.run(command)).toBe(false);
+    expect(folio.markdown()).toBe('## **one**\n');
+    folio.destroy();
+  });
+
+  it('leaves the keys of undo and the marks to the host, and keeps them from the browser', async () => {
+    const plain = await createFolio({ parent: document.body, markdown: 'one' });
+    plain.view.dispatch({ selection: { anchor: 0, head: 3 } });
+    pressMod(plain.view, 'b');
+    expect(plain.markdown()).toBe('**one**\n');
+    plain.destroy();
+
+    const host: string[] = [];
+    const folio = await createFolio({
+      parent: document.body,
+      markdown: 'one',
+      hostKeys: true,
+      extensions: keymap.of([{ key: 'Mod-i', run: () => host.push('em') > 0 }])
+    });
+    folio.view.dispatch({ selection: { anchor: 0, head: 3 } });
+    for (const key of ['b', 'z', 'y', 'e', 'i']) expect(pressMod(folio.view, key).defaultPrevented).toBe(true);
+    expect(folio.markdown()).toBe('one\n');
+    expect(host).toEqual(['em']);
+    folio.destroy();
+  });
+
+  it('focuses at the end, and puts the caret there on a click below the last block', async () => {
+    const folio = await createFolio({ parent: document.body, markdown: 'one\n\ntwo' });
+    caret(folio.view, 1);
+    folio.focus('end');
+    expect(folio.view.state.selection.main.head).toBe(7);
+    expect(folio.view.hasFocus).toBe(true);
+    folio.focus('start');
+    expect(folio.view.state.selection.main.head).toBe(0);
+    const below = new MouseEvent('mousedown', { button: 0, clientY: 10_000, bubbles: true, cancelable: true });
+    folio.view.scrollDOM.dispatchEvent(below);
+    expect(below.defaultPrevented).toBe(true);
+    expect(folio.view.state.selection.main.head).toBe(7);
+    type(folio.view, '!');
+    expect(folio.markdown()).toBe('one\n\ntwo!\n');
+    folio.destroy();
+  });
+
+  it('shows the placeholder only while the note is empty', async () => {
+    const shown = (folio: { view: EditorView }) => folio.view.contentDOM.querySelector('.cm-placeholder')?.textContent;
+    const folio = await createFolio({ parent: document.body, markdown: '', placeholder: 'Write' });
+    expect(shown(folio)).toBe('Write');
+    expect(folio.view.contentDOM.getAttribute('aria-placeholder')).toBe('Write');
+    type(folio.view, 'a');
+    expect(shown(folio)).toBeUndefined();
+    folio.run('undo');
+    expect(shown(folio)).toBe('Write');
+    // An empty list item has no text in the view either.
+    folio.replaceMarkdown('- [ ] ');
+    expect(folio.view.state.doc.toString()).toBe('');
+    expect(shown(folio)).toBeUndefined();
+    folio.destroy();
+    const replica = await createFolio({ parent: document.body, placeholder: 'Write' });
+    expect(shown(replica)).toBe('Write');
+    replica.destroy();
   });
 
   it('tells the host about a change that leaves the text as it was', async () => {

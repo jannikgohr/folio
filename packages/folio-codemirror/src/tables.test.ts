@@ -7,6 +7,7 @@ import { FolioEditor, initSync } from '../wasm/folio_web.js';
 import {
   applyAnswer,
   type FolioHost,
+  type FolioOptions,
   folioState,
   setReadOnly,
   type Surface,
@@ -29,11 +30,11 @@ class MenuRecorder implements Surface<TableMenuState, TableMenuActions> {
   }
 }
 
-function open(markdown: string, host?: FolioHost) {
+function open(markdown: string, host?: FolioHost, options: FolioOptions = {}) {
   const core = new FolioEditor(markdown);
   const tableMenu = new MenuRecorder();
   const view = new EditorView({
-    state: folioState(core, { check: true, host, surfaces: { tableMenu } }),
+    state: folioState(core, { check: true, host, surfaces: { tableMenu }, ...options }),
     parent: document.body
   });
   views.push(view);
@@ -130,6 +131,18 @@ describe('tables', () => {
     await settled();
     expect(cell.state.readOnly).toBe(false);
     expect(view.dom.querySelector('.cm-folio-table-row')).not.toBeNull();
+  });
+
+  it('leave the keys of undo and the marks to the host and keep them from the browser', async () => {
+    const { core, view } = open(`${table}\n\nend`, undefined, { hostKeys: true });
+    applyAnswer(view, core.select(0, 1));
+    await settled();
+    const cell = cellEditor(view)!;
+    const event = new KeyboardEvent('keydown', { key: 'b', ctrlKey: true, bubbles: true, cancelable: true });
+    cell.contentDOM.dispatchEvent(event);
+    await settled();
+    expect(event.defaultPrevented).toBe(true);
+    expect(core.markdown()).toBe('| a | **b** |\n| --- | ---: |\n| c | d |\n\nend\n');
   });
 
   it('hand a cell edit to the main view at once', async () => {

@@ -7,6 +7,7 @@
  */
 import { Annotation, Compartment, EditorState, Prec, type Transaction, type TransactionSpec } from '@codemirror/state';
 import { EditorView, keymap, WidgetType } from '@codemirror/view';
+import { editKeys } from './commands';
 import {
   applyAnswer,
   type CoreCallout,
@@ -45,6 +46,8 @@ export interface TableContext {
   /** Hooks for the main editor's keys that a cell's editor passes on,
    *  such as those of an open completion menu. */
   passKey(main: EditorView, key: string): boolean;
+  /** Undo, redo and the marks are the host's. */
+  hostKeys: boolean;
 }
 
 /** The cells of the table at `from..to` of the view's text. */
@@ -641,13 +644,8 @@ class CellEditor {
       { key: 'Shift-Tab', run: this.run('outdent') },
       { key: 'Backspace', run: this.run('backspace') },
       { key: 'Delete', run: this.run('delete') },
-      { key: 'Mod-z', run: this.run('undo') },
-      { key: 'Mod-y', run: this.run('redo') },
-      { key: 'Mod-Shift-z', run: this.run('redo') },
-      { key: 'Mod-b', run: this.run('strong') },
-      { key: 'Mod-i', run: this.run('em') },
-      { key: 'Mod-e', run: this.run('code') },
-      { key: 'Mod-Shift-x', run: this.run('strike') },
+      // The host's keys reach it through the DOM and do nothing here.
+      ...editKeys.map(([key, name]) => ({ key, run: this.context.hostKeys ? () => true : this.run(name) })),
       { key: 'Mod-Enter', run: this.run('exit') },
       { key: 'Mod-Shift-Enter', run: this.run('open_above') },
       { key: 'Mod-k', run: pass('Mod-k') },
