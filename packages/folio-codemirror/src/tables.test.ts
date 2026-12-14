@@ -191,18 +191,21 @@ describe('tables', () => {
     expect(view.dom.classList).toContain('cm-folio-table-lifted');
   });
 
-  it('move the width the user set along with its column', async () => {
+  it('move the width the user set along with the column the caret is in', async () => {
     const saved: (TableLayout | undefined)[] = [];
     const { core, view, tableMenu } = open(table, {
-      loadTable: () => ({ widths: [150, null], shares: [] }),
+      loadTable: () => ({ widths: [null, 150], shares: [] }),
       saveTable: (_, layout) => saved.push(layout)
     });
     applyAnswer(view, core.select(0, 0));
     await settled();
     (view.dom.querySelector('.cm-folio-table-column') as HTMLElement).click();
-    tableMenu.actions.run('MoveColumnRight');
+    // The caret goes to the second column while the menu is open.
+    applyAnswer(view, core.select(2, 2));
+    await settled();
+    tableMenu.actions.run('MoveColumnLeft');
     expect(core.markdown()).toBe('| **b** | a |\n| ---: | --- |\n| d | c |\n');
-    expect(saved.at(-1)?.widths).toEqual([null, 150]);
+    expect(saved.at(-1)?.widths).toEqual([150, null]);
   });
 
   it('keep whether a table fits the text width with the host, by its place among the tables', async () => {

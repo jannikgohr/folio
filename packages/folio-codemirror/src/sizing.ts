@@ -443,7 +443,7 @@ function shares(sizer: Sizer, content: number[], given: TableLayout['shares']): 
     widths[i] = content[i];
     free -= content[i];
   }
-  for (const i of left) widths[i] = Math.max(free / left.length, narrowest);
+  for (const i of left) widths[i] = free / left.length;
   return widths;
 }
 
