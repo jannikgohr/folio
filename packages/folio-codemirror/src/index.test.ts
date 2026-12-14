@@ -22,6 +22,8 @@ import {
   setPeers,
   setReadOnly
 } from './index';
+import type { CoreDropPlace } from './core';
+import { nearestPlace } from './handles';
 import { indentAt } from './looks';
 import { checkFinding, fakeChecker } from './test/checker';
 
@@ -176,6 +178,26 @@ describe('folio in CodeMirror', () => {
     expect(indentAt(1, deep, 1)).toEqual({ depth: 0, quotes: 1, callouts: 0 });
     expect(indentAt(1, deep, 2)).toEqual({ depth: 1, quotes: 1, callouts: 1 });
     expect(indentAt(1, deep)).toEqual({ depth: 1, quotes: 2, callouts: 1 });
+  });
+
+  it('drops a dragged block at the depth whose text starts nearest the pointer', () => {
+    const note =
+      'Intro paragraph.\n\n> Quote line one\n> quote line two\n\n> [!note] Callout\n> body\n\n- parent\n  - child a\n  - child b\n- second\n\nEnd paragraph.';
+    const core = new FolioEditor(note);
+    const at = (text: string) => core.text().indexOf(text);
+    const drop = (target: string, after: boolean): CoreDropPlace[] =>
+      core.dropPlaces(at('End paragraph.'), at(target), after);
+    // At 16px a list item indents by 24px.
+    const lefts = drop('second', false).map((place) => 24 * indentAt(place.depth, place.quoted).depth);
+    expect(lefts).toEqual([48, 24, 0]);
+    // Crepe nests the block into "child b" 40px right of the list's edge.
+    expect(nearestPlace(lefts, 40)).toBe(0);
+    expect(nearestPlace(lefts, 30)).toBe(1);
+    expect(nearestPlace(lefts, -20)).toBe(2);
+    // Behind a quote it goes into the quote or behind it.
+    expect(drop('Quote line one', true).map((place) => place.quoted?.length ?? 0)).toEqual([1, 0]);
+    core.moveBlockInto(at('End paragraph.'), at('second'), false, nearestPlace(lefts, 40));
+    expect(core.markdown()).toContain('  - child b\n\n    End paragraph.\n- second\n');
   });
 
   it('writes a callout title from the one its type gives it', () => {

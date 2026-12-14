@@ -6,9 +6,9 @@
 //! for the view, line by line.
 
 use folio_editor::{
-    Action, BlockCommand, Callout, Change, CompletionItem, Editor, EditorError, Look, Match, Projection,
-    SearchOptions, Selection, Syntax, TableAction, TableAxis, Tool, TriggerKind, Unit, Update, decorate,
-    note_syntax, slash_items, slash_matches,
+    Action, BlockCommand, Callout, Change, CompletionItem, DropPlace, Editor, EditorError, Look, Match,
+    Projection, SearchOptions, Selection, Syntax, TableAction, TableAxis, Tool, TriggerKind, Unit, Update,
+    decorate, note_syntax, slash_items, slash_matches,
 };
 use folio_markdown::atom;
 use folio_model::{Affinity, BlockId, Position, StickyPosition, kind};
@@ -82,6 +82,20 @@ pub struct QuoteView {
     pub first: bool,
     /// The block is the quote's last.
     pub last: bool,
+}
+
+/// A place a dragged block can go, as the view draws a block there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DropPlaceView {
+    /// How many list items would hold the block.
+    pub depth: u32,
+    /// The quotes that would hold it, outermost first. `first` and `last`
+    /// are always false.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quoted: Vec<QuoteView>,
+    /// A drop there moves the block. It does not where the block is
+    /// already.
+    pub moves: bool,
 }
 
 /// The callout a block is in, and where in it the block is.
@@ -1102,6 +1116,66 @@ impl Session {
         self.finish(done)
     }
 
+    /// Where the block with a handle at `at` can go in the gap in front
+    /// of the block at `target` or behind it, deepest first. See
+    /// [`Editor::drop_places`].
+    pub fn drop_places(&self, at: usize, target: usize, after: bool) -> Vec<DropPlaceView> {
+        let (Some(block), Some(target)) = (self.movable(at), self.movable(target)) else {
+            return Vec::new();
+        };
+        let places = self.editor.drop_places(&block, &target, after);
+        places.iter().map(|place| self.place_view(place)).collect()
+    }
+
+    /// How a block in a place would stand: inside a list item one deeper
+    /// than the item's line, inside a quote with the quotes of its lines.
+    fn place_view(&self, place: &DropPlace) -> DropPlaceView {
+        let lines = self.projection.lines();
+        let parent = place.parent.as_ref();
+        let (depth, quoted) = match parent.and_then(|parent| self.projection.line_of(parent)) {
+            Some(line) => (lines[line].info.depth + 1, lines[line].info.quoted.clone()),
+            None => parent
+                .and_then(|parent| {
+                    lines.iter().find_map(|line| {
+                        let level = line.info.quoted.iter().position(|quote| &quote.id == parent)?;
+                        Some((line.info.quoted[level].depth, line.info.quoted[..=level].to_vec()))
+                    })
+                })
+                .unwrap_or_default(),
+        };
+        let quoted = quoted
+            .iter()
+            .map(|quote| QuoteView {
+                depth: quote.depth,
+                callout: self.projection.callout_of(&self.editor, quote).is_some(),
+                first: false,
+                last: false,
+            })
+            .collect();
+        DropPlaceView { depth, quoted, moves: place.moves }
+    }
+
+    /// Move the block with a handle at `at` to the `place`th of its
+    /// [`drop_places`](Self::drop_places).
+    pub fn move_block_into(
+        &mut self,
+        at: usize,
+        target: usize,
+        after: bool,
+        place: usize,
+    ) -> Result<ViewUpdate, String> {
+        if self.read_only {
+            return Ok(self.unchanged());
+        }
+        let (Some(block), Some(target)) = (self.movable(at), self.movable(target)) else {
+            return Err(format!("no block at {at} or {target}"));
+        };
+        let places = self.editor.drop_places(&block, &target, after);
+        let place = places.get(place).ok_or_else(|| format!("no drop place {place}"))?;
+        let done = self.editor.move_block_into(&block, place).map(drop);
+        self.finish(done)
+    }
+
     /// Select the text of the block whose line holds a place.
     pub fn select_block(&mut self, at: usize) -> Result<ViewUpdate, String> {
         let block =
@@ -1458,6 +1532,22 @@ impl FolioEditor {
         js(self.0.move_block(at, target, after))
     }
 
+    #[wasm_bindgen(js_name = dropPlaces)]
+    pub fn drop_places(&self, at: usize, target: usize, after: bool) -> Result<JsValue, JsError> {
+        js(Ok(self.0.drop_places(at, target, after)))
+    }
+
+    #[wasm_bindgen(js_name = moveBlockInto)]
+    pub fn move_block_into(
+        &mut self,
+        at: usize,
+        target: usize,
+        after: bool,
+        place: usize,
+    ) -> Result<JsValue, JsError> {
+        js(self.0.move_block_into(at, target, after, place))
+    }
+
     #[wasm_bindgen(js_name = selectBlock)]
     pub fn select_block(&mut self, at: usize) -> Result<JsValue, JsError> {
         js(self.0.select_block(at))
@@ -1781,6 +1871,19 @@ mod tests {
         assert_eq!(session.text(), "q\nr\ns");
         assert_eq!(session.handle(0), Some(MatchView { from: 0, to: 3 }));
         assert_eq!(session.handle(2), Some(MatchView { from: 2, to: 3 }));
+
+        // A drop goes as deep as the pointer says, and the view learns how
+        // a block would stand there.
+        let mut session = Session::open("- a\n  > b\n\nc");
+        assert_eq!(session.text(), "a\nb\nc");
+        let places = session.drop_places(4, 4, false);
+        let quote = QuoteView { depth: 1, callout: false, first: false, last: false };
+        assert_eq!(
+            places.iter().map(|place| (place.depth, place.quoted.clone(), place.moves)).collect::<Vec<_>>(),
+            [(1, vec![quote], true), (1, vec![], true), (0, vec![], false)]
+        );
+        session.move_block_into(4, 4, false, 0).unwrap();
+        assert_eq!(session.markdown(), "- a\n\n  > b\n  >\n  > c\n");
     }
 
     #[test]

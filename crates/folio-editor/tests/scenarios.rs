@@ -667,6 +667,68 @@ fn a_block_moves_next_to_another() {
     assert_eq!(show(&editor).trim_end(), DOC);
 }
 
+/// A drop between two blocks can go as deep as the blocks around it
+/// allow: into the list item or the quote above it, or out of them.
+#[test]
+fn a_drop_chooses_its_depth() {
+    // The places at the gap, deepest first, each with the Markdown after
+    // a drop there, or `None` where the block is already.
+    let run = |start: &str, block: &str, target: &str, after: bool| {
+        // A document loads with new ids, so each drop finds its places anew.
+        let places = |editor: &folio_editor::Editor| {
+            let find = |text: &str| {
+                let tree = editor.doc().tree();
+                let found = tree.iter().find(|node| node.text.plain_text().starts_with(text));
+                found.map(|node| node.id.clone()).unwrap()
+            };
+            let block = find(block);
+            (editor.drop_places(&block, &find(target), after), block)
+        };
+        (0..places(&load(start)).0.len())
+            .map(|pick| {
+                let mut editor = load(start);
+                let (places, block) = places(&editor);
+                let place = &places[pick];
+                let moved = editor.move_block_into(&block, place).unwrap();
+                assert_eq!(moved, place.moves);
+                assert!(editor.doc().tree().is_valid(editor.doc().schema()));
+                moved.then(|| show(&editor).trim_end().to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    const NOTE: &str = "Intro paragraph.|\n\n> Quote line one\n> quote line two\n\n> [!note] Callout\n> body\n\n- parent\n  - child a\n  - child b\n- second\n\nEnd paragraph.";
+    let head = "Intro paragraph.|\n\n> Quote line one\n> quote line two\n\n> [!note] Callout\n> body\n\n";
+    let some = |tail: &str| Some(format!("{head}{tail}"));
+    // In front of "second": into "child b", behind it, or behind "parent".
+    assert_eq!(
+        run(NOTE, "End paragraph.", "second", false),
+        [
+            some("- parent\n  - child a\n  - child b\n\n    End paragraph.\n- second"),
+            some("- parent\n  - child a\n  - child b\n\n  End paragraph.\n- second"),
+            some("- parent\n  - child a\n  - child b\n\nEnd paragraph.\n\n- second"),
+        ]
+    );
+    // Behind a quote: into it or behind it.
+    assert_eq!(
+        run(NOTE, "End paragraph.", "Quote line one", true),
+        [
+            Some("Intro paragraph.|\n\n> Quote line one\n> quote line two\n>\n> End paragraph.\n\n> [!note] Callout\n> body\n\n- parent\n  - child a\n  - child b\n- second".to_owned()),
+            Some("Intro paragraph.|\n\n> Quote line one\n> quote line two\n\nEnd paragraph.\n\n> [!note] Callout\n> body\n\n- parent\n  - child a\n  - child b\n- second".to_owned()),
+        ]
+    );
+    // Where the block is already, at its own depth, and never into itself.
+    assert_eq!(
+        run(NOTE, "child b", "second", false),
+        [None, some("- parent\n  - child a\n- child b\n- second\n\nEnd paragraph.")]
+    );
+    assert_eq!(run(NOTE, "parent", "second", false), [None]);
+    // A block with children above takes the drop as its first child.
+    assert_eq!(
+        run(NOTE, "End paragraph.", "child a", false),
+        [some("- parent\n\n  End paragraph.\n\n  - child a\n  - child b\n- second")]
+    );
+}
+
 /// A table at the start or the end of a document can be left, and the
 /// line that was made for it can be taken back.
 #[test]

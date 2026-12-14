@@ -55,6 +55,18 @@ impl Row {
     }
 }
 
+/// A place a dragged block can go: a parent, `None` for the document,
+/// and an index among its children, counted before the block leaves its
+/// place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DropPlace {
+    pub parent: Option<BlockId>,
+    pub index: u32,
+    /// Whether a drop there moves the block. It does not where the block
+    /// is already.
+    pub moves: bool,
+}
+
 /// The blocks of a document in reading order.
 pub(crate) struct Outline {
     pub(crate) rows: Vec<Row>,
@@ -98,6 +110,18 @@ impl Outline {
             }
         }
         row
+    }
+
+    /// Whether a row is inside the block `ancestor`.
+    fn within(&self, row: &Row, ancestor: &BlockId) -> bool {
+        let mut up = row.parent.as_ref();
+        while let Some(parent) = up {
+            if parent == ancestor {
+                return true;
+            }
+            up = self.row(parent).ok().and_then(|row| row.parent.as_ref());
+        }
+        false
     }
 
     /// The block a handle on a row moves: the table for one of its cells
@@ -1063,11 +1087,40 @@ impl Editor {
         })
     }
 
+    /// The block a handle on `block` moves. Rows and cells stay in their
+    /// table.
+    fn movable_row<'a>(&self, outline: &'a Outline, block: &BlockId) -> Option<&'a Row> {
+        let row = outline.row(block).ok()?;
+        (!row.is(kind::TABLE_ROW) && !row.is(kind::TABLE_CELL)).then(|| outline.handled(row))
+    }
+
+    /// The index `row` would get in `parent`, with `index` counted before
+    /// the row leaves its place. `None` when it cannot go there: into
+    /// itself, or into a parent that does not take it.
+    fn place_in(&self, outline: &Outline, row: &Row, parent: Option<&BlockId>, index: u32) -> Option<u32> {
+        let mut up = parent;
+        while let Some(id) = up {
+            if id == &row.id {
+                return None;
+            }
+            up = outline.row(id).ok()?.parent.as_ref();
+        }
+        let schema = self.doc.schema();
+        let rule = match parent {
+            Some(parent) => &schema.spec(&outline.row(parent).ok()?.kind).children,
+            None => schema.root(),
+        };
+        if !schema.accepts(rule, &row.kind) {
+            return None;
+        }
+        Some(if row.parent.as_ref() == parent && row.index < index { index - 1 } else { index })
+    }
+
     /// Where `block` would go if it were dropped next to `target`: the
     /// block its handle moves, the new parent and the index there, counted
-    /// after the block left its place.
-    /// `None` when it cannot go there: a block does not move into itself,
-    /// and rows and cells stay in their table.
+    /// after the block left its place. `None` when it cannot go there or
+    /// is there already. Next to a cell means next to its table, and next
+    /// to the first line of a quote next to the quote.
     fn drop_place(
         &self,
         outline: &Outline,
@@ -1075,39 +1128,87 @@ impl Editor {
         target: &BlockId,
         after: bool,
     ) -> Option<(BlockId, Option<BlockId>, u32)> {
-        let row = outline.row(block).ok()?;
-        if row.is(kind::TABLE_ROW) || row.is(kind::TABLE_CELL) {
-            return None;
-        }
-        // Next to a cell means next to its table, and next to the first
-        // line of a quote next to the quote.
-        let (row, target) = (outline.handled(row), outline.handled(outline.row(target).ok()?));
-        if row.id == target.id {
-            return None;
-        }
-        // The target must not be inside the block.
-        let mut up = target.parent.as_ref();
-        while let Some(parent) = up {
-            if parent == &row.id {
-                return None;
-            }
-            up = outline.row(parent).ok()?.parent.as_ref();
-        }
-        let schema = self.doc.schema();
-        let rule = match &target.parent {
-            Some(parent) => &schema.spec(&outline.row(parent).ok()?.kind).children,
-            None => schema.root(),
-        };
-        if !schema.accepts(rule, &row.kind) {
-            return None;
-        }
-        let mut index = target.index + u32::from(after);
-        if row.parent == target.parent && row.index < target.index {
-            index -= 1;
-        }
-        // Where it is already.
+        let row = self.movable_row(outline, block)?;
+        let target = outline.handled(outline.row(target).ok()?);
+        let index = self.place_in(outline, row, target.parent.as_ref(), target.index + u32::from(after))?;
         (row.parent != target.parent || row.index != index)
             .then(|| (row.id.clone(), target.parent.clone(), index))
+    }
+
+    /// The places at the gap in front of `target` or behind it where
+    /// `block` can go, deepest first: into the block above the gap, then
+    /// behind it and behind each block it ends, up to the one next to
+    /// `target`. A block above with children takes the drop as its first
+    /// child instead. A view picks one by how far right the pointer is.
+    pub fn drop_places(&self, block: &BlockId, target: &BlockId, after: bool) -> Vec<DropPlace> {
+        let outline = Outline::of(&self.doc);
+        let (Some(row), Ok(target)) = (self.movable_row(&outline, block), outline.row(target)) else {
+            return Vec::new();
+        };
+        let target = outline.handled(target);
+        let Ok(at) = outline.find(&target.id) else { return Vec::new() };
+        // The block in reading order right above the gap.
+        let above = if after {
+            let end = at
+                + 1
+                + outline.rows[at + 1..].iter().take_while(|row| outline.within(row, &target.id)).count();
+            Some(&outline.rows[end - 1])
+        } else {
+            at.checked_sub(1).map(|at| &outline.rows[at])
+        };
+        let mut places = Vec::new();
+        match above {
+            None => places.push((None, 0)),
+            Some(above) if outline.outer(above).id == above.id && !above.children.is_empty() => {
+                places.push((Some(above.id.clone()), 0));
+            }
+            Some(above) => {
+                let mut row = outline.outer(above);
+                if row.id == above.id {
+                    places.push((Some(row.id.clone()), 0));
+                }
+                loop {
+                    places.push((row.parent.clone(), row.index + 1));
+                    match row.parent.as_ref().and_then(|parent| outline.row(parent).ok()) {
+                        Some(parent) if row.index as usize + 1 == parent.children.len() => row = parent,
+                        _ => break,
+                    }
+                }
+            }
+        }
+        places
+            .into_iter()
+            .filter_map(|(parent, index)| {
+                let to = self.place_in(&outline, row, parent.as_ref(), index)?;
+                let moves = row.parent != parent || row.index != to;
+                Some(DropPlace { parent, index, moves })
+            })
+            .collect()
+    }
+
+    /// Move a block, the one its handle moves, to one of its
+    /// [`drop_places`](Self::drop_places). Returns whether it moved.
+    pub fn move_block_into(&mut self, block: &BlockId, place: &DropPlace) -> Result<bool> {
+        let outline = Outline::of(&self.doc);
+        let Some(row) = self.movable_row(&outline, block) else { return Ok(false) };
+        let Some(index) = self.place_in(&outline, row, place.parent.as_ref(), place.index) else {
+            return Ok(false);
+        };
+        if row.parent == place.parent && row.index == index {
+            return Ok(false);
+        }
+        let block = row.id.clone();
+        self.move_row(&block, place.parent.clone(), index)
+    }
+
+    fn move_row(&mut self, block: &BlockId, parent: Option<BlockId>, index: u32) -> Result<bool> {
+        self.change(false, |editor| {
+            let selection = editor.selection();
+            let parent = parent.as_ref().map_or(Parent::Root, Parent::Block);
+            editor.doc.edit(Origin::Local, |edit| edit.move_block(block, parent, index))?;
+            editor.keep_selection(selection)?;
+            Ok(true)
+        })
     }
 
     /// The block a handle on a block's line moves: the table for a cell,
@@ -1133,13 +1234,7 @@ impl Editor {
         else {
             return Ok(false);
         };
-        self.change(false, |editor| {
-            let selection = editor.selection();
-            let parent = parent.as_ref().map_or(Parent::Root, Parent::Block);
-            editor.doc.edit(Origin::Local, |edit| edit.move_block(&block, parent, index))?;
-            editor.keep_selection(selection)?;
-            Ok(true)
-        })
+        self.move_row(&block, parent, index)
     }
 
     /// Change the kind of the block that has the caret and set its

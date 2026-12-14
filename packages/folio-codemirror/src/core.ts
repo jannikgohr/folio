@@ -59,6 +59,16 @@ export interface CoreQuote {
   last: boolean;
 }
 
+/** A place a dragged block can go, as a block there would stand. */
+export interface CoreDropPlace {
+  depth: number;
+  /** Only `depth` and `callout` of each quote count. */
+  quoted?: CoreQuote[];
+  /** A drop there moves the block. It does not where the block is
+   *  already. */
+  moves: boolean;
+}
+
 export interface CoreCallout {
   /** The type, in lower case. */
   kind: string;
@@ -184,6 +194,8 @@ export interface FolioCore {
   handle(at: number): CoreRange | undefined;
   canMoveBlock(at: number, target: number, after: boolean): boolean;
   moveBlock(at: number, target: number, after: boolean): CoreUpdate;
+  dropPlaces(at: number, target: number, after: boolean): CoreDropPlace[];
+  moveBlockInto(at: number, target: number, after: boolean, place: number): CoreUpdate;
   selectBlock(at: number): CoreUpdate;
   insertImage(src: string, alt: string): CoreUpdate;
   insertLink(href: string, text: string): CoreUpdate;
