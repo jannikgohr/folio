@@ -5,7 +5,7 @@
  */
 import { type Extension, Facet, Prec, type Range } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, keymap } from '@codemirror/view';
-import { applyAnswer, type CoreRange, type CoreTrigger, type CoreUpdate, type FolioCore } from './core';
+import { applyAnswer, type CoreRange, type CoreTrigger, type CoreUpdate, type FolioCore, switched } from './core';
 import type { FolioHost } from './host';
 import { slashIcons } from './icons';
 import {
@@ -28,11 +28,6 @@ interface Entry {
   detail?: string;
   icon?: string;
   run(): CoreUpdate;
-}
-
-/** The update turned read-only on or off. */
-export function switched(update: ViewUpdate) {
-  return update.state.readOnly !== update.startState.readOnly;
 }
 
 /** Show a surface once the layout can be read, which it cannot during an

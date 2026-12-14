@@ -13,7 +13,7 @@ import {
   type ViewUpdate,
   WidgetType
 } from '@codemirror/view';
-import { applyAnswer, type CoreBlock, type CoreCallout, type CoreDecoration, type FolioCore } from './core';
+import { applyAnswer, type CoreBlock, type CoreCallout, type CoreDecoration, type FolioCore, switched } from './core';
 import type { Drawn, FolioHost } from './host';
 import { icon } from './icons';
 
@@ -223,21 +223,23 @@ class TaskBox extends WidgetType {
   constructor(
     readonly checked: boolean,
     readonly at: number,
-    readonly core: FolioCore
+    readonly core: FolioCore,
+    readonly readOnly: boolean
   ) {
     super();
   }
   eq(other: TaskBox) {
-    return other.checked === this.checked && other.at === this.at;
+    return other.checked === this.checked && other.at === this.at && other.readOnly === this.readOnly;
   }
   toDOM(view: EditorView) {
     const box = document.createElement('input');
     box.type = 'checkbox';
     box.className = 'cm-folio-task';
     box.checked = this.checked;
+    box.disabled = this.readOnly;
     box.addEventListener('mousedown', (event) => {
       event.preventDefault();
-      applyAnswer(view, this.core.toggleTask(this.at));
+      if (!this.readOnly) applyAnswer(view, this.core.toggleTask(this.at));
     });
     return box;
   }
@@ -414,7 +416,7 @@ function lines(view: EditorView, block: CoreBlock, ranges: Range<Decoration>[]) 
 }
 
 /** Makes the buttons in the corner of a code block, by its language. */
-export type CodeTools = (language: string) => WidgetType;
+export type CodeTools = (language: string, readOnly: boolean) => WidgetType;
 
 function highlight(
   view: EditorView,
@@ -486,11 +488,11 @@ function decorations(
       lines(view, block, ranges);
       highlight(view, block, host, ranges);
       if (tools && block.kind === 'code_block') {
-        const widget = tools(block.info?.trim().split(/\s/)[0] ?? '');
+        const widget = tools(block.info?.trim().split(/\s/)[0] ?? '', view.state.readOnly);
         ranges.push(Decoration.widget({ widget, side: -1 }).range(block.from));
       }
       if (block.checked !== undefined) {
-        const box = new TaskBox(block.checked, block.from, core);
+        const box = new TaskBox(block.checked, block.from, core, view.state.readOnly);
         ranges.push(Decoration.widget({ widget: box, side: -1 }).range(block.from));
       } else if (block.kind === 'list_item') {
         const label = block.number === undefined ? '•' : `${block.number}.`;
@@ -573,7 +575,7 @@ export function looks(
       }
       update(update: ViewUpdate) {
         const asked = update.transactions.some((tr) => tr.effects.some((effect) => effect.is(redraw)));
-        if (update.docChanged || update.selectionSet || update.viewportChanged || asked) {
+        if (update.docChanged || update.selectionSet || update.viewportChanged || asked || switched(update)) {
           this.decorations = decorations(core, host, update.view, base(), tools);
         }
       }

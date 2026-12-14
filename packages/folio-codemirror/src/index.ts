@@ -10,13 +10,13 @@ import { Compartment, EditorSelection, EditorState, Prec, type Extension } from 
 import { EditorView, keymap, ViewPlugin } from '@codemirror/view';
 import { codeTheme, codeTools } from './code';
 import { commands } from './commands';
-import { applyAnswer, type FolioCore, handOver } from './core';
+import { applyAnswer, type FolioCore, handOver, switched } from './core';
 import { type FolioHost, withDefaults } from './host';
 import { defaultSurfaces, surfaceTheme } from './defaults';
 import { files } from './files';
 import { handles } from './handles';
 import { looks, theme } from './looks';
-import { menus, menuTheme, passKey, switched } from './menus';
+import { menus, menuTheme, passKey } from './menus';
 import { presence } from './presence';
 import { liftOpen, sizingTheme, tableSettings, type TableSizing, type TableWidth } from './sizing';
 import { revealOpen, tableTheme } from './tables';

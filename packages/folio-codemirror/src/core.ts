@@ -6,7 +6,7 @@
  * changes the document on its own.
  */
 import { Annotation, EditorState, type TransactionSpec } from '@codemirror/state';
-import type { EditorView } from '@codemirror/view';
+import type { EditorView, ViewUpdate } from '@codemirror/view';
 
 export interface CoreChange {
   from: number;
@@ -145,6 +145,11 @@ export interface FolioCore {
   moveText(from: number, to: number, target: number): CoreUpdate;
   readOnly(): boolean;
   setReadOnly(on: boolean): void;
+}
+
+/** The update turned read-only on or off. */
+export function switched(update: ViewUpdate) {
+  return update.state.readOnly !== update.startState.readOnly;
 }
 
 /** Marks a transaction that carries the core's answer, so it is not sent
