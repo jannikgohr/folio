@@ -62,6 +62,7 @@ Every member of `FolioHost` is optional.
 | `saveTable(index, layout)` | Keep a table's column widths and whether it fits the text width, or forget them with `undefined` | Layouts last as long as the editor |
 | `check(segments, signal, onPartial)` | Check the prose of the note, see below | Nothing is checked |
 | `diagnosticMenu(diagnostic, event, { word, apply })` | Open a menu for the finding the user right-clicked | The browser's menu |
+| `linkLook(link)` | How a link, wikilink or mention looks, see below | Folio's own look |
 
 ## Checkers
 
@@ -72,6 +73,10 @@ The editor checks every block on open, then only blocks whose text changed, 400 
 Findings are underlined as `.cm-folio-diagnostic` with `.cm-folio-diagnostic-spelling`, `-grammar` or `-style` and `data-diagnostic-kind` set to the kind, in table cells too, colored by `--folio-diagnostic-spelling`, `--folio-diagnostic-grammar` and `--folio-diagnostic-style`. `diagnosticMenu` gets the finding with `from` and `to` in the view's text and `word`, its text without Markdown markers. `apply(replacement)` takes any text, also one not in `replacements`, as one undo step. It does nothing while read-only or once the finding has moved or gone, so close the menu on edits.
 
 `spellcheck: true` lets the browser's own spell check run on prose, for a host without checkers of its own. Code, math and the markers around the caret keep it off. It is off unless set, and `folio.configure({ spellcheck })` switches it while the note is open, in a table cell's editor too.
+
+## Looks of links
+
+`linkLook` gets each link, wikilink and mention in view as `{ kind, address, label }`: `kind` is `link`, `wikilink` or `mention`, `address` a link's `href`, a wikilink's target or a mention's user name, and `label` the text it shows. It answers `undefined` or `{ class, attributes, title, after }`: classes and attributes such as `data-*` go on the link's text, `title` is its tooltip, and a copy of the `after` element is drawn right behind it, not editable and with no place in the text, so the caret steps over it. It applies at the caret and away from it, in table cells too. The editor asks on every draw, as often as the caret moves, so answer from memory. When answers change, as when a linked note goes to the trash, dispatch `redraw` to ask again: `view.dispatch({ effects: redraw.of(null) })`.
 
 ## Menus and bars
 

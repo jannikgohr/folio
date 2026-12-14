@@ -14,7 +14,7 @@ import {
   type Transaction,
   type TransactionSpec
 } from '@codemirror/state';
-import { EditorView, keymap, WidgetType } from '@codemirror/view';
+import { EditorView, keymap, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view';
 import { editKeys, fixedKeys } from './commands';
 import {
   applyAnswer,
@@ -24,9 +24,21 @@ import {
   fromCore,
   type FolioCore
 } from './core';
-import type { FolioHost } from './host';
+import type { FolioHost, LinkLook } from './host';
 import { icon, tableIcons } from './icons';
-import { looks, paintCallout, redraw, spellcheck, spellchecked, theme, uncheck, unchecked } from './looks';
+import {
+  drawnAfter,
+  linkLooks,
+  looks,
+  paintCallout,
+  redraw,
+  spellcheck,
+  spellchecked,
+  styleLink,
+  theme,
+  uncheck,
+  unchecked
+} from './looks';
 import { clip, prepare, release, reshape, resize, reveal, type TableSizing, type TableWidth } from './sizing';
 import { type FolioSurfaces, subViews, type TableMenuActions } from './surface';
 
@@ -187,8 +199,7 @@ export class TableWidget extends WidgetType {
       const drawn = JSON.stringify([cell.text, cell.decorations]);
       if (element.dataset.drawn !== drawn) {
         element.dataset.drawn = drawn;
-        const nodes = drawCell(cell, this.context.host);
-        element.replaceChildren(...(this.context.sizing === 'sheet' ? [clip(nodes)] : nodes));
+        this.draw(element, cell);
       }
     }
     const focus = wantsFocus.has(view) || view.hasFocus;
@@ -204,6 +215,23 @@ export class TableWidget extends WidgetType {
     }
     this.controls(view, dom, state, active);
     resize(dom);
+  }
+
+  draw(element: HTMLElement, cell: TableCell) {
+    const nodes = drawCell(cell, this.context.host);
+    element.replaceChildren(...(this.context.sizing === 'sheet' ? [clip(nodes)] : nodes));
+  }
+
+  /** Draw every cell again, for looks the host gives, such as those of
+   *  links. */
+  redraw(state: Mounted) {
+    for (const cell of this.cells) {
+      const element = state.table.rows[cell.row]?.cells[cell.column];
+      if (element && !cell.active) this.draw(element, cell);
+    }
+    const editor = state.editor?.view;
+    // The cell's editor may be in the middle of an update of its own.
+    if (editor) queueMicrotask(() => state.editor?.view === editor && editor.dispatch({ effects: redraw.of(null) }));
   }
 
   /** Give the active cell its editor, or bring the one it has up to
@@ -323,6 +351,18 @@ export class TableWidget extends WidgetType {
   }
 }
 
+/** Tables draw their cells again on `redraw`, which the widgets field
+ *  leaves alone. */
+export const redrawTables = ViewPlugin.define((view) => ({
+  update(update: ViewUpdate) {
+    if (!update.transactions.some((tr) => tr.effects.some((effect) => effect.is(redraw)))) return;
+    view.contentDOM.querySelectorAll<HTMLElement>('.cm-folio-table-wrap').forEach((wrap) => {
+      const state = mounted.get(wrap);
+      state?.widget.redraw(state);
+    });
+  }
+}));
+
 /** The place in the view's text of a press inside a table, or
  *  `undefined` outside of one. */
 export function cellPlaceAt(view: EditorView, event: MouseEvent): number | undefined {
@@ -379,10 +419,20 @@ function drawCell(cell: TableCell, host: Required<FolioHost>): Node[] {
   const classes: string[][] = Array.from({ length: text.length }, () => []);
   const replaced = new Map<number, CoreDecoration>();
   const atoms = new Map<string, CoreDecoration>();
+  const linkLook = linkLooks(host);
+  // The link each character is in, so two links side by side stay two
+  // spans, and what the host draws after each.
+  const links: (LinkLook | undefined)[] = new Array(text.length);
+  const afters = new Map<number, HTMLElement[]>();
   for (const decoration of cell.decorations) {
     if (decoration.look === 'atom') atoms.set(`${decoration.from}:${decoration.to}`, decoration);
   }
   for (const decoration of cell.decorations) {
+    const link = linkLook(decoration, (from, to) => text.slice(from, to));
+    if (link) {
+      links.fill({ ...link }, decoration.from, decoration.to);
+      if (link.after) afters.set(decoration.to, [...(afters.get(decoration.to) ?? []), link.after]);
+    }
     for (let at = decoration.from; at < decoration.to; at++) {
       if (decoration.look === 'hidden') hidden[at] = true;
       else if (decoration.look === 'marker') classes[at].push('cm-folio-marker');
@@ -394,14 +444,17 @@ function drawCell(cell: TableCell, host: Required<FolioHost>): Node[] {
     if (decoration.look === 'replaced') replaced.set(decoration.from, decoration);
   }
   const nodes: Node[] = [];
+  const after = (at: number) => afters.get(at)?.forEach((element) => nodes.push(drawnAfter(element)));
   for (let at = 0; at < text.length; ) {
     const swap = replaced.get(at);
     if (swap && swap.to > at) {
       const drawn = drawAtom(swap, atoms.get(`${swap.from}:${swap.to}`), host);
+      styleLink(drawn, links[at]);
       drawn.dataset.from = String(swap.from);
       drawn.dataset.to = String(swap.to);
       nodes.push(drawn);
       at = swap.to;
+      after(at);
       continue;
     }
     if (hidden[at]) {
@@ -410,9 +463,18 @@ function drawCell(cell: TableCell, host: Required<FolioHost>): Node[] {
     }
     const look = classes[at].join(' ');
     let end = at + 1;
-    while (end < text.length && !hidden[end] && !replaced.has(end) && classes[end].join(' ') === look) end++;
+    while (
+      end < text.length &&
+      !hidden[end] &&
+      !replaced.has(end) &&
+      classes[end].join(' ') === look &&
+      links[end] === links[at]
+    ) {
+      end++;
+    }
     const span = document.createElement('span');
     if (look) span.className = look;
+    styleLink(span, links[at]);
     if (classes[at].some((name) => unchecked.has(name))) uncheck(span);
     const finding = classes[at].find((name) => name.startsWith('cm-folio-diagnostic-'));
     if (finding) span.dataset.diagnosticKind = finding.slice('cm-folio-diagnostic-'.length);
@@ -420,6 +482,7 @@ function drawCell(cell: TableCell, host: Required<FolioHost>): Node[] {
     span.textContent = text.slice(at, end);
     nodes.push(span);
     at = end;
+    after(at);
   }
   return nodes;
 }

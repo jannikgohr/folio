@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { EditorSelection } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
@@ -12,7 +13,9 @@ import {
   type FindState,
   folioState,
   type LinkState,
+  type LookedLink,
   recheck,
+  redraw,
   setPeers,
   setReadOnly
 } from './index';
@@ -325,6 +328,49 @@ describe('folio in CodeMirror', () => {
     expect(image.getAttribute('src')).toBe('https://example.com/cat.png');
     caret(view, 3);
     expect(view.contentDOM.querySelector('img')).toBeNull();
+  });
+
+  it('lets the host style links, wikilinks and mentions and asks again on redraw', () => {
+    const missing = new Set(['mindstream://note/gone', 'Gone']);
+    const icon = document.createElement('span');
+    icon.className = 'missing-icon';
+    icon.textContent = '!';
+    const asked: LookedLink[] = [];
+    const { view } = open('[A](mindstream://note/gone) [[Gone]] @me\n\nend', {
+      linkLook(link) {
+        asked.push(link);
+        if (link.kind === 'mention') return { class: 'self' };
+        if (!missing.has(link.address)) return undefined;
+        return { class: 'missing', attributes: { 'data-note': link.address }, title: 'Missing note', after: icon };
+      }
+    });
+    caret(view, view.state.doc.length);
+    expect(asked).toEqual(
+      expect.arrayContaining([
+        { kind: 'link', address: 'mindstream://note/gone', label: 'A' },
+        { kind: 'wikilink', address: 'Gone', label: 'Gone' },
+        { kind: 'mention', address: 'me', label: '@me' }
+      ])
+    );
+    const link = view.contentDOM.querySelector<HTMLElement>('.cm-folio-mark-link.missing')!;
+    expect([link.textContent, link.dataset.note, link.title]).toEqual(['A', 'mindstream://note/gone', 'Missing note']);
+    const atom = view.contentDOM.querySelector<HTMLElement>('.cm-folio-atom.missing')!;
+    expect([atom.textContent, atom.dataset.note, atom.title]).toEqual(['Gone', 'Gone', 'Missing note']);
+    expect(view.contentDOM.querySelector('.self')?.textContent).toBe('@me');
+    const icons = view.contentDOM.querySelectorAll('.missing-icon');
+    expect(icons).toHaveLength(2);
+    icons.forEach((drawn) => expect(drawn.closest('[contenteditable="false"]')).not.toBeNull());
+    // The icon takes no place in the text: one step moves the caret past it.
+    caret(view, 2);
+    view.dispatch({ selection: EditorSelection.create([view.moveByChar(view.state.selection.main, true)]) });
+    expect(view.state.selection.main.head).toBe(3);
+    // The source of an atom at the caret keeps the look.
+    const at = view.state.doc.toString().indexOf('[[') + 3;
+    caret(view, at);
+    expect(view.contentDOM.querySelector('.cm-folio-atom-wikilink.missing')?.textContent).toBe('[[Gone]]');
+    missing.clear();
+    view.dispatch({ effects: redraw.of(null) });
+    expect(view.contentDOM.querySelector('.missing, .missing-icon')).toBeNull();
   });
 
   it('keeps a pasted picture with the host and puts in its image', async () => {

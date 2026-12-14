@@ -52,6 +52,30 @@ export interface DiagnosticMenuContext {
   apply(replacement: string): void;
 }
 
+/** A link, wikilink or mention, as the editor asks the host how it
+ *  looks. */
+export interface LookedLink {
+  kind: 'link' | 'wikilink' | 'mention';
+  /** A link's `href`, a wikilink's target or a mention's user name. */
+  address: string;
+  /** The text it shows. */
+  label: string;
+}
+
+/** How a link looks, on top of the editor's own look. */
+export interface LinkLook {
+  /** Classes, separated by spaces. */
+  class?: string;
+  /** Attributes, such as `data-*`. */
+  attributes?: Record<string, string>;
+  /** Its tooltip. */
+  title?: string;
+  /** Drawn right after it, such as an icon. The editor draws a copy, so
+   *  listeners on it are lost. It isn't editable and takes no place in
+   *  the text. */
+  after?: HTMLElement;
+}
+
 /** What drawing a diagram answers: nothing, or a function to stop it. */
 export type Drawn = void | (() => void);
 
@@ -102,6 +126,10 @@ export interface FolioHost {
   /** Open a menu for the finding the user right-clicked. Without this the
    *  browser shows its own menu. */
   diagnosticMenu?(diagnostic: FoundDiagnostic, event: MouseEvent, context: DiagnosticMenuContext): void;
+  /** How a link, a wikilink or a mention in view looks. The editor asks
+   *  on every draw, as often as the caret moves, so answer from memory.
+   *  When an answer changes, dispatch `redraw` to ask again. */
+  linkLook?(link: LookedLink): LinkLook | undefined;
 }
 
 
@@ -122,7 +150,8 @@ export function withDefaults(host: FolioHost): Required<FolioHost> {
     saveTable: host.saveTable ?? (() => {}),
     // Checking and its menu are off without the host's, see `checks.ts`.
     check: host.check ?? (async () => []),
-    diagnosticMenu: host.diagnosticMenu ?? (() => {})
+    diagnosticMenu: host.diagnosticMenu ?? (() => {}),
+    linkLook: host.linkLook ?? (() => undefined)
   };
 }
 
