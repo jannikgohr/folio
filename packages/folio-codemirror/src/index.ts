@@ -18,7 +18,7 @@ import { handles } from './handles';
 import { looks, theme } from './looks';
 import { menus, menuTheme, passKey } from './menus';
 import { presence } from './presence';
-import { sizingTheme, tableSettings, type TableSizing, type TableWidth } from './sizing';
+import { liftOpen, sizingTheme, tableSettings, type TableSizing, type TableWidth } from './sizing';
 import { tableTheme } from './tables';
 import { widgets } from './widgets';
 import type { FolioSurfaces } from './surface';
@@ -181,6 +181,7 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
       width: options.tableWidth ?? 'grow'
     }),
     tableSettings,
+    liftOpen,
     EditorView.lineWrapping,
     theme,
     surfaceTheme,

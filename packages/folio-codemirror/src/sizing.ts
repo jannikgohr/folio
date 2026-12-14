@@ -220,7 +220,6 @@ export function release(wrap: HTMLElement) {
   sizer.observer.disconnect();
   sizers.delete(wrap);
   wrap.classList.remove('cm-folio-table-open');
-  lift(sizer.view);
 }
 
 /** Size the table again once the current update is drawn. */
@@ -256,16 +255,19 @@ function layout(sizer: Sizer) {
   sizer.handles.at(-1)?.toggleAttribute('hidden', sizer.share);
   const content = measure(sizer);
   const natural = sizer.sizing === 'document' ? content : pixels(sizer.sizing, content, settings.widths);
-  panel(sizer, open ? sum(natural) : undefined);
   // A table in a callout stays in the callout's box.
-  if (open || fit || sizer.wrap.classList.contains('cm-folio-callout')) extend(sizer, 0);
+  const inside = open || sizer.wrap.classList.contains('cm-folio-callout');
+  if (inside || fit) extend(sizer, 0, inside);
   else {
-    // The table's own width, with the scroller's padding, the borders and
-    // the handle on its right edge.
-    const need = sum(natural) + 32 - (sizer.wrap.getBoundingClientRect().width - margins(sizer));
-    extend(sizer, need <= 0 ? 0 : sizer.share ? Infinity : need);
+    // The table's own width with its borders and the handle on its right
+    // edge, against the width of the text.
+    const need = sum(natural) + 8 - (sizer.wrap.getBoundingClientRect().width - margins(sizer));
+    extend(sizer, need <= 0 ? 0 : sizer.share ? Infinity : need, false);
   }
+  panel(sizer, open ? sum(natural) : undefined);
   apply(sizer, sizer.share ? shares(sizer, natural, settings.shares) : natural);
+  // Whether the table scrolls down shows once it has its widths.
+  if (open) panel(sizer, sum(natural));
   place(sizer);
   label(sizer, open, fit);
 }
@@ -275,27 +277,35 @@ function margins({ wrap }: Sizer) {
 }
 
 /** Let the table reach `by` pixels into the margins beside the text, half
- *  on each side where there is room, or as far as it can. */
-function extend(sizer: Sizer, by: number) {
-  const { wrap, table, view } = sizer;
+ *  on each side where there is room, or as far as it can. Unless the
+ *  table is `inside` a box of its own, the table lines up with the text
+ *  and its frame reaches into the margins by its padding, where the row
+ *  controls, the block handle and the buttons stand. */
+function extend(sizer: Sizer, by: number, inside: boolean) {
+  const { wrap, frame, table, view } = sizer;
+  const text = view.contentDOM.getBoundingClientRect();
+  const style = getComputedStyle(view.contentDOM);
+  const scroller = view.scrollDOM.getBoundingClientRect();
+  const start = scroller.left + view.scrollDOM.clientLeft;
+  const end = start + view.scrollDOM.clientWidth;
+  // The margins beside the text, less a little air at the editor's edges.
+  const room = {
+    left: Math.max(0, text.left + parseFloat(style.paddingLeft) - start - 4),
+    right: Math.max(0, end - (text.right - parseFloat(style.paddingRight)) - 4)
+  };
+  const gutter = inside ? 0 : 24;
   let [left, right] = [0, 0];
   if (by > 0) {
-    const text = view.contentDOM.getBoundingClientRect();
-    const style = getComputedStyle(view.contentDOM);
-    const scroller = view.scrollDOM.getBoundingClientRect();
-    // The block handle stands left of the table.
-    const start = scroller.left + view.scrollDOM.clientLeft + 24;
-    const end = scroller.left + view.scrollDOM.clientLeft + view.scrollDOM.clientWidth - 8;
-    const reach = {
-      left: Math.max(0, text.left + parseFloat(style.paddingLeft) - start),
-      right: Math.max(0, end - (text.right - parseFloat(style.paddingRight)))
-    };
+    const reach = { left: Math.max(0, room.left - gutter), right: Math.max(0, room.right - gutter) };
     left = Math.min(by / 2, reach.left);
     right = Math.min(by - left, reach.right);
     left = Math.min(by - right, reach.left);
   }
   wrap.style.marginLeft = left ? `${-left}px` : '';
   wrap.style.marginRight = right ? `${-right}px` : '';
+  const hang = { left: Math.min(gutter, room.left), right: Math.min(gutter, room.right) };
+  frame.style.marginLeft = hang.left ? `${-hang.left}px` : '';
+  frame.style.marginRight = hang.right ? `${-hang.right}px` : '';
   wrap.classList.toggle('cm-folio-table-wide', left + right > 0);
   // A table narrower than the room it was given stands in its middle.
   table.style.marginInline = left + right > 0 ? 'auto' : '';
@@ -312,23 +322,29 @@ function panel({ frame, scroller }: Sizer, table: number | undefined) {
   const inner = getComputedStyle(scroller);
   const padding = (style: CSSStyleDeclaration) => parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
   // The table's outer borders.
-  frame.style.width = `${table + padding(outer) + padding(inner) + 2}px`;
+  const width = table + padding(outer) + padding(inner) + 2;
+  frame.style.width = `${width}px`;
+  // A vertical scrollbar takes its width from the table's room.
+  const bar = scroller.offsetWidth - scroller.clientWidth;
+  if (bar > 0) frame.style.width = `${width + bar}px`;
 }
 
 /** Open the table over the page or put it back, keeping its place in the
  *  text as tall as it was. */
-function show({ wrap, view }: Sizer, open: boolean) {
+function show({ wrap }: Sizer, open: boolean) {
   if (open === wrap.classList.contains('cm-folio-table-open')) return;
   wrap.style.height = open ? `${wrap.getBoundingClientRect().height}px` : '';
   wrap.classList.toggle('cm-folio-table-open', open);
-  lift(view);
 }
 
 /** CodeMirror's scroller is a stacking context, which would keep an open
- *  table under whatever the host draws over the editor. */
-function lift(view: EditorView) {
-  view.dom.classList.toggle('cm-folio-table-lifted', view.contentDOM.querySelector('.cm-folio-table-open') !== null);
-}
+ *  table under whatever the host draws over the editor. CodeMirror sets
+ *  the editor's classes anew when it updates, so the class goes through
+ *  it. */
+export const liftOpen = EditorView.editorAttributes.compute([tableSettings], (state) => {
+  const open = [...(state.field(tableSettings, false)?.values() ?? [])].some((settings) => settings.open);
+  return { class: open ? 'cm-folio-table-lifted' : '' };
+});
 
 function label({ fitButton, openButton }: Sizer, open: boolean, fit: boolean) {
   if (fit) name(fitButton, 'unfold-horizontal', 'Size columns by their content');
@@ -490,11 +506,14 @@ export const sizingTheme = EditorView.baseTheme({
   '.cm-folio-table-frame': { position: 'relative' },
   '.cm-folio-table-scroller': {
     position: 'relative',
-    padding: '24px 0 4px 24px',
+    padding: '24px 24px 4px',
     overflowX: 'auto',
     contain: 'inline-size'
   },
   '.cm-folio-table-sized .cm-folio-table': { tableLayout: 'fixed' },
+  // A cell's editor content is a flex item, which would stay as wide as
+  // its longest word, such as an address, and spill out of its column.
+  '.cm-folio-table-sized .cm-folio-cell .cm-content': { minWidth: '0' },
   // Measuring lays the table out as wide as its content on one line.
   '.cm-folio-table-measure': {
     tableLayout: 'auto !important',
@@ -522,13 +541,22 @@ export const sizingTheme = EditorView.baseTheme({
   },
   '.cm-folio-table-resizing, .cm-folio-table-resizing *': { cursor: 'col-resize !important', userSelect: 'none' },
   '.cm-folio-cell-clip': { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-  '.cm-folio-table-buttons': { position: 'absolute', top: '2px', right: '0', zIndex: '5', display: 'flex', gap: '2px' },
+  // Beside the header row, in the frame's padding right of the table.
+  '.cm-folio-table-buttons': {
+    position: 'absolute',
+    top: '24px',
+    right: '0',
+    zIndex: '5',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '2px'
+  },
   '.cm-folio-table-room': {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
-    width: '22px',
-    height: '20px',
+    width: '18px',
+    height: '18px',
     padding: '0',
     border: '1px solid var(--folio-border, rgba(127, 127, 127, 0.35))',
     borderRadius: '4px',

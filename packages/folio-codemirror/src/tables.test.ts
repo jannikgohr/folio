@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { StateEffect } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
@@ -169,6 +170,16 @@ describe('tables', () => {
     expect(view.state.doc.toString()).toBe(core.text());
     expect(core.markdown()).toBe('| **x** | a**b** |\n| --- | ---: |\n| c | d |\n');
     expect(cellEditor(view)?.state.doc.toString()).toBe('a**b**');
+  });
+
+  it('keep an open table over the page when the editor sets its classes anew', async () => {
+    const { view } = open(`${table}\n\nend`);
+    await settled();
+    view.dom.querySelector<HTMLButtonElement>('.cm-folio-table-open')!.click();
+    expect(view.dom.classList).toContain('cm-folio-table-lifted');
+    // As when the focus moves into a cell.
+    view.dispatch({ effects: StateEffect.appendConfig.of(EditorView.editorAttributes.of({ class: 'other' })) });
+    expect(view.dom.classList).toContain('cm-folio-table-lifted');
   });
 
   it('keep whether a table fits the text width with the host, by its place among the tables', async () => {
