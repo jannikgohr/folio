@@ -14,6 +14,8 @@ import {
   type Anchor,
   anchorOf,
   type CompletionActions,
+  type CompletionKind,
+  type CompletionSurface,
   focused,
   type CompletionState,
   type FindActions,
@@ -55,12 +57,15 @@ class Completion {
   highlight = 0;
   request = 0;
   actions: CompletionActions;
+  /** The surface that shows the menu, if any. */
+  shownOn: CompletionSurface | undefined;
 
   constructor(
     readonly view: EditorView,
     readonly core: FolioCore,
     readonly host: Required<FolioHost>,
     readonly surfaces: FolioSurfaces,
+    readonly plain: CompletionSurface,
     readonly takesFiles: boolean
   ) {
     this.actions = {
@@ -140,8 +145,16 @@ class Completion {
         highlight: this.highlight,
         anchor
       };
-      this.surfaces.completion.update(state, this.actions, this.view);
+      const surface = this.surfaceOf(trigger.kind);
+      if (surface !== this.shownOn) this.shownOn?.update(null, this.actions, this.view);
+      this.shownOn = surface;
+      surface.update(state, this.actions, this.view);
     });
+  }
+
+  surfaceOf(kind: CompletionKind) {
+    const { kinds } = this.surfaces.completion;
+    return !kinds || kinds.includes(kind) ? this.surfaces.completion : this.plain;
   }
 
   step(down: boolean) {
@@ -171,6 +184,8 @@ class Completion {
     this.entries = [];
     this.request++;
     this.surfaces.completion.update(null, this.actions, this.view);
+    if (this.shownOn === this.plain && this.plain !== this.surfaces.completion) this.plain.update(null, this.actions, this.view);
+    this.shownOn = undefined;
   }
 
   destroy() {
@@ -421,10 +436,11 @@ export function menus(
   core: FolioCore,
   host: Required<FolioHost>,
   surfaces: FolioSurfaces,
+  plainCompletion: CompletionSurface,
   selectionToolbar: boolean,
   takesFiles: boolean
 ): Extension {
-  const completion = ViewPlugin.define((view) => new Completion(view, core, host, surfaces, takesFiles));
+  const completion = ViewPlugin.define((view) => new Completion(view, core, host, surfaces, plainCompletion, takesFiles));
   const selection = ViewPlugin.define((view) => new Selection(view, core, surfaces, selectionToolbar), {
     eventHandlers: {
       mousedown() {
