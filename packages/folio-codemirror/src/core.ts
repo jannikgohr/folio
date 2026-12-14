@@ -5,7 +5,7 @@
  * input, moves the caret and applies what the core answers. Nothing here
  * changes the document on its own.
  */
-import { Annotation, EditorState, type TransactionSpec } from '@codemirror/state';
+import { Annotation, EditorState, StateEffect, type TransactionSpec } from '@codemirror/state';
 import type { EditorView, ViewUpdate } from '@codemirror/view';
 
 export interface CoreChange {
@@ -149,6 +149,11 @@ export interface FolioCore {
 }
 
 /** The update turned read-only on or off. */
+/** The host switched features. Unlike `redraw`, which code highlighting
+ *  sends later and which may come after the core is freed, it is sent
+ *  right away, so the widgets field may ask the core for it. */
+export const reconfigured = StateEffect.define<null>();
+
 export function switched(update: ViewUpdate) {
   return update.state.readOnly !== update.startState.readOnly;
 }

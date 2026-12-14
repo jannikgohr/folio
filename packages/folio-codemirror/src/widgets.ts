@@ -6,9 +6,9 @@
  */
 import { type EditorState, type Range, StateField } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
-import type { FolioCore } from './core';
+import { type FolioCore, reconfigured } from './core';
 import type { FolioHost } from './host';
-import { Diagram, Formula, inner, redraw } from './looks';
+import { Diagram, Formula, inner } from './looks';
 import { cellsOf, type TableContext, TableWidget } from './tables';
 
 function blockWidgets(
@@ -48,7 +48,7 @@ export function widgets(core: FolioCore, host: Required<FolioHost>, tables: Tabl
     create: (state) => blockWidgets(core, host, tables, state),
     update(value, tr) {
       const switched = tr.state.readOnly !== tr.startState.readOnly;
-      const asked = tr.effects.some((effect) => effect.is(redraw));
+      const asked = tr.effects.some((effect) => effect.is(reconfigured));
       if (tr.docChanged || tr.selection || switched || asked) return blockWidgets(core, host, tables, tr.state);
       return value;
     },

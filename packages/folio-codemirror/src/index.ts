@@ -10,7 +10,7 @@ import { Compartment, EditorSelection, EditorState, Facet, Prec, type Extension 
 import { EditorView, keymap, ViewPlugin } from '@codemirror/view';
 import { codeTheme, codeTools } from './code';
 import { commands } from './commands';
-import { applyAnswer, type FolioCore, type FolioFeatures, handOver, switched } from './core';
+import { applyAnswer, type FolioCore, type FolioFeatures, handOver, reconfigured, switched } from './core';
 import { type FolioHost, withDefaults } from './host';
 import { defaultSurfaces, surfaceTheme } from './defaults';
 import { files } from './files';
@@ -188,7 +188,7 @@ const coreOf = Facet.define<FolioCore, FolioCore | undefined>({ combine: (cores)
 export function configure(view: EditorView, features: FolioFeatures) {
   const { math, mermaid, autoPair, callouts } = features;
   view.state.facet(coreOf)?.configure({ math, mermaid, autoPair, callouts });
-  view.dispatch({ effects: redraw.of(null) });
+  view.dispatch({ effects: [redraw.of(null), reconfigured.of(null)] });
 }
 
 /** The extensions that make a CodeMirror editor show and edit `core`. */
