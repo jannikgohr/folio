@@ -65,7 +65,13 @@ fn measure(note: &str) -> (Duration, Duration) {
         session.command("enter").unwrap();
         enters.push(started.elapsed());
     }
-    let (key, enter) = (median(keys), median(enters));
-    println!("open {open:?}, key {key:?}, enter {enter:?}");
+    let mut outlines = Vec::new();
+    for _ in 0..10 {
+        let started = Instant::now();
+        session.headings();
+        outlines.push(started.elapsed());
+    }
+    let (key, enter, headings) = (median(keys), median(enters), median(outlines));
+    println!("open {open:?}, key {key:?}, enter {enter:?}, headings {headings:?}");
     (key, enter)
 }

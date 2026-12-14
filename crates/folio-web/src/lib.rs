@@ -107,6 +107,15 @@ pub struct WidgetView {
     pub callout: Option<CalloutView>,
 }
 
+/// A heading for an outline: its plain text, with atoms as the text they
+/// show, and where its line starts in the view's text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HeadingView {
+    pub level: u8,
+    pub text: String,
+    pub from: usize,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct View {
     pub blocks: Vec<BlockView>,
@@ -595,6 +604,18 @@ impl Session {
             }
         }
         widgets
+    }
+
+    /// The headings of the document in order, where their lines start.
+    pub fn headings(&self) -> Vec<HeadingView> {
+        let starts = self.projection.starts();
+        folio_editor::headings(&self.editor.doc().tree())
+            .into_iter()
+            .filter_map(|heading| {
+                let from = starts[self.projection.line_of(&heading.block)?];
+                Some(HeadingView { level: heading.level, text: heading.text, from })
+            })
+            .collect()
     }
 
     /// A place in the view's text for a place in a block's content.
@@ -1113,6 +1134,10 @@ impl FolioEditor {
         js(Ok(self.0.widgets()))
     }
 
+    pub fn headings(&self) -> Result<JsValue, JsError> {
+        js(Ok(self.0.headings()))
+    }
+
     pub fn trigger(&self) -> Result<JsValue, JsError> {
         js(Ok(self.0.trigger()))
     }
@@ -1334,6 +1359,17 @@ mod tests {
             .map(|widget| widget.callout.map(|callout| (callout.tone, callout.first, callout.last)))
             .collect();
         assert_eq!(callouts, [Some(("accent", false, true))]);
+    }
+
+    #[test]
+    fn headings_start_where_their_line_does() {
+        let mut session = Session::open("😀\n\n## A [[Note]]\n\n> # B");
+        let headings = |session: &Session| {
+            session.headings().into_iter().map(|h| (h.level, h.text, h.from)).collect::<Vec<_>>()
+        };
+        assert_eq!(headings(&session), [(2, "A Note".to_owned(), 3), (1, "B".to_owned(), 17)]);
+        session.input(0, 0, "x", 1, 1).unwrap();
+        assert_eq!(headings(&session)[1].2, 18);
     }
 
     #[test]

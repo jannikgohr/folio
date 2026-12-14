@@ -7,7 +7,7 @@ import type { Extension } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import init, { FolioEditor } from '../wasm/folio_web.js';
 import { runCore } from './commands';
-import { applyAnswer, type FolioFeatures } from './core';
+import { applyAnswer, type CoreHeading, type FolioFeatures } from './core';
 import { configure, type FolioOptions, focusAt, folioState, setReadOnly } from './index';
 import { type Peer, setPeers } from './presence';
 
@@ -59,6 +59,13 @@ export interface Folio {
   /** Focus the editor, with the caret where it was or at the start or
    *  end of the note. */
   focus(at?: 'start' | 'end'): void;
+  /** The headings of the note in order, also those in quotes, callouts
+   *  and list items. Read them again on `onChange`. */
+  headings(): CoreHeading[];
+  /** Scroll `pos`, such as a heading's `from`, to the top of the view,
+   *  put the caret there and focus the editor. The core puts the caret
+   *  where it may stand: behind a heading's `#` marker. */
+  reveal(pos: number): void;
   destroy(): void;
 }
 
@@ -115,6 +122,12 @@ export async function createFolio(options: CreateOptions): Promise<Folio> {
     focus(at) {
       if (at === undefined) view.focus();
       else focusAt(view, core, at === 'start' ? 0 : view.state.doc.length);
+    },
+    headings: () => core.headings(),
+    reveal(pos) {
+      applyAnswer(view, core.select(pos, pos), false);
+      view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { y: 'start' }) });
+      view.focus();
     },
     destroy() {
       view.destroy();

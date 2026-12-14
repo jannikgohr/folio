@@ -84,6 +84,16 @@ export interface CoreWidget {
   callout?: CoreCallout;
 }
 
+/** A heading, for an outline. */
+export interface CoreHeading {
+  level: number;
+  /** The text as it reads, without Markdown, with an atom as the text it
+   *  shows, such as a wikilink's title. */
+  text: string;
+  /** Where its line starts in the view's text. */
+  from: number;
+}
+
 /** The trigger of a menu at the caret, and the stretch a picked item
  *  replaces. */
 export interface CoreTrigger {
@@ -118,6 +128,7 @@ export interface FolioCore {
   selection(): { anchor: number; head: number };
   view(from: number, to: number): CoreView;
   widgets(): CoreWidget[];
+  headings(): CoreHeading[];
   holds(text: string): boolean;
   trigger(): CoreTrigger | undefined;
   slashItems(query: string): string[];
