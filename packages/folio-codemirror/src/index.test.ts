@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { EditorSelection } from '@codemirror/state';
+import { EditorSelection, Prec, StateEffect } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
@@ -371,6 +371,52 @@ describe('folio in CodeMirror', () => {
     missing.clear();
     view.dispatch({ effects: redraw.of(null) });
     expect(view.contentDOM.querySelector('.missing, .missing-icon')).toBeNull();
+  });
+
+  it('follows links and wikilinks on Ctrl-click, and on a plain click while openLinksOnClick is on', () => {
+    const opened: string[][] = [];
+    const { view } = open('[A](https://a.b) [[Note]] @me\n\nend', {
+      openLink: (address, kind) => void opened.push([address, kind])
+    });
+    // CodeMirror's own handling of a press that follows nothing needs a
+    // real browser.
+    const swallow = Prec.lowest(EditorView.domEventHandlers({ mousedown: () => true }));
+    view.dispatch({ effects: StateEffect.appendConfig.of(swallow) });
+    const end = view.state.doc.length;
+    caret(view, end);
+    const press = (selector: string, text: string, init: MouseEventInit = {}) => {
+      const part = Array.from(view.contentDOM.querySelectorAll(selector)).find((part) => part.textContent === text)!;
+      part.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, ...init }));
+      return opened.splice(0);
+    };
+    const ctrl = { ctrlKey: true };
+    expect(press('.cm-folio-mark-link', 'A')).toEqual([]);
+    expect(press('.cm-folio-atom', 'Note')).toEqual([]);
+    expect(press('.cm-folio-mark-link', 'A', ctrl)).toEqual([['https://a.b', 'link']]);
+    expect(press('.cm-folio-atom', 'Note', { metaKey: true })).toEqual([['Note', 'wikilink']]);
+    expect(press('.cm-folio-atom', '@me', ctrl)).toEqual([]);
+
+    configure(view, { openLinksOnClick: true });
+    caret(view, end);
+    expect(press('.cm-folio-mark-link', 'A')).toEqual([['https://a.b', 'link']]);
+    expect(press('.cm-folio-atom', 'Note')).toEqual([['Note', 'wikilink']]);
+    expect(view.state.selection.main.head).toBe(end);
+    expect(press('.cm-folio-atom', '@me')).toEqual([]);
+    expect(press('.cm-folio-mark-link', 'A', { shiftKey: true })).toEqual([]);
+    // With the caret in a link its source shows, and a plain click there
+    // places the caret to edit it.
+    caret(view, 2);
+    expect(press('.cm-folio-mark-link', 'A')).toEqual([]);
+    expect(press('.cm-folio-marker', '](https://a.b)', ctrl)).toEqual([['https://a.b', 'link']]);
+    const wikilink = view.state.doc.toString().indexOf('[[') + 3;
+    caret(view, wikilink);
+    expect(press('.cm-folio-atom-wikilink', '[[Note]]')).toEqual([]);
+    expect(press('.cm-folio-atom-wikilink', '[[Note]]', ctrl)).toEqual([['Note', 'wikilink']]);
+
+    configure(view, { openLinksOnClick: false });
+    caret(view, end);
+    expect(press('.cm-folio-mark-link', 'A')).toEqual([]);
+    expect(press('.cm-folio-mark-link', 'A', ctrl)).toEqual([['https://a.b', 'link']]);
   });
 
   it('keeps a pasted picture with the host and puts in its image', async () => {

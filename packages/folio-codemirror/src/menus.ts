@@ -8,6 +8,7 @@ import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate
 import { applyAnswer, type CoreRange, type CoreTrigger, type CoreUpdate, type FolioCore, switched } from './core';
 import type { FolioHost } from './host';
 import { slashIcons } from './icons';
+import { followLinks, linksOnClick } from './links';
 import {
   type Anchor,
   anchorOf,
@@ -430,19 +431,6 @@ export function menus(
       plugin.drawToolbar();
     }
   };
-  const followLink = EditorView.domEventHandlers({
-    mousedown(event, view) {
-      if (!(event.ctrlKey || event.metaKey) || event.button !== 0) return false;
-      const at = view.posAtCoords({ x: event.clientX, y: event.clientY });
-      if (at === null) return false;
-      applyAnswer(view, core.select(at, at));
-      const href = core.linkHref();
-      if (href === undefined) return false;
-      event.preventDefault();
-      host.openLink(href);
-      return true;
-    }
-  });
   const menuKey = (run: (plugin: Completion) => boolean | void) => (view: EditorView) => {
     const plugin = view.plugin(completion);
     if (!plugin?.open) return false;
@@ -452,7 +440,7 @@ export function menus(
     completion,
     selection,
     find,
-    followLink,
+    followLinks(core, host, (view) => view.state.facet(linksOnClick)),
     EditorView.domEventHandlers({
       mouseup: (_event, view) => void setTimeout(() => finish(view))
     }),

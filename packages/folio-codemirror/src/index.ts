@@ -23,6 +23,7 @@ import { type FolioHost, withDefaults } from './host';
 import { defaultSurfaces, surfaceTheme } from './defaults';
 import { files } from './files';
 import { handles } from './handles';
+import { linksOnClick } from './links';
 import { looks, redraw, spellcheck, spellchecked, theme } from './looks';
 import { checks } from './checks';
 import { menus, menuTheme, passKey } from './menus';
@@ -45,6 +46,7 @@ export type {
   FolioHost,
   FoundDiagnostic,
   HighlightSpan,
+  LinkKind,
   LinkLook,
   LookedLink
 } from './host';
@@ -287,14 +289,16 @@ const coreOf = Facet.define<FolioCore, FolioCore | undefined>({ combine: (cores)
 /** Switch features of the editor in `view` and draw it again. What
  *  `features` leaves out stays as it is. */
 export function configure(view: EditorView, features: FolioFeatures) {
-  const { math, mermaid, autoPair, callouts, spellcheck } = features;
+  const { math, mermaid, autoPair, callouts, spellcheck, openLinksOnClick } = features;
   view.state.facet(coreOf)?.configure({ math, mermaid, autoPair, callouts });
   const effects: StateEffect<unknown>[] = [redraw.of(null), reconfigured.of(null)];
   if (spellcheck !== undefined) effects.push(spellcheckMode.reconfigure(spellchecked.of(spellcheck)));
+  if (openLinksOnClick !== undefined) effects.push(linksMode.reconfigure(linksOnClick.of(openLinksOnClick)));
   view.dispatch({ effects });
 }
 
 const spellcheckMode = new Compartment();
+const linksMode = new Compartment();
 
 /** The extensions that make a CodeMirror editor show and edit `core`. */
 export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
@@ -323,6 +327,7 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
     checks(core, options.host ?? {}),
     spellcheckMode.of(spellchecked.of(options.spellcheck ?? false)),
     spellcheck,
+    linksMode.of(linksOnClick.of(options.openLinksOnClick ?? false)),
     code.picker,
     widgets(core, host, {
       core,

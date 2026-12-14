@@ -110,6 +110,11 @@ class Replaced extends WidgetType {
     styleLink(span, this.look);
     return span;
   }
+  /** A press on an atom reaches the editor, which may follow it as a
+   *  link. */
+  ignoreEvent(event: Event) {
+    return !(this.atom && event.type === 'mousedown');
+  }
 }
 
 /** The picture being dragged, with the editor it is in. Its range means
