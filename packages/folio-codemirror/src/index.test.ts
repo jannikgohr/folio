@@ -331,6 +331,46 @@ describe('folio in CodeMirror', () => {
     expect(view.contentDOM.querySelector('img')).toBeNull();
   });
 
+  it('shows a picture once its URL comes, in a cell too, and asks once per source until redraw', async () => {
+    const asked: { src: string; url: Promise<string | undefined>; settle(url: string | undefined): void }[] = [];
+    const imageUrl = (src: string) => {
+      let settle: (url: string | undefined) => void = () => {};
+      const url = new Promise<string | undefined>((resolve) => (settle = resolve));
+      asked.push({ src, url, settle });
+      return url;
+    };
+    const folio = await createFolio({
+      parent: document.body,
+      markdown: '![cat](cat.png)\n\n| ![cat](cat.png) | b |\n|-|-|\n| c | d |\n\nend',
+      host: { imageUrl }
+    });
+    const end = folio.view.state.doc.length;
+    caret(folio.view, end);
+    const pictures = () => Array.from(folio.view.dom.querySelectorAll('img.cm-folio-image'), (image) => image.getAttribute('src'));
+    expect(folio.view.dom.querySelectorAll('.cm-folio-image-loading')).toHaveLength(2);
+    expect(asked.map(({ src }) => src)).toEqual(['cat.png']);
+    asked[0].settle('blob:one');
+    await asked[0].url;
+    expect(pictures()).toEqual(['blob:one', 'blob:one']);
+    expect(folio.view.dom.querySelector('.cm-folio-image-loading')).toBeNull();
+    // Drawing again takes the URL it has.
+    caret(folio.view, 3);
+    caret(folio.view, end);
+    expect(asked).toHaveLength(1);
+    // `redraw` asks again and shows the old picture until the new URL comes.
+    folio.redraw();
+    expect(asked.map(({ src }) => src)).toEqual(['cat.png', 'cat.png']);
+    expect(pictures()).toEqual(['blob:one', 'blob:one']);
+    asked[1].settle('blob:two');
+    await asked[1].url;
+    expect(pictures()).toEqual(['blob:two', 'blob:two']);
+    folio.redraw();
+    asked[2].settle(undefined);
+    await asked[2].url;
+    expect(pictures()).toEqual([]);
+    folio.destroy();
+  });
+
   it('lets the host style links, wikilinks and mentions and asks again on redraw', () => {
     const missing = new Set(['mindstream://note/gone', 'Gone']);
     const icon = document.createElement('span');

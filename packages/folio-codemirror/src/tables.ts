@@ -29,6 +29,7 @@ import { icon, tableIcons } from './icons';
 import { followable, followLinks, linksOnClick, onRelease } from './links';
 import {
   drawnAfter,
+  drawPicture,
   linkLooks,
   looks,
   paintCallout,
@@ -532,13 +533,7 @@ function drawAtom(replaced: CoreDecoration, atom: CoreDecoration | undefined, ho
   }
   if (atom?.value === 'image' && attrs.src !== undefined) {
     const url = host.imageUrl(attrs.src);
-    if (url) {
-      const image = document.createElement('img');
-      image.className = 'cm-folio-image';
-      image.src = url;
-      image.alt = attrs.alt ?? '';
-      return image;
-    }
+    if (url) return drawPicture(typeof url === 'string' ? url : undefined, attrs.alt ?? '');
   }
   const label = document.createElement('span');
   label.className = atom ? 'cm-folio-atom' : '';

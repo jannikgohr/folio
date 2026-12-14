@@ -60,7 +60,7 @@ Every member of `FolioHost` is optional.
 | --- | --- | --- |
 | `complete(kind, query)` | Items for `[[`, `@`, and the host's own `/` items | Only the built-in `/` items |
 | `storeFile(file)` | Keep a pasted, dropped or picked picture and give its `src` | Files are not taken, and neither `image` nor the slash menu's Image is offered |
-| `imageUrl(src)` | The URL that shows an image | A `src` with a scheme or a leading `/` is its own URL |
+| `imageUrl(src)` | The URL that shows an image, or a promise of it, see below | A `src` with a scheme or a leading `/` is its own URL |
 | `renderMath(source, display, element)` | Draw LaTeX | KaTeX, loaded with the first formula |
 | `renderDiagram(source, element)` | Draw a `mermaid` block, optionally answering a function the editor calls when the diagram leaves the view | pele, loaded with the first diagram, fitted to the column |
 | `highlight(info, code, ready)` | Tokens of a code block | CodeMirror's parsers from `@codemirror/language-data` |
@@ -71,6 +71,10 @@ Every member of `FolioHost` is optional.
 | `check(segments, signal, onPartial)` | Check the prose of the note, see below | Nothing is checked |
 | `diagnosticMenu(diagnostic, event, { word, apply })` | Open a menu for the finding the user right-clicked | The browser's menu |
 | `linkLook(link)` | How a link, wikilink or mention looks, see below | Folio's own look |
+
+## Pictures
+
+`imageUrl` may answer a promise, such as for a blob URL read from storage. The editor shows `.cm-folio-image-loading` in the picture's place, colored by `--folio-image-loading`, and the picture once the promise settles, in table cells too. A promise that settles with `undefined` or fails shows the image as text. The editor asks once per `src` for as long as the view lives, so drawing again shows the picture at once. `folio.redraw()` asks again for every `src`, as after a sync brought a missing file, and keeps showing a picture until its new URL comes.
 
 ## Checkers
 
@@ -84,7 +88,7 @@ Findings are underlined as `.cm-folio-diagnostic` with `.cm-folio-diagnostic-spe
 
 ## Looks of links
 
-`linkLook` gets each link, wikilink and mention in view as `{ kind, address, label }`: `kind` is `link`, `wikilink` or `mention`, `address` a link's `href`, a wikilink's target or a mention's user name, and `label` the text it shows. It answers `undefined` or `{ class, attributes, title, after }`: classes and attributes such as `data-*` go on the link's text, `title` is its tooltip, and a copy of the `after` element is drawn right behind it, not editable and with no place in the text, so the caret steps over it. It applies at the caret and away from it, in table cells too. The editor asks on every draw, as often as the caret moves, so answer from memory. When answers change, as when a linked note goes to the trash, dispatch `redraw` to ask again: `view.dispatch({ effects: redraw.of(null) })`.
+`linkLook` gets each link, wikilink and mention in view as `{ kind, address, label }`: `kind` is `link`, `wikilink` or `mention`, `address` a link's `href`, a wikilink's target or a mention's user name, and `label` the text it shows. It answers `undefined` or `{ class, attributes, title, after }`: classes and attributes such as `data-*` go on the link's text, `title` is its tooltip, and a copy of the `after` element is drawn right behind it, not editable and with no place in the text, so the caret steps over it. It applies at the caret and away from it, in table cells too. The editor asks on every draw, as often as the caret moves, so answer from memory. When answers change, as when a linked note goes to the trash, call `folio.redraw()` to ask again, or `redrawView(view)` for a host's own view.
 
 ## Menus and bars
 
