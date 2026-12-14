@@ -100,6 +100,20 @@ impl Outline {
         row
     }
 
+    /// The block a handle on a row moves: the table for one of its cells
+    /// or rows, and the quote whose first line the row is, all of it. A
+    /// quote is never left without its first block.
+    fn handled<'a>(&'a self, row: &'a Row) -> &'a Row {
+        let mut row = self.outer(row);
+        while row.index == 0 {
+            match row.parent.as_ref().and_then(|parent| self.row(parent).ok()) {
+                Some(parent) if parent.is(kind::QUOTE) => row = parent,
+                _ => break,
+            }
+        }
+        row
+    }
+
     pub(crate) fn row(&self, id: &BlockId) -> Result<&Row> {
         Ok(&self.rows[self.find(id)?])
     }
@@ -1049,8 +1063,9 @@ impl Editor {
         })
     }
 
-    /// Where `block` would go if it were dropped next to `target`: the new
-    /// parent and the index there, counted after the block left its place.
+    /// Where `block` would go if it were dropped next to `target`: the
+    /// block its handle moves, the new parent and the index there, counted
+    /// after the block left its place.
     /// `None` when it cannot go there: a block does not move into itself,
     /// and rows and cells stay in their table.
     fn drop_place(
@@ -1059,11 +1074,15 @@ impl Editor {
         block: &BlockId,
         target: &BlockId,
         after: bool,
-    ) -> Option<(Option<BlockId>, u32)> {
+    ) -> Option<(BlockId, Option<BlockId>, u32)> {
         let row = outline.row(block).ok()?;
-        // Next to a cell means next to its table.
-        let target = outline.outer(outline.row(target).ok()?);
-        if row.is(kind::TABLE_ROW) || row.is(kind::TABLE_CELL) || row.id == target.id {
+        if row.is(kind::TABLE_ROW) || row.is(kind::TABLE_CELL) {
+            return None;
+        }
+        // Next to a cell means next to its table, and next to the first
+        // line of a quote next to the quote.
+        let (row, target) = (outline.handled(row), outline.handled(outline.row(target).ok()?));
+        if row.id == target.id {
             return None;
         }
         // The target must not be inside the block.
@@ -1087,7 +1106,16 @@ impl Editor {
             index -= 1;
         }
         // Where it is already.
-        (row.parent != target.parent || row.index != index).then(|| (target.parent.clone(), index))
+        (row.parent != target.parent || row.index != index)
+            .then(|| (row.id.clone(), target.parent.clone(), index))
+    }
+
+    /// The block a handle on a block's line moves: the table for a cell,
+    /// the quote or callout for its first line, the block itself
+    /// otherwise.
+    pub fn handled_block(&self, block: &BlockId) -> Option<BlockId> {
+        let outline = Outline::of(&self.doc);
+        Some(outline.handled(outline.row(block).ok()?).id.clone())
     }
 
     /// Whether [`move_block_to`](Self::move_block_to) would move anything.
@@ -1096,17 +1124,19 @@ impl Editor {
     }
 
     /// Move a block with everything below it in front of another block or
-    /// behind it, as a sibling of that block. This is what a drag on a
-    /// block handle does. The selection stays in its text. Returns whether
+    /// behind it, as a sibling of that block. Both stand for the block
+    /// their handle moves, see [`handled_block`](Self::handled_block). This
+    /// is what a drag on a block handle does. The selection stays in its text. Returns whether
     /// the block moved.
     pub fn move_block_to(&mut self, block: &BlockId, target: &BlockId, after: bool) -> Result<bool> {
-        let Some((parent, index)) = self.drop_place(&Outline::of(&self.doc), block, target, after) else {
+        let Some((block, parent, index)) = self.drop_place(&Outline::of(&self.doc), block, target, after)
+        else {
             return Ok(false);
         };
         self.change(false, |editor| {
             let selection = editor.selection();
             let parent = parent.as_ref().map_or(Parent::Root, Parent::Block);
-            editor.doc.edit(Origin::Local, |edit| edit.move_block(block, parent, index))?;
+            editor.doc.edit(Origin::Local, |edit| edit.move_block(&block, parent, index))?;
             editor.keep_selection(selection)?;
             Ok(true)
         })
