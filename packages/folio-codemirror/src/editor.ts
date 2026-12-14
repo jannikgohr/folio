@@ -74,7 +74,7 @@ export interface Folio {
   insertMarkdown(markdown: string): void;
   /** Run a command or a toolbar button by its name, such as `undo` or
    *  `strong`. Answers whether the note or the selection changed, so
-   *  false while read-only. */
+   *  false while read-only. `open_start` focuses the editor too. */
   run(command: string): boolean;
   /** Check all of the note again with `host.check`, as when the
    *  languages or the dictionary changed. To turn checking off, have it
@@ -196,7 +196,12 @@ export function folioFor(
     configure: acts((features: FolioFeatures) => configure(view, features)),
     replaceMarkdown: acts((markdown: string) => applyAnswer(view, core.replaceMarkdown(markdown), false)),
     insertMarkdown: acts((markdown: string) => applyAnswer(view, core.paste(markdown))),
-    run: (command) => !destroyed && runCore(view, core, command),
+    run: (command) => {
+      if (destroyed) return false;
+      const done = runCore(view, core, command);
+      if (command === 'open_start') view.focus();
+      return done;
+    },
     recheck: acts(() => recheck(view)),
     redraw: acts(() => redrawView(view)),
     focus: acts((at?: 'start' | 'end') => {

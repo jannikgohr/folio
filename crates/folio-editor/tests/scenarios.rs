@@ -13,6 +13,7 @@ enum Key {
     Enter,
     CtrlEnter,
     CtrlShiftEnter,
+    OpenStart,
     Backspace,
     Delete,
     Tab,
@@ -48,6 +49,7 @@ fn press(editor: &mut Editor, key: Key) {
         Enter => editor.enter().unwrap(),
         CtrlEnter => editor.exit_block().unwrap(),
         CtrlShiftEnter => editor.open_above().unwrap(),
+        OpenStart => editor.open_start().unwrap(),
         Backspace => editor.backspace().unwrap(),
         Delete => editor.delete().unwrap(),
         Tab => editor.indent().unwrap(),
@@ -148,6 +150,29 @@ fn there_are_ways_out_of_a_code_block() {
         ("> > |a", &[CtrlShiftEnter], "|\n\n> > a"),
         ("> a\n>\n> > |b", &[CtrlShiftEnter], "> a\n>\n> |\n>\n> > b"),
         ("- a\n\n  > |b", &[CtrlShiftEnter], "- a\n\n  |\n\n  > b"),
+    ]);
+}
+
+/// What a host runs to get from a title into the note: a line at the
+/// start that is a paragraph of its own.
+#[test]
+fn open_start_puts_the_caret_in_a_paragraph_at_the_start() {
+    check(&[
+        ("> [!note] Note\n> a|", &[OpenStart], "|\n\n> [!note] Note\n> a"),
+        ("> a|", &[OpenStart], "|\n\n> a"),
+        ("- a\n- b|", &[OpenStart], "|\n\n- a\n- b"),
+        ("```\na|\n```", &[OpenStart], "|\n\n```\na\n```"),
+        ("| a | b‸ |\n| --- | --- |", &[OpenStart], "‸\n\n| a | b |\n| --- | --- |"),
+        ("# a|", &[OpenStart], "|\n\n# a"),
+        ("ab\n\nc|", &[OpenStart], "|ab\n\nc"),
+        ("|\n\n- a", &[OpenStart], "|\n\n- a"),
+        ("<br>\n\n- a|", &[OpenStart], "|\n\n- a"),
+        // A second time it adds nothing.
+        ("- a|", &[OpenStart, OpenStart], "|\n\n- a"),
+        ("ab|", &[OpenStart, OpenStart], "|ab"),
+        // The new line is one undo step.
+        ("- a|", &[OpenStart, Type("x")], "x|\n\n- a"),
+        ("- a|", &[OpenStart, Undo], "- a|"),
     ]);
 }
 

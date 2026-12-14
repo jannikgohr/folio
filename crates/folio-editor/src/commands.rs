@@ -859,6 +859,23 @@ impl Editor {
         })
     }
 
+    /// Put the caret at the start of the paragraph that opens the document,
+    /// and when the document opens with another block, put an empty
+    /// paragraph in front of it first. A host runs this to go from a title
+    /// into the note.
+    pub fn open_start(&mut self) -> Result<()> {
+        self.change(false, |editor| {
+            let first = editor.doc.tree().blocks.first().map(|node| (node.id.clone(), node.kind.clone()));
+            let id = match first {
+                Some((id, kind)) if kind == kind::PARAGRAPH => id,
+                _ => editor.doc.edit(Origin::Local, |edit| {
+                    edit.insert_block(Parent::Root, 0, NewBlock::new(kind::PARAGRAPH))
+                })?,
+            };
+            editor.place_caret(&id, 0)
+        })
+    }
+
     /// Remove the block at `at` if it has no text and no children and is
     /// not a cell, and put the caret at the start of the text that follows
     /// it. Returns whether it did. The last text of a document stays.

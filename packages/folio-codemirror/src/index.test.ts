@@ -932,6 +932,16 @@ describe('folio in CodeMirror', () => {
     expect(folio.markdown()).toBe('## **one**\n');
     folio.destroy();
 
+    // `open_start` takes the caret from a title into the note.
+    const note = await createFolio({ parent: document.body, markdown: '> [!note] Note\n> a' });
+    expect(note.view.hasFocus).toBe(false);
+    expect(note.run('open_start')).toBe(true);
+    expect(note.view.hasFocus).toBe(true);
+    expect(note.markdown()).toBe('<br>\n\n> [!note] Note\n> a\n');
+    expect(note.view.state.selection.main.head).toBe(0);
+    expect(note.run('open_start')).toBe(false);
+    note.destroy();
+
     // `image` asks for a picture, only with `storeFile` and not while read-only.
     const picker = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
     const plain = await createFolio({ parent: document.body, markdown: 'one' });
