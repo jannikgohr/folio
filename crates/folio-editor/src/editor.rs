@@ -442,29 +442,26 @@ fn import(markdown: &str, syntax: &Syntax) -> Vec<folio_model::Block> {
     if blocks.is_empty() { syntax.import("<br>") } else { blocks }
 }
 
-/// The Yrs client id of every seed, see [`seed_update`]. No live replica
-/// may take it.
-pub const SEED_CLIENT_ID: u64 = 0x5eed_f011;
-
 /// The document [`Editor::open`] makes of a Markdown file, as one v1
 /// update that is the same bytes on every machine. Replicas that seed the
 /// same file apart and merge hold one copy of it.
 ///
-/// The seed is only ever an update. A host opens an empty replica, which
-/// has a random client id, and applies the seed to it, so its own edits
-/// never write under [`SEED_CLIENT_ID`].
-///
-/// Block ids come from a hash of the file and the block's place in
-/// pre-order, so seeds of different files share no block id.
+/// Seeds of one file share a Yrs client id, taken from a hash of the
+/// file, and their block ids come from that hash and each block's place in
+/// pre-order. Seeds of different files get different ids and merge as two
+/// copies. Live edits never write under a seed's client id: a host opens
+/// an empty replica, which has a random one, and applies the seed to it.
 pub fn seed_update(markdown: &str, syntax: &Syntax) -> Vec<u8> {
     let body = fnv1a(FNV_OFFSET, markdown.as_bytes());
+    // Yjs in JavaScript needs a safe integer.
+    let client_id = (body as u64 & ((1 << 53) - 1)).max(1);
     let mut index = 0u64;
     let ids = move || {
         let id = fnv1a(body, &index.to_le_bytes());
         index += 1;
         folio_model::BlockId::new(format!("{id:032x}"))
     };
-    Doc::seed(Arc::new(Schema::core()), SEED_CLIENT_ID, &import(markdown, syntax), ids)
+    Doc::seed(Arc::new(Schema::core()), client_id, &import(markdown, syntax), ids)
         .expect("an imported file is a valid document")
 }
 

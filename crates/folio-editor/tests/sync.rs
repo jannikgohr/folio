@@ -141,6 +141,18 @@ fn a_replica_seeded_twice_holds_one_copy_of_the_body() {
 }
 
 #[test]
+fn seeds_of_two_bodies_merge_as_two_copies() {
+    let (first, second) = ("# A\n\n- x\n- y\n", "# A\n\n- x\n- y\n- z\n");
+    let mut editor = replica();
+    editor.apply_update(&seed_update(first, &Syntax::standard())).unwrap();
+    editor.apply_update(&seed_update(second, &Syntax::standard())).unwrap();
+    let markdown = markdown(&editor);
+    assert_eq!(markdown.matches("# A").count(), 2, "{markdown}");
+    assert!(markdown.contains("- z"), "{markdown}");
+    assert!(editor.doc().tree().is_valid(editor.doc().schema()));
+}
+
+#[test]
 fn an_empty_body_seeds_one_empty_paragraph() {
     let mut editor = replica();
     editor.apply_update(&seed_update("", &Syntax::standard())).unwrap();

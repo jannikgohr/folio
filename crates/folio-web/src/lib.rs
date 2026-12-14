@@ -783,8 +783,9 @@ fn convert(update: Update) -> ViewUpdate {
 
 /// The document `new FolioEditor(markdown)` makes, as one update that is
 /// the same bytes on every machine, so replicas that seed the same note
-/// apart hold one copy once they merge. Apply it to a replica, which keeps
-/// its own random client id for later edits. Needs `loadFolio` first.
+/// apart hold one copy once they merge, and seeds of different notes
+/// two. Apply it to a replica, which keeps its own random client id for
+/// later edits. Needs `loadFolio` first.
 #[wasm_bindgen(js_name = seedUpdate)]
 pub fn seed_update(markdown: &str) -> Vec<u8> {
     folio_editor::seed_update(markdown, &Syntax::standard())
