@@ -30,9 +30,12 @@ import { followable, followLinks, linksOnClick, onRelease } from './links';
 import {
   drawnAfter,
   drawPicture,
+  indent,
   linkLooks,
   looks,
   paintCallout,
+  paintQuoted,
+  type Quoted,
   redraw,
   spellcheck,
   spellchecked,
@@ -124,10 +127,11 @@ export class TableWidget extends WidgetType {
     readonly readOnly: boolean,
     readonly callout?: CoreCallout,
     /** The browser checks prose, which an open cell's editor follows. */
-    readonly spellcheck = false
+    readonly spellcheck = false,
+    readonly quoted?: Quoted
   ) {
     super();
-    this.key = JSON.stringify([cells, callout, index, readOnly, spellcheck]) + length;
+    this.key = JSON.stringify([cells, callout, index, readOnly, spellcheck, quoted]) + length;
     this.rows = Math.max(0, ...cells.map((cell) => cell.row + 1));
     this.columns = Math.max(0, ...cells.map((cell) => cell.column + 1));
   }
@@ -164,6 +168,7 @@ export class TableWidget extends WidgetType {
     });
     this.fill(view, wrap, state);
     paintCallout(wrap, this.callout);
+    paintQuoted(wrap, this.quoted);
     return wrap;
   }
 
@@ -173,6 +178,7 @@ export class TableWidget extends WidgetType {
     state.widget = this;
     this.fill(view, dom, state);
     paintCallout(dom, this.callout);
+    paintQuoted(dom, this.quoted);
     return true;
   }
 
@@ -840,6 +846,9 @@ export const tableTheme = EditorView.baseTheme({
   // Without the containment a wide table would widen the editor instead
   // of scrolling on its own.
   '.cm-folio-table-wrap': { padding: '24px 0 4px 24px', overflowX: 'auto', contain: 'inline-size' },
+  '.cm-folio-table-wrap.cm-folio-quoted': {
+    paddingLeft: `calc(24px + ${indent})`
+  },
   '.cm-folio-table': { borderCollapse: 'collapse', minWidth: '50%' },
   '.cm-folio-cell': {
     position: 'relative',

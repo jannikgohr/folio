@@ -42,6 +42,16 @@ export interface CoreBlock {
   /** The callout the block is in: a quote whose first line starts with
    *  `[!type]`. */
   callout?: CoreCallout;
+  /** The quotes that hold the block, outermost first. */
+  quoted?: CoreQuote[];
+}
+
+/** A quote that holds a block, and where in the quote the block is. */
+export interface CoreQuote {
+  /** How many list items hold the quote. */
+  depth: number;
+  first: boolean;
+  last: boolean;
 }
 
 export interface CoreCallout {
@@ -93,6 +103,9 @@ export interface CoreWidget {
   active: boolean;
   /** The callout it is in. */
   callout?: CoreCallout;
+  /** How many list items and quotes hold it. */
+  depth: number;
+  quotes: number;
 }
 
 /** A heading, for an outline. */
