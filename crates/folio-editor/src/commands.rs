@@ -1237,6 +1237,21 @@ impl Editor {
         self.move_row(&block, parent, index)
     }
 
+    /// Put a paragraph holding a `/` behind the block a handle on `block`
+    /// moves, with the caret behind the slash, so the slash menu opens
+    /// there. This is what the add button next to a block handle does.
+    pub fn add_below(&mut self, block: &BlockId) -> Result<()> {
+        self.change(false, |editor| {
+            let outline = Outline::of(&editor.doc);
+            let row = outline.handled(outline.row(block)?);
+            let new = editor.doc.edit(Origin::Local, |edit| {
+                let paragraph = NewBlock::new(kind::PARAGRAPH).text(Inline::plain("/"));
+                edit.insert_block(row.parent(), row.index + 1, paragraph)
+            })?;
+            editor.place_caret(&new, 1)
+        })
+    }
+
     /// Change the kind of the block that has the caret and set its
     /// attributes. Children the new kind cannot hold move out behind it.
     pub fn turn_into(&mut self, kind: &str, attrs: Attrs) -> Result<()> {

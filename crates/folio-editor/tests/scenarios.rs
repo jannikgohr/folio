@@ -729,6 +729,28 @@ fn a_drop_chooses_its_depth() {
     );
 }
 
+/// The add button next to a block handle puts a paragraph behind the
+/// block and opens the slash menu there.
+#[test]
+fn the_add_button_opens_the_slash_menu_below() {
+    let run = |start: &str, block: &str| {
+        let mut editor = load(start);
+        let tree = editor.doc().tree();
+        let found = tree.iter().find(|node| node.text.plain_text().starts_with(block));
+        let block = found.map(|node| node.id.clone()).unwrap();
+        editor.add_below(&block).unwrap();
+        assert_eq!(editor.trigger().map(|trigger| trigger.kind), Some(folio_editor::TriggerKind::Slash));
+        let added = show(&editor).trim_end().to_owned();
+        assert!(editor.undo());
+        assert_eq!(show(&editor).trim_end(), start);
+        added
+    };
+    // Behind the whole quote, and behind a list item with its children.
+    assert_eq!(run("x|\n\n> a\n> b\n\ny", "a"), "x\n\n> a\n> b\n\n/|\n\ny");
+    assert_eq!(run("x|\n\n- a\n  - b\n- c", "a"), "x\n\n- a\n  - b\n\n/|\n\n- c");
+    assert_eq!(run("x|\n\n- a\n  - b\n- c", "b"), "x\n\n- a\n  - b\n\n  /|\n- c");
+}
+
 /// A table at the start or the end of a document can be left, and the
 /// line that was made for it can be taken back.
 #[test]

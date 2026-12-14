@@ -1,12 +1,14 @@
 /**
- * Block handles: the block under the pointer shows a handle on its left.
- * A drag moves the block, with what is below it, in front of or behind
+ * Block handles: the block under the pointer shows a handle on its left,
+ * an add button and a grip. The add button puts a paragraph below the
+ * block and opens the slash menu there. A drag on the grip moves the block, with what is below it, in front of or behind
  * another block, and how far right the pointer is says how deep: into
  * the list item or quote above, or out of them. A click selects the
  * block's text. The core decides where a block may go and moves it.
  */
 import { BlockType, EditorView, ViewPlugin } from '@codemirror/view';
 import { applyAnswer, type CoreRange, type FolioCore } from './core';
+import { icon } from './icons';
 import { indentAt, indentCss } from './looks';
 
 /** The place a block drawn as a widget marks for its handle, if any. */
@@ -48,8 +50,17 @@ interface Drag {
   target?: Target;
 }
 
+function button(name: string, className: string) {
+  const element = document.createElement('div');
+  element.className = className;
+  const svg = icon(name);
+  if (svg) element.appendChild(svg);
+  return element;
+}
+
 class Handles {
   handle = document.createElement('div');
+  grip = button('grip-vertical', 'cm-folio-handle-grip');
   line = document.createElement('div');
   /** Measures how far a place indents, in the font of the text. */
   probe = document.createElement('div');
@@ -58,17 +69,27 @@ class Handles {
 
   constructor(
     readonly view: EditorView,
-    readonly core: FolioCore
+    readonly core: FolioCore,
+    add: boolean
   ) {
     this.handle.className = 'cm-folio-handle';
     this.handle.setAttribute('aria-hidden', 'true');
-    this.handle.textContent = '⠿';
+    if (add) {
+      const plus = button('plus', 'cm-folio-handle-add');
+      // The editor keeps the focus, and the menu opens in it.
+      plus.addEventListener('mousedown', (event) => event.preventDefault());
+      plus.addEventListener('click', () => this.add());
+      this.handle.appendChild(plus);
+    }
+    this.handle.appendChild(this.grip);
+    // The handle stays in place while hidden, so that it fades in.
+    view.dom.appendChild(this.handle);
     this.line.className = 'cm-folio-drop-line';
     this.probe.className = 'cm-folio-drop-probe';
-    this.handle.addEventListener('pointerdown', (event) => this.start(event));
-    this.handle.addEventListener('pointermove', (event) => this.move(event));
-    this.handle.addEventListener('pointerup', (event) => this.end(event));
-    this.handle.addEventListener('pointercancel', () => this.cancel());
+    this.grip.addEventListener('pointerdown', (event) => this.start(event));
+    this.grip.addEventListener('pointermove', (event) => this.move(event));
+    this.grip.addEventListener('pointerup', (event) => this.end(event));
+    this.grip.addEventListener('pointercancel', () => this.cancel());
     view.dom.addEventListener('mousemove', this.onMove);
     view.dom.addEventListener('mouseleave', this.onLeave);
   }
@@ -89,7 +110,7 @@ class Handles {
     const block = this.blockAt(event.clientY);
     if (block?.from === this.block?.from && block?.to === this.block?.to) return;
     this.block = block;
-    if (!block) return this.handle.remove();
+    if (!block) return this.hide();
     const doc = this.view.state.doc;
     this.view.requestMeasure({
       read: (view) => {
@@ -115,23 +136,36 @@ class Handles {
       },
       write: (place) => {
         if (!place || this.block !== block) return;
-        if (!this.handle.isConnected) this.view.dom.appendChild(this.handle);
+        this.handle.classList.add('cm-folio-handle-shown');
         this.handle.style.top = `${place.top + place.height / 2}px`;
         this.handle.style.left = `${place.left}px`;
       }
     });
   }
 
+  hide() {
+    this.handle.classList.remove('cm-folio-handle-shown');
+  }
+
   leave() {
     if (this.drag) return;
     this.block = undefined;
-    this.handle.remove();
+    this.hide();
+  }
+
+  add() {
+    const block = this.block;
+    if (!block) return;
+    applyAnswer(this.view, this.core.addBelow(block.from));
+    this.view.focus();
+    this.block = undefined;
+    this.hide();
   }
 
   start(event: PointerEvent) {
     if (!this.block || event.button !== 0) return;
     event.preventDefault();
-    this.handle.setPointerCapture?.(event.pointerId);
+    this.grip.setPointerCapture?.(event.pointerId);
     this.drag = { block: this.block, startY: event.clientY, moved: false };
   }
 
@@ -200,7 +234,7 @@ class Handles {
       this.view.focus();
     }
     this.block = undefined;
-    this.handle.remove();
+    this.hide();
   }
 
   cancel() {
@@ -213,7 +247,7 @@ class Handles {
   update() {
     if (!this.drag && this.block) {
       this.block = undefined;
-      this.handle.remove();
+      this.hide();
     }
   }
 
@@ -226,29 +260,49 @@ class Handles {
   }
 }
 
-export function handles(core: FolioCore) {
+/** `add: false` leaves out the add button. */
+export function handles(core: FolioCore, { add = true } = {}) {
   return [
-    ViewPlugin.define((view) => new Handles(view, core)),
+    ViewPlugin.define((view) => new Handles(view, core, add)),
     handleTheme
   ];
 }
 
+const size = 'var(--folio-handle-size, 32px)';
+
 const handleTheme = EditorView.baseTheme({
+  // The handle stands in the margin left of the text, with its right edge
+  // at the text, so a host gives it about 66px there.
   '.cm-folio-handle': {
     position: 'absolute',
     zIndex: '10',
-    transform: 'translate(calc(-100% - 2px), -50%)',
-    padding: '0 2px',
-    lineHeight: '1.2',
-    fontSize: '14px',
-    color: 'var(--folio-handle, rgba(127, 127, 127, 0.7))',
-    cursor: 'grab',
+    display: 'flex',
+    gap: '2px',
+    transform: 'translate(-100%, -50%)',
+    color: 'var(--folio-handle-color, rgba(127, 127, 127, 0.7))',
     userSelect: 'none',
-    touchAction: 'none',
-    borderRadius: '4px'
+    opacity: '0',
+    pointerEvents: 'none',
+    transition: 'opacity 0.2s'
   },
-  '.cm-folio-handle:hover': { background: 'var(--folio-highlight, rgba(37, 99, 235, 0.12))' },
-  '.cm-folio-handle.cm-folio-dragging': { cursor: 'grabbing' },
+  '.cm-folio-handle.cm-folio-handle-shown': { opacity: '1', pointerEvents: 'auto' },
+  '.cm-folio-handle-add, .cm-folio-handle-grip': {
+    boxSizing: 'border-box',
+    width: size,
+    height: size,
+    padding: '4px',
+    borderRadius: '4px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
+  '.cm-folio-handle-add': { cursor: 'pointer' },
+  '.cm-folio-handle-grip': { cursor: 'grab', touchAction: 'none' },
+  '.cm-folio-handle-add svg, .cm-folio-handle-grip svg': { width: '100%', height: '100%' },
+  '.cm-folio-handle-add:hover, .cm-folio-handle-grip:hover': {
+    background: 'var(--folio-handle-hover, var(--folio-highlight, rgba(127, 127, 127, 0.12)))'
+  },
+  '.cm-folio-handle.cm-folio-dragging .cm-folio-handle-grip': { cursor: 'grabbing' },
   '.cm-folio-drop-line': {
     position: 'absolute',
     zIndex: '10',

@@ -1176,6 +1176,17 @@ impl Session {
         self.finish(done)
     }
 
+    /// Put a paragraph with the slash menu open behind the block with a
+    /// handle at `at`. See [`Editor::add_below`].
+    pub fn add_below(&mut self, at: usize) -> Result<ViewUpdate, String> {
+        if self.read_only {
+            return Ok(self.unchanged());
+        }
+        let block = self.movable(at).ok_or_else(|| format!("no block at {at}"))?;
+        let done = self.editor.add_below(&block);
+        self.finish(done)
+    }
+
     /// Select the text of the block whose line holds a place.
     pub fn select_block(&mut self, at: usize) -> Result<ViewUpdate, String> {
         let block =
@@ -1548,6 +1559,11 @@ impl FolioEditor {
         js(self.0.move_block_into(at, target, after, place))
     }
 
+    #[wasm_bindgen(js_name = addBelow)]
+    pub fn add_below(&mut self, at: usize) -> Result<JsValue, JsError> {
+        js(self.0.add_below(at))
+    }
+
     #[wasm_bindgen(js_name = selectBlock)]
     pub fn select_block(&mut self, at: usize) -> Result<JsValue, JsError> {
         js(self.0.select_block(at))
@@ -1884,6 +1900,11 @@ mod tests {
         );
         session.move_block_into(4, 4, false, 0).unwrap();
         assert_eq!(session.markdown(), "- a\n\n  > b\n  >\n  > c\n");
+
+        let mut session = Session::open("a\n\nb");
+        session.add_below(0).unwrap();
+        assert_eq!(session.text(), "a\n/\nb");
+        assert_eq!((session.selection().anchor, session.selection().head), (3, 3));
     }
 
     #[test]

@@ -269,6 +269,9 @@ export interface FolioOptions extends FolioFeatures {
   /** Show the toolbar over selected text. Turn it off on a phone, where
    *  the system shows its own menu to copy and paste there. */
   selectionToolbar?: boolean;
+  /** Show the add button next to the block handle, which puts a
+   *  paragraph below the block and opens the slash menu there. */
+  blockAdd?: boolean;
   /** After every change, check that the view holds the core's text. For
    *  development and tests: it reads the whole document. */
   check?: boolean;
@@ -328,7 +331,7 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
     menus(core, host, surfaces, plain.completion, options.selectionToolbar ?? true, takesFiles),
     commands(core, takesFiles, surfaces.commands),
     takesFiles ? fileKeeper.of(host) : [],
-    handles(core),
+    handles(core, { add: options.blockAdd ?? true }),
     presence(core, host, options.awareness),
     keys(core, options.hostKeys ?? false),
     options.hostKeys ? keptFromBrowser : [],
