@@ -125,6 +125,17 @@ impl Editor {
         self.paste(&markdown)
     }
 
+    /// Put a link to `href` that shows `text` at the caret, in the place of
+    /// what is selected, such as for a file the host kept.
+    pub fn insert_link(&mut self, href: &str, text: &str) -> Result<(), EditorError> {
+        let attrs = BTreeMap::from([("href".to_owned(), href.to_owned())]);
+        let marks = folio_model::Marks::from([(mark::LINK.to_owned(), MarkValue::Attrs(attrs))]);
+        let mut link = folio_model::Inline::new();
+        link.push_text(text, &marks);
+        let markdown = self.syntax.serialize_inline(&link);
+        self.paste(&markdown)
+    }
+
     /// Move what is selected to `target`, as one step for undo. This is
     /// what dragging a picture or selected text does. A target that the
     /// delete would take along moves nothing: one inside the selection, and

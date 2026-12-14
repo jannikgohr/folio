@@ -554,6 +554,40 @@ describe('folio in CodeMirror', () => {
     expect(core.markdown()).toBe('a![](assets/cat.png)\n\nb\n');
   });
 
+  it('hands every pasted file to the host and puts in a picture by its type or name, else a link', async () => {
+    const stored: string[] = [];
+    const host: FolioHost = {
+      storeFile: async (file) => {
+        stored.push(`${file.name}:${file.type}`);
+        return file.name === 'secret.txt' ? undefined : `assets/${file.name}`;
+      }
+    };
+    const core = new FolioEditor('a');
+    let changes = 0;
+    let changed: () => void = () => {};
+    const done = new Promise<void>((resolve) => (changed = resolve));
+    const view = new EditorView({
+      state: folioState(core, { check: true, host }, [
+        EditorView.updateListener.of((update) => update.docChanged && ++changes === 2 && changed())
+      ]),
+      parent: document.body
+    });
+    views.push(view);
+    caret(view, 1);
+    const paste = new Event('paste', { bubbles: true, cancelable: true });
+    // A native drag on Linux can leave the type empty.
+    const files = [
+      new File(['x'], 'shot.png', { type: '' }),
+      new File(['x'], 'secret.txt', { type: 'text/plain' }),
+      new File(['x'], 'notes [1].pdf', { type: 'application/pdf' })
+    ];
+    Object.defineProperty(paste, 'clipboardData', { value: { files, getData: () => '' } });
+    view.contentDOM.dispatchEvent(paste);
+    await done;
+    expect(stored).toEqual(['shot.png:', 'secret.txt:text/plain', 'notes [1].pdf:application/pdf']);
+    expect(core.markdown()).toBe('a![](assets/shot.png)[notes [1].pdf](<assets/notes [1].pdf>)\n');
+  });
+
   it('shows the caret and selection of a peer where its text went', () => {
     let sent: Uint8Array | undefined;
     const left = open('hello world', { presence: (selection) => (sent = selection) });

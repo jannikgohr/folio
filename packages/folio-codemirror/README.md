@@ -59,8 +59,8 @@ Every member of `FolioHost` is optional.
 | Member | What the editor asks | Without it |
 | --- | --- | --- |
 | `complete(kind, query)` | Items for `[[`, `@`, and the host's own `/` items | Only the built-in `/` items |
-| `storeFile(file)` | Keep a pasted, dropped or picked picture and give its `src` | Files are not taken, and neither `image` nor the slash menu's Image is offered |
-| `imageUrl(src)` | The URL that shows an image, or a promise of it, see below | A `src` with a scheme or a leading `/` is its own URL |
+| `storeFile(file)` | Keep a pasted, dropped or picked file and give its address, or `undefined` to turn it down, see Files and pictures | Files are not taken, and neither `image` nor the slash menu's Image is offered |
+| `imageUrl(src)` | The URL that shows an image, or a promise of it, see Files and pictures | A `src` with a scheme or a leading `/` is its own URL |
 | `renderMath(source, display, element)` | Draw LaTeX | KaTeX, loaded with the first formula |
 | `renderDiagram(source, element)` | Draw a `mermaid` block, optionally answering a function the editor calls when the diagram leaves the view | pele, loaded with the first diagram, fitted to the column |
 | `highlight(info, code, ready)` | Tokens of a code block | CodeMirror's parsers from `@codemirror/language-data` |
@@ -72,7 +72,9 @@ Every member of `FolioHost` is optional.
 | `diagnosticMenu(diagnostic, event, { word, apply })` | Open a menu for the finding the user right-clicked | The browser's menu |
 | `linkLook(link)` | How a link, wikilink or mention looks, see below | Folio's own look |
 
-## Pictures
+## Files and pictures
+
+Every file the user pastes or drops goes to `storeFile`, whatever its type. A file the host keeps goes in at the caret as a picture, `![](address)`, when its type starts with `image/`, or when the type is empty, as a native drag on Linux can leave it, and its name ends in a picture's extension such as `.png`. Any other file goes in as a link, `[name](address)`. The read-only note takes no files.
 
 `imageUrl` may answer a promise, such as for a blob URL read from storage. The editor shows `.cm-folio-image-loading` in the picture's place, colored by `--folio-image-loading`, and the picture once the promise settles, in table cells too. A promise that settles with `undefined` or fails shows the image as text. The editor asks once per `src` for as long as the view lives, so drawing again shows the picture at once. `folio.redraw()` asks again for every `src`, as after a sync brought a missing file, and keeps showing a picture until its new URL comes.
 

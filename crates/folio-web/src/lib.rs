@@ -975,6 +975,16 @@ impl Session {
         self.finish(done)
     }
 
+    /// Put a link to `href` that shows `text` at the caret, in the place of
+    /// what is selected.
+    pub fn insert_link(&mut self, href: &str, text: &str) -> Result<ViewUpdate, String> {
+        if self.read_only {
+            return Ok(self.unchanged());
+        }
+        let done = self.editor.insert_link(href, text);
+        self.finish(done)
+    }
+
     /// Move the text at `from..to`, such as a picture, to `target`, as one
     /// step for undo. A target inside the text moves nothing.
     pub fn move_text(&mut self, from: usize, to: usize, target: usize) -> Result<ViewUpdate, String> {
@@ -1371,6 +1381,11 @@ impl FolioEditor {
     #[wasm_bindgen(js_name = insertImage)]
     pub fn insert_image(&mut self, src: &str, alt: &str) -> Result<JsValue, JsError> {
         js(self.0.insert_image(src, alt))
+    }
+
+    #[wasm_bindgen(js_name = insertLink)]
+    pub fn insert_link(&mut self, href: &str, text: &str) -> Result<JsValue, JsError> {
+        js(self.0.insert_link(href, text))
     }
 
     #[wasm_bindgen(js_name = moveText)]

@@ -123,6 +123,16 @@ fn an_image_goes_in_at_the_caret() {
     assert_eq!(show(&editor), "```\n![](x.png)|\n```\n");
 }
 
+#[test]
+fn a_link_goes_in_at_the_caret() {
+    // Its text and address are taken as they are, not as Markdown.
+    let mut editor = load("see | here");
+    editor.insert_link("files/a b.pdf", "notes *[1]*.pdf").unwrap();
+    assert_eq!(show(&editor), "see [notes \\*\\[1\\]*.pdf](<files/a b.pdf>)| here\n");
+    assert!(editor.undo());
+    assert_eq!(show(&editor), "see | here\n");
+}
+
 /// Press a button of the host's toolbar and show the document.
 fn press(scenario: &str, tool: Tool) -> String {
     let mut editor = load(scenario);
