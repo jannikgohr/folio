@@ -26,7 +26,7 @@ import {
 } from './core';
 import type { FolioHost } from './host';
 import { icon, tableIcons } from './icons';
-import { looks, paintCallout, redraw, spellcheck, theme, uncheck, unchecked } from './looks';
+import { looks, paintCallout, redraw, spellcheck, spellchecked, theme, uncheck, unchecked } from './looks';
 import { clip, prepare, release, reshape, resize, reveal, type TableSizing, type TableWidth } from './sizing';
 import { type FolioSurfaces, subViews, type TableMenuActions } from './surface';
 
@@ -56,8 +56,6 @@ export interface TableContext {
   passKey(main: EditorView, key: string): boolean;
   /** Undo, redo and the marks are the host's. */
   hostKeys: boolean;
-  /** The browser checks the spelling of prose. */
-  spellcheck: boolean;
 }
 
 /** The cells of the table at `from..to` of the view's text. */
@@ -106,10 +104,12 @@ export class TableWidget extends WidgetType {
     /** The table's place among the note's tables, from 0. */
     readonly index: number,
     readonly readOnly: boolean,
-    readonly callout?: CoreCallout
+    readonly callout?: CoreCallout,
+    /** The browser checks prose, which an open cell's editor follows. */
+    readonly spellcheck = false
   ) {
     super();
-    this.key = JSON.stringify([cells, callout, index, readOnly]) + length;
+    this.key = JSON.stringify([cells, callout, index, readOnly, spellcheck]) + length;
     this.rows = Math.max(0, ...cells.map((cell) => cell.row + 1));
     this.columns = Math.max(0, ...cells.map((cell) => cell.column + 1));
   }
@@ -414,6 +414,8 @@ function drawCell(cell: TableCell, host: Required<FolioHost>): Node[] {
     const span = document.createElement('span');
     if (look) span.className = look;
     if (classes[at].some((name) => unchecked.has(name))) uncheck(span);
+    const finding = classes[at].find((name) => name.startsWith('cm-folio-diagnostic-'));
+    if (finding) span.dataset.diagnosticKind = finding.slice('cm-folio-diagnostic-'.length);
     span.dataset.from = String(at);
     span.textContent = text.slice(at, end);
     nodes.push(span);
@@ -449,6 +451,7 @@ function drawAtom(replaced: CoreDecoration, atom: CoreDecoration | undefined, ho
 
 /** Whether a cell's editor is read-only, which follows the main editor. */
 const cellMode = new Compartment();
+const cellSpellcheck = new Compartment();
 
 /** The editor of the cell with the caret. */
 class CellEditor {
@@ -497,7 +500,8 @@ class CellEditor {
             }
           }),
           looks(core, host, () => this.base()),
-          context.spellcheck ? spellcheck : [],
+          cellSpellcheck.of(spellchecked.of(main.state.facet(spellchecked))),
+          spellcheck,
           EditorView.lineWrapping,
           theme
         ]
@@ -604,6 +608,8 @@ class CellEditor {
     const readOnly = this.main.state.readOnly;
     const effects: StateEffect<unknown>[] = [];
     if (state.readOnly !== readOnly) effects.push(cellMode.reconfigure(EditorState.readOnly.of(readOnly)));
+    const checked = this.main.state.facet(spellchecked);
+    if (state.facet(spellchecked) !== checked) effects.push(cellSpellcheck.reconfigure(spellchecked.of(checked)));
     // The looks come from the core, which may change them without an edit,
     // as when the host's checkers find something.
     const drawn = JSON.stringify(this.cell.decorations);

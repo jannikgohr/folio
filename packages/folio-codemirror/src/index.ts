@@ -6,7 +6,15 @@
  * text, takes input, moves the caret and applies what the core answers.
  * Nothing here changes the document on its own.
  */
-import { Compartment, EditorSelection, EditorState, Facet, Prec, type Extension } from '@codemirror/state';
+import {
+  Compartment,
+  EditorSelection,
+  EditorState,
+  Facet,
+  Prec,
+  type Extension,
+  type StateEffect
+} from '@codemirror/state';
 import { Decoration, EditorView, keymap, ViewPlugin, WidgetType } from '@codemirror/view';
 import { codeTheme, codeTools } from './code';
 import { commands, editKeys, fixedKeys, runCore } from './commands';
@@ -15,7 +23,7 @@ import { type FolioHost, withDefaults } from './host';
 import { defaultSurfaces, surfaceTheme } from './defaults';
 import { files } from './files';
 import { handles } from './handles';
-import { looks, redraw, spellcheck, theme } from './looks';
+import { looks, redraw, spellcheck, spellchecked, theme } from './looks';
 import { checks } from './checks';
 import { menus, menuTheme, passKey } from './menus';
 import { presence } from './presence';
@@ -270,9 +278,6 @@ export interface FolioOptions extends FolioFeatures {
   hostKeys?: boolean;
   /** Text shown while the note is empty. */
   placeholder?: string;
-  /** Let the browser check the spelling of prose, as where the host has
-   *  no checkers of its own. Fixed for the life of the editor. */
-  spellcheck?: boolean;
 }
 
 const coreOf = Facet.define<FolioCore, FolioCore | undefined>({ combine: (cores) => cores[0] });
@@ -280,10 +285,14 @@ const coreOf = Facet.define<FolioCore, FolioCore | undefined>({ combine: (cores)
 /** Switch features of the editor in `view` and draw it again. What
  *  `features` leaves out stays as it is. */
 export function configure(view: EditorView, features: FolioFeatures) {
-  const { math, mermaid, autoPair, callouts } = features;
+  const { math, mermaid, autoPair, callouts, spellcheck } = features;
   view.state.facet(coreOf)?.configure({ math, mermaid, autoPair, callouts });
-  view.dispatch({ effects: [redraw.of(null), reconfigured.of(null)] });
+  const effects: StateEffect<unknown>[] = [redraw.of(null), reconfigured.of(null)];
+  if (spellcheck !== undefined) effects.push(spellcheckMode.reconfigure(spellchecked.of(spellcheck)));
+  view.dispatch({ effects });
 }
+
+const spellcheckMode = new Compartment();
 
 /** The extensions that make a CodeMirror editor show and edit `core`. */
 export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
@@ -310,7 +319,8 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
     options.placeholder ? placeholder(core, options.placeholder) : [],
     looks(core, host, undefined, code.tools),
     checks(core, options.host ?? {}),
-    options.spellcheck ? spellcheck : [],
+    spellcheckMode.of(spellchecked.of(options.spellcheck ?? false)),
+    spellcheck,
     code.picker,
     widgets(core, host, {
       core,
@@ -318,7 +328,6 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
       surfaces,
       passKey,
       hostKeys: options.hostKeys ?? false,
-      spellcheck: options.spellcheck ?? false,
       sizing: options.tableSizing ?? 'content',
       width: options.tableWidth ?? 'grow'
     }),
