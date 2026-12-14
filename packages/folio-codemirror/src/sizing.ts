@@ -568,6 +568,10 @@ export const sizingTheme = EditorView.baseTheme({
   // controls stand, so it does not cut them off.
   '.cm-folio-table-wrap.cm-folio-table-sized': { position: 'relative', overflow: 'visible', paddingLeft: '0' },
   '.cm-folio-table-wrap.cm-folio-table-sized.cm-folio-quoted': { paddingLeft: indent },
+  // In a callout the gutter stays inside the box, in front of the table.
+  '.cm-folio-table-wrap.cm-folio-table-sized.cm-folio-quoted.cm-folio-callout': {
+    paddingLeft: `calc(${indent} - 24px)`
+  },
   '.cm-folio-table-wrap.cm-folio-table-sized:not(.cm-folio-callout-first)': { paddingTop: '0' },
   '.cm-folio-table-wrap.cm-folio-table-sized:not(.cm-folio-callout-last)': { paddingBottom: '0' },
   '.cm-folio-table-frame': { position: 'relative' },
