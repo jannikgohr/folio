@@ -604,7 +604,8 @@ fn a_block_moves_next_to_another() {
         let mut editor = load(start);
         let find = |editor: &folio_editor::Editor, text: &str| {
             let tree = editor.doc().tree();
-            tree.iter().find(|node| node.text.plain_text() == text).map(|node| node.id.clone()).unwrap()
+            let found = tree.iter().find(|node| node.text.plain_text().starts_with(text));
+            found.map(|node| node.id.clone()).unwrap()
         };
         let (block, target) = (find(&editor, block), find(&editor, target));
         let can = editor.can_move_block_to(&block, &target, after);
@@ -635,6 +636,28 @@ fn a_block_moves_next_to_another() {
     assert_eq!(run(TABLE, "y", "b", false), (true, "x‸\n\ny\n\n| a | b |\n| --- | --- |".to_owned()));
     assert_eq!(run(TABLE, "x", "a", true), (true, "| a | b |\n| --- | --- |\n\nx‸\n\ny".to_owned()));
     assert_eq!(run(TABLE, "a", "y", true), (false, TABLE.to_owned()));
+
+    // A handle on the first line of a quote or a callout moves all of it.
+    const NOTE: &str = "Intro paragraph.|\n\n> Quote line one\n> quote line two\n\n> [!note] Callout\n> body\n\n- parent\n  - child a\n  - child b\n- second\n\nEnd paragraph.";
+    assert_eq!(
+        run(NOTE, "Quote line one", "End paragraph.", true),
+        (true, "Intro paragraph.|\n\n> [!note] Callout\n> body\n\n- parent\n  - child a\n  - child b\n- second\n\nEnd paragraph.\n\n> Quote line one\n> quote line two".to_owned())
+    );
+    assert_eq!(
+        run(NOTE, "[!note] Callout", "End paragraph.", true),
+        (true, "Intro paragraph.|\n\n> Quote line one\n> quote line two\n\n- parent\n  - child a\n  - child b\n- second\n\nEnd paragraph.\n\n> [!note] Callout\n> body".to_owned())
+    );
+    // Next to the first line of a quote means next to the quote.
+    assert_eq!(
+        run(NOTE, "End paragraph.", "Quote line one", false),
+        (true, "Intro paragraph.|\n\nEnd paragraph.\n\n> Quote line one\n> quote line two\n\n> [!note] Callout\n> body\n\n- parent\n  - child a\n  - child b\n- second".to_owned())
+    );
+    // A later paragraph moves on its own, and the quote keeps its first.
+    const QUOTE: &str = "x|\n\n> a\n>\n> b\n>\n> > c\n\ny";
+    assert_eq!(run(QUOTE, "b", "y", true), (true, "x|\n\n> a\n>\n> > c\n\ny\n\nb".to_owned()));
+    assert_eq!(run(QUOTE, "y", "a", true), (false, QUOTE.to_owned()));
+    assert_eq!(run(QUOTE, "c", "x", false), (true, "> c\n\nx|\n\n> a\n>\n> b\n\ny".to_owned()));
+    assert_eq!(run(QUOTE, "x", "c", true), (true, "> a\n>\n> b\n>\n> > c\n>\n> x|\n\ny".to_owned()));
 
     // One step for undo.
     let mut editor = load(DOC);

@@ -33,7 +33,7 @@ The core owns these keys, so the web editor and the native one share them. Ctrl 
 - Ctrl+F opens the find bar. Enter and Shift+Enter walk the matches, Tab goes to the replacement, Enter there replaces, Ctrl+Enter replaces all, Escape closes.
 - `[[` and `@` offer the links and mentions the host gives. `/` at the start of a block offers what the block can become: a heading, a list, a quote, a code block, a divider or a table.
 - `$x^2$` is a formula in a line, and `$$` and Enter start a math block, both written in LaTeX.
-- Tab and Shift+Tab move a list item in and out, Ctrl+Up and Ctrl+Down move a block. The block under the pointer shows a handle on its left. Drag it to move the block, with what is below it, to another place.
+- Tab and Shift+Tab move a list item in and out, Ctrl+Up and Ctrl+Down move a block. The block under the pointer shows a handle on its left. Drag it to move the block, with what is below it, to another place. The handle on a quote's or callout's first line moves the whole quote.
 - Three backticks and Enter start a code block. Ctrl+Enter, a third Enter at its end, or Down on its last line leave it. Ctrl+Shift+Enter, or Up on the first line of a code block that opens the document, starts a paragraph above. A table is left the same way: Ctrl+Enter or Down in its last row at the end of the document, Ctrl+Shift+Enter or Up in its first row at the start. Ctrl+Enter at the end of a quote leaves it.
 - A table shows handles at its rows and columns, and a click on one opens a menu to insert, move, align and delete. Delete or Backspace in an empty line in front of a table or a code block takes the line away. Backspace or Delete in a table without text removes the table.
 

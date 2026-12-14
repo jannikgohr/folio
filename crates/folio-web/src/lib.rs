@@ -1059,14 +1059,13 @@ impl Session {
         self.finish(done)
     }
 
-    /// The block a handle at a place moves: the block of its line, or the
-    /// table of a cell.
+    /// The block a handle at a place moves: the block of its line, the
+    /// table of a cell, or the quote whose first line it is.
     fn movable(&self, at: usize) -> Option<BlockId> {
         if self.read_only {
             return None;
         }
-        let line = self.block_at(at)?;
-        Some(line.info.cell.as_ref().map_or(&line.block, |cell| &cell.table).clone())
+        self.editor.handled_block(&self.block_at(at)?.block)
     }
 
     /// Where the block with a handle at a place runs in the view's text,
@@ -1776,6 +1775,12 @@ mod tests {
         assert_eq!(session.markdown(), "c\n\n- a\n  - b\n\n| x |\n| --- |\n| y |\n");
         session.select_block(0).unwrap();
         assert_eq!(session.copy(), "c");
+
+        // The first line of a quote moves the quote, a later one itself.
+        let session = Session::open("> q\n>\n> r\n\ns");
+        assert_eq!(session.text(), "q\nr\ns");
+        assert_eq!(session.handle(0), Some(MatchView { from: 0, to: 3 }));
+        assert_eq!(session.handle(2), Some(MatchView { from: 2, to: 3 }));
     }
 
     #[test]
