@@ -9,7 +9,7 @@ import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
 import { type FolioCore, reconfigured } from './core';
 import type { FolioHost } from './host';
 import { Diagram, Formula, inner, spellchecked } from './looks';
-import { cellsOf, redrawTables, type TableContext, TableWidget } from './tables';
+import { cellsOf, holdPresses, redrawTables, type TableContext, TableWidget } from './tables';
 
 function blockWidgets(
   core: FolioCore,
@@ -62,5 +62,5 @@ export function widgets(core: FolioCore, host: Required<FolioHost>, tables: Tabl
     },
     provide: (field) => EditorView.decorations.from(field)
   });
-  return [field, redrawTables];
+  return [field, redrawTables, holdPresses];
 }

@@ -2,8 +2,9 @@ import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FolioEditor } from '../wasm/folio_web.js';
 import { applyAnswer } from './core';
-import { seedUpdate } from './index';
+import { redraw, seedUpdate } from './index';
 import {
+  cellEditor,
   documents,
   dropPending,
   expectInStep,
@@ -11,6 +12,7 @@ import {
   Outbox,
   replicaOf,
   type Side,
+  settled,
   type Step,
   steps,
   take,
@@ -139,6 +141,24 @@ describe('the view and the core', { timeout: 30 * 60_000 }, () => {
     expectQuiet(right);
     expect(left.core.markdown()).toBe('# Note\n\nkept by a peer\n\nnew\n');
     expect(right.core.markdown()).toBe(left.core.markdown());
+  });
+
+  it('draw an open cell again only once it shows what a peer typed into it', async () => {
+    const left = open(new FolioEditor('| a | b |\n|-|-|\n| c | d |'));
+    const right = replicaOf(left);
+    sides.push(right);
+    const outbox = new Outbox(left);
+    applyAnswer(right.view, right.core.select(1, 1));
+    await settled();
+    expect(cellEditor(right.view)).not.toBeNull();
+    type(left.view, 'xyz', 0, 0);
+    outbox.collect();
+    // Something the looks depend on arrives, such as a language, just
+    // before the update.
+    right.view.dispatch({ effects: redraw.of(null) });
+    await outbox.deliver(right, 0);
+    expectQuiet(right);
+    expect(cellEditor(right.view)!.state.doc.toString()).toBe('xyza');
   });
 
   it('show a note seeded twice on a replica once', async () => {

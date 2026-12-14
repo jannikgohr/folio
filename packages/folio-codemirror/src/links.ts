@@ -77,6 +77,7 @@ function holdStill(view: EditorView, down: MouseEvent, from: number): MouseSelec
     },
     update(update) {
       start = start.map(update.changes);
+      from = update.changes.mapPos(from);
       return false;
     }
   };
