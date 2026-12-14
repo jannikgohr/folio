@@ -261,9 +261,9 @@ function extend(sizer: Sizer, by: number) {
     const text = view.contentDOM.getBoundingClientRect();
     const style = getComputedStyle(view.contentDOM);
     const scroller = view.scrollDOM.getBoundingClientRect();
-    const edge = 8;
-    const start = scroller.left + view.scrollDOM.clientLeft + edge;
-    const end = scroller.left + view.scrollDOM.clientLeft + view.scrollDOM.clientWidth - edge;
+    // The block handle stands left of the table.
+    const start = scroller.left + view.scrollDOM.clientLeft + 24;
+    const end = scroller.left + view.scrollDOM.clientLeft + view.scrollDOM.clientWidth - 8;
     const reach = {
       left: Math.max(0, text.left + parseFloat(style.paddingLeft) - start),
       right: Math.max(0, end - (text.right - parseFloat(style.paddingRight)))
@@ -544,7 +544,9 @@ export const sizingTheme = EditorView.baseTheme({
     zIndex: '15',
     display: 'flex',
     flexDirection: 'column',
-    padding: '0',
+    // The close button has a strip of its own above the scroller, so the
+    // scrollbars and the scrolled table stay clear of it.
+    padding: '28px 0 0',
     overflow: 'hidden',
     background: 'var(--folio-surface, #fff)',
     borderRadius: '8px',
@@ -562,8 +564,8 @@ export const sizingTheme = EditorView.baseTheme({
   // A dialog's close button in the corner, without the frame of the
   // table's controls.
   '.cm-folio-table-open .cm-folio-table-room': {
-    top: '2px',
-    right: '2px',
+    top: '3px',
+    right: '3px',
     width: '22px',
     height: '22px',
     border: 'none',

@@ -64,7 +64,9 @@ class Handles {
         const start = view.coordsAtPos(block.from, 1) ?? view.coordsAtPos(block.from, -1);
         const frame = view.dom.getBoundingClientRect();
         const line = view.lineBlockAt(block.from);
-        const left = textLeft(view);
+        // A block that reaches left of the text, like a widened table,
+        // takes its handle with it.
+        const left = Math.min(textLeft(view), start?.left ?? Infinity);
         return start && { top: start.top - frame.top, height: Math.min(start.bottom - start.top, line.height), left: left - frame.left };
       },
       write: (place) => {
