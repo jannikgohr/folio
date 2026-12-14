@@ -727,6 +727,35 @@ fn a_drop_chooses_its_depth() {
         run(NOTE, "End paragraph.", "child a", false),
         [some("- parent\n\n  End paragraph.\n\n  - child a\n  - child b\n- second")]
     );
+
+    // In front of a quote: into it at its start, or in front of it, from
+    // either side of the gap.
+    const QUOTE: &str = "Intro paragraph.|\n\n> Quote line one\n> quote line two\n\nEnd paragraph.";
+    let into_quote = [
+        Some("Intro paragraph.|\n\n> End paragraph.\n>\n> Quote line one\n> quote line two".to_owned()),
+        Some("Intro paragraph.|\n\nEnd paragraph.\n\n> Quote line one\n> quote line two".to_owned()),
+    ];
+    assert_eq!(run(QUOTE, "End paragraph.", "Quote line one", false), into_quote);
+    assert_eq!(run(QUOTE, "End paragraph.", "Intro paragraph.", true), into_quote);
+    // Into each quote that starts there, the innermost first.
+    assert_eq!(
+        run("x|\n\n> > a\n\ny", "y", "a", false),
+        [
+            Some("x|\n\n> > y\n> >\n> > a".to_owned()),
+            Some("x|\n\n> y\n>\n> > a".to_owned()),
+            Some("x|\n\ny\n\n> > a".to_owned()),
+        ]
+    );
+    // A callout's first line stays first, so nothing goes in front of it,
+    // but a quote around a callout takes the block.
+    assert_eq!(
+        run("x|\n\n> [!note] T\n> body\n\ny", "y", "[!note]", false),
+        [Some("x|\n\ny\n\n> [!note] T\n> body".to_owned())]
+    );
+    assert_eq!(
+        run("x|\n\n> > [!note] T\n\ny", "y", "[!note]", false),
+        [Some("x|\n\n> y\n>\n> > [!note] T".to_owned()), Some("x|\n\ny\n\n> > [!note] T".to_owned())]
+    );
 }
 
 /// The add button next to a block handle puts a paragraph behind the
