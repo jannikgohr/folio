@@ -158,7 +158,7 @@ A selection across blocks is deleted by joining the end of the last block to the
 
 Markdown typed at the start of a paragraph changes the block: `# ` to `###### ` make a heading, `- `, `* ` and `+ ` a list item, `1. ` a numbered item, `> ` a quote. `[ ] ` at the start of a list item makes it a task. A paragraph that says ` ```rust ` becomes a code block on Enter, and a line of cells such as `| a | b |` becomes a table with that head. The typed characters are their own undo group, so one undo brings them back as text.
 
-A mark toggle turns the mark on over the selection, or off when all of it has the mark. Blanks at both ends of the selection keep their marks as they are, so the result can be written with Markdown markers. At a caret it writes the pair of markers around the caret, so what is typed next has the mark. The same key again takes an empty pair away.
+A mark toggle turns the mark on over the selection, or off when all of it has the mark. Blanks at both ends of the selection keep their marks as they are, so the result can be written with Markdown markers. At a caret it writes the pair of markers around the caret, so what is typed next has the mark. Blanks typed into an empty pair go in front of it, since a marker with a blank behind it does not open. The same key again takes an empty pair away.
 
 Find and replace looks in the content, not in the Markdown. Markers never match, and a word that is half bold is one word. A match stays inside one block and does not cross an atom. Replacing all matches is one step for undo.
 

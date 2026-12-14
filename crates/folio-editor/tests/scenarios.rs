@@ -272,6 +272,11 @@ fn a_mark_at_a_caret_is_a_pair_of_markers() {
         ("a |", &[Bold, Type("b")], "a **b|**"),
         ("a |", &[Bold, Bold], "a |"),
         ("a |", &[Code, Type("x")], "a `x|`"),
+        // A blank right behind the opening marker would keep it from
+        // opening, so the blank goes in front of the pair.
+        ("a|", &[Italic, Type(" b")], "a *b|*"),
+        ("a|", &[Bold, Type("  b")], "a  **b|**"),
+        ("**a**| c", &[Italic, Type(" b")], "**a** *b|* c"),
         // Inside bold text the key does nothing.
         ("**a|b**", &[Bold], "**a|b**"),
         ("```\n|\n```", &[Bold], "```\n|\n```"),
