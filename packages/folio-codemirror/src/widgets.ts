@@ -18,11 +18,12 @@ function blockWidgets(
   state: EditorState
 ) {
   const ranges: Range<Decoration>[] = [];
+  let index = 0;
   for (const widget of core.widgets()) {
     const { callout } = widget;
     if (widget.kind === 'table') {
       const cells = cellsOf(core, state, widget.from, widget.to);
-      const table = new TableWidget(cells, widget.to - widget.from, tables, callout);
+      const table = new TableWidget(cells, widget.to - widget.from, tables, index++, callout);
       ranges.push(Decoration.replace({ widget: table, block: true }).range(widget.from, widget.to));
       continue;
     }

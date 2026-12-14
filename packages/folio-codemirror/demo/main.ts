@@ -1,7 +1,14 @@
 // The Folio web demo: a note in the editor, and a second copy of it that
 // shares every change and shows where the other caret is, the way two
 // people in one note would.
-import { createFolio, type Folio, type FolioHost, type TableRoom, type TableSizing } from '../src/index';
+import {
+  createFolio,
+  type Folio,
+  type FolioHost,
+  type TableLayout,
+  type TableSizing,
+  type TableWidth
+} from '../src/index';
 import sample from './sample.md?raw';
 import { aboveKeyboard, toolbar } from './toolbar';
 
@@ -45,8 +52,31 @@ const people = ['ada', 'grace', 'linus', 'margaret'];
  *  as long as the page. */
 const assets = new Map<string, string>();
 
-/** A host with a few notes for `[[`, a few people for `@`, and pictures
- *  kept in memory. */
+/** Where the browser keeps how the user laid out the demo note's tables.
+ *  Storage can be missing or full, and then a layout lasts as long as the
+ *  page. */
+const tableKey = (index: number) => `folio-demo-table-${large ? 'large' : 'sample'}-${index}`;
+
+function loadTable(index: number): TableLayout | undefined {
+  try {
+    const layout = JSON.parse(localStorage.getItem(tableKey(index)) ?? 'null');
+    return Array.isArray(layout?.widths) && Array.isArray(layout?.shares) ? layout : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function saveTable(index: number, layout: TableLayout | undefined) {
+  try {
+    if (layout) localStorage.setItem(tableKey(index), JSON.stringify(layout));
+    else localStorage.removeItem(tableKey(index));
+  } catch {
+    // Nothing to keep it in.
+  }
+}
+
+/** A host with a few notes for `[[`, a few people for `@`, pictures kept
+ *  in memory and table layouts kept in the browser. */
 function hostFor(presence: (selection: Uint8Array | undefined) => void): FolioHost {
   return {
     complete(kind, query) {
@@ -69,7 +99,9 @@ function hostFor(presence: (selection: Uint8Array | undefined) => void): FolioHo
     imageUrl(src) {
       return assets.get(src) ?? (/^(https?|data|blob):/.test(src) ? src : undefined);
     },
-    presence
+    presence,
+    loadTable,
+    saveTable
   };
 }
 
@@ -77,9 +109,8 @@ const query = new URLSearchParams(location.search);
 const large = query.has('large');
 const single = query.has('single');
 const sizings = ['auto', 'sheet', 'document', 'content'];
-const tableSizing = (sizings.includes(query.get('tables') ?? '') ? query.get('tables') : 'auto') as TableSizing;
-const rooms = ['none', 'auto', 'toggle', 'focus'];
-const tableRoom = (rooms.includes(query.get('room') ?? '') ? query.get('room') : 'none') as TableRoom;
+const tableSizing = (sizings.includes(query.get('tables') ?? '') ? query.get('tables') : 'content') as TableSizing;
+const tableWidth = (query.get('width') === 'fit' ? 'fit' : 'grow') as TableWidth;
 /** On a touch screen the toolbar stands above the keyboard, and selected
  *  text gets the system's menu to copy and paste instead of the editor's
  *  toolbar. */
@@ -99,7 +130,7 @@ async function main() {
 
   for (const [id, name, value] of [
     ['sizing', 'tables', tableSizing],
-    ['room', 'room', tableRoom]
+    ['width', 'width', tableWidth]
   ]) {
     const picker = document.getElementById(id) as HTMLSelectElement;
     picker.value = value;
@@ -109,7 +140,7 @@ async function main() {
     });
   }
   // The browser's own table layout has no room to give.
-  (document.getElementById('room') as HTMLSelectElement).disabled = tableSizing === 'auto';
+  (document.getElementById('width') as HTMLSelectElement).disabled = tableSizing === 'auto';
 
   document.body.classList.toggle('touch', touch);
   const bar = document.getElementById('bar')!;
@@ -122,7 +153,7 @@ async function main() {
       parent: document.getElementById(id)!,
       markdown: index === 0 ? (large ? largeNote() : sample + bigTable()) : undefined,
       tableSizing,
-      tableRoom,
+      tableWidth,
       check: !large,
       surfaces: { commands },
       selectionToolbar: !touch,

@@ -18,7 +18,7 @@ import {
 import type { FolioHost } from './host';
 import { icon, tableIcons } from './icons';
 import { looks, paintCallout, theme, uncheck, unchecked } from './looks';
-import { clip, prepare, release, resize, type TableRoom, type TableSizing } from './sizing';
+import { clip, prepare, release, resize, type TableSizing, type TableWidth } from './sizing';
 import { type FolioSurfaces, subViews, type TableMenuActions } from './surface';
 
 /** Marks a change of a cell's editor that comes from the main editor. */
@@ -41,7 +41,7 @@ export interface TableContext {
   host: Required<FolioHost>;
   surfaces: FolioSurfaces;
   sizing: TableSizing;
-  room: TableRoom;
+  width: TableWidth;
   /** Hooks for the main editor's keys that a cell's editor passes on,
    *  such as those of an open completion menu. */
   passKey(main: EditorView, key: string): boolean;
@@ -90,10 +90,12 @@ export class TableWidget extends WidgetType {
     readonly cells: TableCell[],
     readonly length: number,
     readonly context: TableContext,
+    /** The table's place among the note's tables, from 0. */
+    readonly index: number,
     readonly callout?: CoreCallout
   ) {
     super();
-    this.key = JSON.stringify([cells, callout]) + length;
+    this.key = JSON.stringify([cells, callout, index]) + length;
     this.rows = Math.max(0, ...cells.map((cell) => cell.row + 1));
     this.columns = Math.max(0, ...cells.map((cell) => cell.column + 1));
   }
@@ -124,9 +126,10 @@ export class TableWidget extends WidgetType {
     }
     // The DOM outlives this widget when an update reuses it.
     wrap.addEventListener('mousedown', (event) => mounted.get(wrap)?.widget.press(view, wrap, event));
-    prepare(view, wrap, table, this.columns, this.context.sizing, this.context.room, () =>
-      wrap.isConnected ? mounted.get(wrap)?.widget.edges(view, wrap) : undefined
-    );
+    prepare(view, wrap, table, this.columns, this.context, () => {
+      const widget = mounted.get(wrap)?.widget;
+      return wrap.isConnected && widget ? { ...widget.edges(view, wrap), index: widget.index } : undefined;
+    });
     this.fill(view, wrap, state);
     paintCallout(wrap, this.callout);
     return wrap;

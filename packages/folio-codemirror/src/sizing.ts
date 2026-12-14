@@ -1,11 +1,9 @@
 /**
  * How a table sizes its columns, the handles that resize them, and how a
- * table gets more room than the text column. A prototype: each way
- * follows another kind of editor.
+ * table gets more room than the text column.
  *
  * Sizing:
- * - `auto`: the browser's table layout, as before. None of the rest
- *   applies to it.
+ * - `auto`: the browser's table layout. None of the rest applies to it.
  * - `sheet`: a spreadsheet's. Columns fit their content between 64 and
  *   320 pixels, a cell keeps to one line and cuts its text off, and the
  *   cell being edited spreads over its neighbors.
@@ -13,44 +11,56 @@
  *   as its room, columns share that width by their content, and a border
  *   moves between the two columns next to it.
  * - `content`: a column is as wide as its content up to 360 pixels, and
- *   longer text wraps. A small table stays small and a big one scrolls.
+ *   longer text wraps. A small table stays small.
  *
- * Dragging the border at a column's right sets its width, and a double
- * click gives it back to the automatic sizing.
+ * Width, for when the host keeps text to a readable width:
+ * - `grow`: a table wider than the text column grows into the margins on
+ *   both sides as far as it needs, up to the editor's width.
+ * - `fit`: a table is as wide as the text column, and its columns share
+ *   that width the way `document` shares it.
  *
- * Room, for when the host keeps text to a readable width:
- * - `none`: a table keeps to the text column and scrolls.
- * - `auto`: a table that does not fit the text column grows into the
- *   margins on both sides as far as it needs, up to the editor's width.
- * - `toggle`: a button gives one table the editor's whole width, and
- *   takes it back.
- * - `focus`: a button opens the table over the page, and Escape, the
- *   button or a click beside it closes it.
+ * Each table has a button that switches it between the two, and one that
+ * opens it over the page. Escape, the button or a click beside it closes
+ * it. Dragging the border at a column's right sets its width, and a
+ * double click gives it back to the automatic sizing.
  */
-import { type EditorState, StateEffect, StateField } from '@codemirror/state';
+import { StateEffect, StateField } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { icon } from './icons';
+import type { FolioHost } from './host';
+import { icon as draw } from './icons';
 
 export type TableSizing = 'auto' | 'sheet' | 'document' | 'content';
-export type TableRoom = 'none' | 'auto' | 'toggle' | 'focus';
+export type TableWidth = 'grow' | 'fit';
 
-/** What the user set on one table. `widths` holds pixels, or in
- *  `document` shares of the table's width, and `null` for a column that
- *  sizes itself. */
-interface Settings {
+/** How the user laid out one table, for the host to keep. `widths` holds
+ *  pixels and `shares` parts of the table's width, with `null` for a
+ *  column that sizes itself. A table uses `shares` while it shares its
+ *  room by content, and `widths` otherwise. `fit` is unset while the
+ *  table follows the editor's width setting. */
+export interface TableLayout {
   widths: (number | null)[];
-  wide: boolean;
+  shares: (number | null)[];
+  fit?: boolean;
+}
+
+interface Settings extends TableLayout {
   open: boolean;
 }
 
-const unset: Settings = { widths: [], wide: false, open: false };
+const unset: Settings = { widths: [], shares: [], open: false };
+
+interface Edges {
+  from: number;
+  to: number;
+  /** The table's place among the note's tables, from 0. */
+  index: number;
+}
 
 const setTable = StateEffect.define<{ from: number; to: number; settings: Settings }>({
   map: (value, changes) => ({ ...value, from: changes.mapPos(value.from, 1), to: changes.mapPos(value.to, -1) })
 });
 
-/** What the user set on tables, by where each starts. It lasts as long as
- *  the view: Markdown has no place for it. */
+/** What the user set on tables in this view, by where each starts. */
 export const tableSettings = StateField.define<ReadonlyMap<number, Settings>>({
   create: () => new Map(),
   update(value, tr) {
@@ -69,16 +79,22 @@ export const tableSettings = StateField.define<ReadonlyMap<number, Settings>>({
   }
 });
 
-function stored(state: EditorState, from: number, to: number): Settings {
-  for (const [at, settings] of state.field(tableSettings, false) ?? []) {
+/** What the user set on a table in this view, or else what the host kept
+ *  from an earlier time. */
+function stored({ view, host }: Sizer, { from, to, index }: Edges): Settings {
+  for (const [at, settings] of view.state.field(tableSettings, false) ?? []) {
     if (at >= from && at < to) return settings;
   }
-  return unset;
+  const kept = host.loadTable(index);
+  if (!kept) return unset;
+  return { widths: kept.widths ?? [], shares: kept.shares ?? [], fit: kept.fit, open: false };
 }
 
 interface Sizer {
   sizing: Exclude<TableSizing, 'auto'>;
-  room: TableRoom;
+  /** Whether a table the user did not switch fits the text column. */
+  fit: boolean;
+  host: Required<FolioHost>;
   view: EditorView;
   /** The widget's DOM, in the text column. */
   wrap: HTMLElement;
@@ -90,8 +106,11 @@ interface Sizer {
   cols: HTMLTableColElement[];
   layer: HTMLElement;
   handles: HTMLElement[];
-  button?: HTMLButtonElement;
-  edges(): { from: number; to: number } | undefined;
+  fitButton: HTMLButtonElement;
+  openButton: HTMLButtonElement;
+  edges(): Edges | undefined;
+  /** Whether the columns share the table's room, as last laid out. */
+  share: boolean;
   pending: boolean;
   /** A drag sets the widths, and sizing again would undo it. */
   dragging: boolean;
@@ -104,16 +123,16 @@ const sizers = new WeakMap<HTMLElement, Sizer>();
 
 const narrowest = 48;
 
-/** Give a new table's DOM its columns, resize handles and room button. */
+/** Give a new table's DOM its columns, resize handles and buttons. */
 export function prepare(
   view: EditorView,
   wrap: HTMLElement,
   table: HTMLTableElement,
   columns: number,
-  sizing: TableSizing,
-  room: TableRoom,
-  edges: () => { from: number; to: number } | undefined
+  context: { sizing: TableSizing; width: TableWidth; host: Required<FolioHost> },
+  edges: () => Edges | undefined
 ) {
+  const { sizing, width, host } = context;
   if (sizing === 'auto') return;
   wrap.classList.add('cm-folio-table-sized', `cm-folio-table-${sizing}`);
   const group = document.createElement('colgroup');
@@ -126,8 +145,18 @@ export function prepare(
   const layer = document.createElement('div');
   layer.className = 'cm-folio-table-handles';
   scroller.append(table, layer);
-  frame.appendChild(scroller);
+  const buttons = document.createElement('div');
+  buttons.className = 'cm-folio-table-buttons';
+  frame.append(scroller, buttons);
   wrap.appendChild(frame);
+  const button = (name: string, action: () => void) => {
+    const element = buttons.appendChild(document.createElement('button'));
+    element.type = 'button';
+    element.className = `cm-folio-table-room cm-folio-table-${name}`;
+    element.addEventListener('mousedown', (event) => event.preventDefault());
+    element.addEventListener('click', action);
+    return element;
+  };
   // The room a table gets changes after it is drawn, such as when a font
   // loads, a pane opens next to the editor or the text gets narrower.
   const observer = new ResizeObserver((entries) => {
@@ -137,7 +166,8 @@ export function prepare(
   });
   const sizer: Sizer = {
     sizing,
-    room,
+    fit: width === 'fit',
+    host,
     view,
     wrap,
     frame,
@@ -146,7 +176,10 @@ export function prepare(
     cols,
     layer,
     handles: [],
+    fitButton: button('fit', () => store(sizer, (settings) => (settings.fit = !(settings.fit ?? sizer.fit)))),
+    openButton: button('open', () => store(sizer, (settings) => (settings.open = !settings.open))),
     edges,
+    share: false,
     pending: false,
     dragging: false,
     observer,
@@ -154,10 +187,8 @@ export function prepare(
   };
   observer.observe(wrap);
   observer.observe(table);
-  if (room !== 'none') observer.observe(view.contentDOM);
-  // A word processor's table has no border to drag at its right edge.
-  const count = sizing === 'document' ? columns - 1 : columns;
-  for (let column = 0; column < count; column++) {
+  observer.observe(view.contentDOM);
+  for (let column = 0; column < columns; column++) {
     const handle = document.createElement('div');
     handle.className = 'cm-folio-table-resize';
     handle.title = 'Drag to resize, double-click to fit';
@@ -167,30 +198,18 @@ export function prepare(
     layer.appendChild(handle);
     sizer.handles.push(handle);
   }
-  if (room === 'toggle' || room === 'focus') {
-    const key = room === 'toggle' ? 'wide' : 'open';
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'cm-folio-table-room';
-    button.addEventListener('mousedown', (event) => event.preventDefault());
-    button.addEventListener('click', () => store(sizer, (settings) => (settings[key] = !settings[key])));
-    frame.appendChild(button);
-    sizer.button = button;
-  }
-  if (room === 'focus') {
-    const backdrop = document.createElement('div');
-    backdrop.className = 'cm-folio-table-backdrop';
-    backdrop.addEventListener('mousedown', (event) => {
-      event.preventDefault();
-      store(sizer, (settings) => (settings.open = false));
-    });
-    wrap.appendChild(backdrop);
-    frame.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || !wrap.classList.contains('cm-folio-table-open')) return;
-      event.preventDefault();
-      store(sizer, (settings) => (settings.open = false));
-    });
-  }
+  const backdrop = document.createElement('div');
+  backdrop.className = 'cm-folio-table-backdrop';
+  backdrop.addEventListener('mousedown', (event) => {
+    event.preventDefault();
+    store(sizer, (settings) => (settings.open = false));
+  });
+  wrap.appendChild(backdrop);
+  frame.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || !wrap.classList.contains('cm-folio-table-open')) return;
+    event.preventDefault();
+    store(sizer, (settings) => (settings.open = false));
+  });
   sizers.set(wrap, sizer);
 }
 
@@ -226,26 +245,29 @@ export function clip(nodes: Node[]): HTMLElement {
 function layout(sizer: Sizer) {
   const edges = sizer.edges();
   if (!edges) return;
-  const settings = stored(sizer.view.state, edges.from, edges.to);
+  const settings = stored(sizer, edges);
   sizer.column = sizer.view.contentDOM.clientWidth;
-  const open = sizer.room === 'focus' && settings.open;
+  const { open } = settings;
+  const fit = settings.fit ?? sizer.fit;
   show(sizer, open);
+  // An open table has all the room it needs, so it does not fit.
+  sizer.share = sizer.sizing === 'document' || (fit && !open);
+  // A table that shares its room has no border to drag at its right edge.
+  sizer.handles.at(-1)?.toggleAttribute('hidden', sizer.share);
   const content = measure(sizer);
-  const fixed = sizer.sizing === 'document' ? undefined : pixels(sizer.sizing, content, settings.widths);
+  const natural = sizer.sizing === 'document' ? content : pixels(sizer.sizing, content, settings.widths);
+  panel(sizer, open ? sum(natural) : undefined);
   // A table in a callout stays in the callout's box.
-  const inCallout = sizer.wrap.classList.contains('cm-folio-callout');
-  fit(sizer, open ? sum(fixed ?? content) : undefined);
-  if (open || inCallout || sizer.room === 'none' || sizer.room === 'focus') extend(sizer, 0);
-  else if (sizer.room === 'toggle') extend(sizer, settings.wide ? Infinity : 0);
+  if (open || fit || sizer.wrap.classList.contains('cm-folio-callout')) extend(sizer, 0);
   else {
     // The table's own width, with the scroller's padding, the borders and
     // the handle on its right edge.
-    const need = sum(fixed ?? content) + 32 - (sizer.wrap.getBoundingClientRect().width - margins(sizer));
-    extend(sizer, need <= 0 ? 0 : fixed ? need : Infinity);
+    const need = sum(natural) + 32 - (sizer.wrap.getBoundingClientRect().width - margins(sizer));
+    extend(sizer, need <= 0 ? 0 : sizer.share ? Infinity : need);
   }
-  apply(sizer, fixed ?? shares(sizer, content, settings.widths));
+  apply(sizer, sizer.share ? shares(sizer, natural, settings.shares) : natural);
   place(sizer);
-  label(sizer, settings);
+  label(sizer, open, fit);
 }
 
 function margins({ wrap }: Sizer) {
@@ -281,7 +303,7 @@ function extend(sizer: Sizer, by: number) {
 
 /** Make an open table's panel as wide as the table's content needs. The
  *  stylesheet keeps it inside the window. */
-function fit({ frame, scroller }: Sizer, table: number | undefined) {
+function panel({ frame, scroller }: Sizer, table: number | undefined) {
   if (table === undefined) {
     frame.style.width = '';
     return;
@@ -308,21 +330,19 @@ function lift(view: EditorView) {
   view.dom.classList.toggle('cm-folio-table-lifted', view.contentDOM.querySelector('.cm-folio-table-open') !== null);
 }
 
-function label({ button, room }: Sizer, settings: Settings) {
-  if (!button) return;
-  const [name, title] =
-    room === 'toggle'
-      ? settings.wide
-        ? ['fold-horizontal', 'Keep to the text width']
-        : ['unfold-horizontal', 'Use the full width']
-      : settings.open
-        ? ['x', 'Close']
-        : ['maximize-2', 'Open big'];
-  if (button.dataset.icon === name) return;
-  button.dataset.icon = name;
+function label({ fitButton, openButton }: Sizer, open: boolean, fit: boolean) {
+  if (fit) name(fitButton, 'unfold-horizontal', 'Size columns by their content');
+  else name(fitButton, 'fold-horizontal', 'Fit to the text width');
+  if (open) name(openButton, 'x', 'Close');
+  else name(openButton, 'maximize-2', 'Open big');
+}
+
+function name(button: HTMLButtonElement, icon: string, title: string) {
+  if (button.dataset.icon === icon) return;
+  button.dataset.icon = icon;
   button.title = title;
   button.setAttribute('aria-label', title);
-  button.replaceChildren(icon(name)!);
+  button.replaceChildren(draw(icon)!);
 }
 
 /** How wide each column's content is on one line. */
@@ -342,7 +362,7 @@ function room({ scroller }: Sizer) {
 
 const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
 
-function pixels(sizing: 'sheet' | 'content', content: number[], given: Settings['widths']): number[] {
+function pixels(sizing: 'sheet' | 'content', content: number[], given: TableLayout['widths']): number[] {
   if (sizing === 'sheet') return content.map((width, i) => given[i] ?? Math.min(Math.max(width, 64), 320));
   return content.map((width, i) => given[i] ?? Math.min(width, 360));
 }
@@ -352,7 +372,7 @@ function pixels(sizing: 'sheet' | 'content', content: number[], given: Settings[
  *  content. When it does not, a column narrower than an even share keeps
  *  its content's width, and the wider ones split what is left evenly, so
  *  short values stay on one line and long text wraps. */
-function shares(sizer: Sizer, content: number[], given: Settings['widths']): number[] {
+function shares(sizer: Sizer, content: number[], given: TableLayout['shares']): number[] {
   const width = room(sizer);
   const widths = content.map((_, i) => (given[i] == null ? NaN : given[i]! * width));
   const open = content.map((_, i) => i).filter((i) => Number.isNaN(widths[i]));
@@ -373,9 +393,9 @@ function shares(sizer: Sizer, content: number[], given: Settings['widths']): num
 }
 
 function apply(sizer: Sizer, widths: number[], width = room(sizer)) {
-  const { sizing, table, cols } = sizer;
+  const { table, cols } = sizer;
   const total = sum(widths);
-  const share = sizing === 'document' && total <= width + 1;
+  const share = sizer.share && total <= width + 1;
   cols.forEach((col, i) => (col.style.width = share ? `${(widths[i] / width) * 100}%` : `${widths[i]}px`));
   table.style.width = share ? '100%' : `${total}px`;
   table.style.minWidth = '0';
@@ -414,7 +434,7 @@ function drag(sizer: Sizer, column: number, event: PointerEvent) {
   const move = (event: PointerEvent) => {
     const by = event.clientX - x;
     widths = [...start];
-    if (sizer.sizing === 'document') {
+    if (sizer.share) {
       const pair = start[column] + start[column + 1];
       widths[column] = Math.min(Math.max(start[column] + by, narrowest), pair - narrowest);
       widths[column + 1] = pair - widths[column];
@@ -430,9 +450,9 @@ function drag(sizer: Sizer, column: number, event: PointerEvent) {
     sizer.wrap.classList.remove('cm-folio-table-resizing');
     handle.classList.remove('cm-folio-table-resize-active');
     if (widths === start) return;
-    const pair = sizer.sizing === 'document' ? [column, column + 1] : [column];
-    store(sizer, ({ widths: given }) => {
-      for (const i of pair) given[i] = sizer.sizing === 'document' ? widths[i] / width : widths[i];
+    store(sizer, (settings) => {
+      if (!sizer.share) settings.widths[column] = widths[column];
+      else for (const i of [column, column + 1]) settings.shares[i] = widths[i] / width;
     });
   };
   handle.addEventListener('pointermove', move);
@@ -441,19 +461,23 @@ function drag(sizer: Sizer, column: number, event: PointerEvent) {
 }
 
 function reset(sizer: Sizer, column: number) {
-  store(sizer, ({ widths }) => {
-    widths[column] = null;
-    if (sizer.sizing === 'document') widths[column + 1] = null;
+  store(sizer, (settings) => {
+    if (!sizer.share) settings.widths[column] = null;
+    else settings.shares[column] = settings.shares[column + 1] = null;
   });
 }
 
 function store(sizer: Sizer, change: (settings: Settings) => void) {
   const edges = sizer.edges();
   if (!edges) return;
-  const before = stored(sizer.view.state, edges.from, edges.to);
-  const settings = { ...before, widths: sizer.cols.map((_, i) => before.widths[i] ?? null) };
+  const before = stored(sizer, edges);
+  const fill = (values: (number | null)[]) => sizer.cols.map((_, i) => values[i] ?? null);
+  const settings: Settings = { ...before, widths: fill(before.widths), shares: fill(before.shares) };
   change(settings);
-  sizer.view.dispatch({ effects: setTable.of({ ...edges, settings }) });
+  sizer.view.dispatch({ effects: setTable.of({ from: edges.from, to: edges.to, settings }) });
+  const { widths, shares, fit } = settings;
+  const sized = [...widths, ...shares].some((value) => value !== null);
+  sizer.host.saveTable(edges.index, sized || fit !== undefined ? { widths, shares, fit } : undefined);
   layout(sizer);
 }
 
@@ -498,11 +522,8 @@ export const sizingTheme = EditorView.baseTheme({
   },
   '.cm-folio-table-resizing, .cm-folio-table-resizing *': { cursor: 'col-resize !important', userSelect: 'none' },
   '.cm-folio-cell-clip': { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  '.cm-folio-table-buttons': { position: 'absolute', top: '2px', right: '0', zIndex: '5', display: 'flex', gap: '2px' },
   '.cm-folio-table-room': {
-    position: 'absolute',
-    top: '2px',
-    right: '0',
-    zIndex: '5',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -563,9 +584,9 @@ export const sizingTheme = EditorView.baseTheme({
   },
   // A dialog's close button in the corner, without the frame of the
   // table's controls.
+  '.cm-folio-table-open .cm-folio-table-buttons': { top: '3px', right: '3px' },
+  '.cm-folio-table-open .cm-folio-table-fit': { display: 'none' },
   '.cm-folio-table-open .cm-folio-table-room': {
-    top: '3px',
-    right: '3px',
     width: '22px',
     height: '22px',
     border: 'none',
