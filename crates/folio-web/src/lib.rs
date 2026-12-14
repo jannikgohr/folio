@@ -209,6 +209,9 @@ fn collect(node: &folio_model::Node, ids: &mut Vec<BlockId>) {
 pub struct Session {
     editor: Editor,
     projection: Projection,
+    /// Local edits answer with no change. Updates from other replicas
+    /// still come in.
+    read_only: bool,
 }
 
 impl Session {
@@ -224,7 +227,22 @@ impl Session {
 
     fn with_editor(editor: Editor) -> Self {
         let projection = Projection::new(&editor, Unit::Utf16);
-        Session { editor, projection }
+        Session { editor, projection, read_only: false }
+    }
+
+    pub fn read_only(&self) -> bool {
+        self.read_only
+    }
+
+    pub fn set_read_only(&mut self, on: bool) {
+        self.read_only = on;
+    }
+
+    /// The answer to an edit refused while read-only: the selection as it
+    /// is.
+    fn unchanged(&self) -> ViewUpdate {
+        let (anchor, head) = self.projection.selection(&self.editor);
+        ViewUpdate { changes: Vec::new(), anchor, head }
     }
 
     /// The text the view shows. It costs the whole document.
@@ -250,8 +268,24 @@ impl Session {
         anchor: usize,
         head: usize,
     ) -> Result<ViewUpdate, String> {
+        if self.read_only {
+            return self.take_back(from, to, insert);
+        }
         let update = self.projection.input(&mut self.editor, from, to, insert, anchor, head);
         self.answer(update)
+    }
+
+    /// Put back what the view replaced at `from..to` with `insert`.
+    fn take_back(&self, from: usize, to: usize, insert: &str) -> Result<ViewUpdate, String> {
+        let text: Vec<u16> = self.text().encode_utf16().collect();
+        let before = text.get(from..to).ok_or_else(|| format!("no text at {from}..{to}"))?;
+        let mut update = self.unchanged();
+        update.changes.push(TextChange {
+            from,
+            to: from + insert.encode_utf16().count(),
+            insert: String::from_utf16_lossy(before),
+        });
+        Ok(update)
     }
 
     pub fn select(&mut self, anchor: usize, head: usize) -> Result<ViewUpdate, String> {
@@ -261,6 +295,9 @@ impl Session {
 
     /// Run a command of the editor and answer with what the view changes.
     pub fn command(&mut self, name: &str) -> Result<ViewUpdate, String> {
+        if self.read_only && name != "select_all" {
+            return Ok(self.unchanged());
+        }
         let editor = &mut self.editor;
         let done = match name {
             "enter" => editor.enter(),
@@ -294,6 +331,9 @@ impl Session {
 
     /// Tick or untick the task whose line holds `at`.
     pub fn toggle_task(&mut self, at: usize) -> Result<ViewUpdate, String> {
+        if self.read_only {
+            return Ok(self.unchanged());
+        }
         let starts = self.projection.starts();
         let index = starts[..starts.len() - 1].partition_point(|start| *start <= at).saturating_sub(1);
         let block = self.projection.lines().get(index).map(|line| line.block.clone());
@@ -304,6 +344,9 @@ impl Session {
 
     /// Give the code block whose line holds `at` another info string.
     pub fn set_code_info(&mut self, at: usize, info: &str) -> Result<ViewUpdate, String> {
+        if self.read_only {
+            return Ok(self.unchanged());
+        }
         let block =
             self.block_at(at).map(|line| line.block.clone()).ok_or_else(|| format!("no block at {at}"))?;
         let done = self.editor.set_code_info(&block, info);
@@ -311,6 +354,9 @@ impl Session {
     }
 
     pub fn paste(&mut self, markdown: &str) -> Result<ViewUpdate, String> {
+        if self.read_only {
+            return Ok(self.unchanged());
+        }
         let done = self.editor.open_empty().and_then(|()| self.editor.paste(markdown));
         self.finish(done)
     }
@@ -489,6 +535,9 @@ impl Session {
     /// The trigger of a menu at the caret: `[[`, `@` or `/` and what
     /// follows it, with the stretch a picked item replaces.
     pub fn trigger(&self) -> Option<TriggerView> {
+        if self.read_only {
+            return None;
+        }
         let trigger = self.editor.trigger()?;
         let index = self.projection.line_of(self.editor.buffer()?.block())?;
         let start = self.projection.starts()[index];
@@ -512,6 +561,9 @@ impl Session {
 
     /// Put Markdown in the place of the trigger at the caret.
     pub fn commit_trigger(&mut self, markdown: &str) -> Result<ViewUpdate, String> {
+        if self.read_only {
+            return Ok(self.unchanged());
+        }
         let done = self.editor.commit_trigger(markdown).map(drop);
         self.finish(done)
     }
@@ -519,6 +571,9 @@ impl Session {
     /// Run the built-in slash command with this label on the block of the
     /// trigger.
     pub fn commit_slash(&mut self, label: &str) -> Result<ViewUpdate, String> {
+        if self.read_only {
+            return Ok(self.unchanged());
+        }
         let command =
             slash_items("").into_iter().find(|item| item.label == label).and_then(|item| match item.action {
                 Action::Command(command) => Some(command),
@@ -537,6 +592,9 @@ impl Session {
     /// The buttons of the selection toolbar, empty without a selection of
     /// text that takes marks.
     pub fn toolbar(&self) -> Vec<ToolbarButton> {
+        if self.read_only {
+            return Vec::new();
+        }
         self.editor
             .toolbar()
             .into_iter()
@@ -549,12 +607,17 @@ impl Session {
         self.editor
             .tool_states(Tool::ALL)
             .into_iter()
-            .map(|(tool, state)| (tool.name(), ToolView { enabled: state.enabled, active: state.active }))
+            .map(|(tool, state)| {
+                (tool.name(), ToolView { enabled: state.enabled && !self.read_only, active: state.active })
+            })
             .collect()
     }
 
     /// Press a button of the host's toolbar by its name.
     pub fn run_tool(&mut self, name: &str) -> Result<ViewUpdate, String> {
+        if self.read_only {
+            return Ok(self.unchanged());
+        }
         let tool = Tool::from_name(name).ok_or_else(|| format!("no tool {name}"))?;
         let done = self.editor.run_tool(tool).map(drop);
         self.finish(done)
@@ -568,6 +631,9 @@ impl Session {
     /// Make the selection a link to `href`, change the link at the caret,
     /// or with `None` take the link away.
     pub fn set_link(&mut self, href: Option<&str>) -> Result<ViewUpdate, String> {
+        if self.read_only {
+            return Ok(self.unchanged());
+        }
         let done = self.editor.set_link(href).map(drop);
         self.finish(done)
     }
@@ -610,6 +676,9 @@ impl Session {
         options: &FindOptions,
         index: usize,
     ) -> Result<ViewUpdate, String> {
+        if self.read_only {
+            return Ok(self.unchanged());
+        }
         let found = self.nth_match(query, options, index)?;
         let done = self.editor.replace_match(&found, query, replacement, &options.into());
         self.finish(done)
@@ -621,12 +690,18 @@ impl Session {
         replacement: &str,
         options: &FindOptions,
     ) -> Result<ViewUpdate, String> {
+        if self.read_only {
+            return Ok(self.unchanged());
+        }
         let done = self.editor.replace_all(query, replacement, &options.into()).map(drop);
         self.finish(done)
     }
 
     /// What the menu of the row or the column with the caret offers.
     pub fn table_actions(&self, axis: &str) -> Vec<TableItem> {
+        if self.read_only {
+            return Vec::new();
+        }
         let axis = if axis == "row" { TableAxis::Row } else { TableAxis::Column };
         self.editor
             .table_actions(axis)
@@ -637,6 +712,9 @@ impl Session {
 
     /// Run an action of a table menu by its name.
     pub fn table_run(&mut self, action: &str) -> Result<ViewUpdate, String> {
+        if self.read_only {
+            return Ok(self.unchanged());
+        }
         let found = TABLE_ACTIONS.into_iter().find(|known| format!("{known:?}") == action);
         let action = found.ok_or_else(|| format!("no table action {action}"))?;
         let done = self.editor.table_run(action);
@@ -679,6 +757,9 @@ impl Session {
 
     /// Put an image at the caret, in the place of what is selected.
     pub fn insert_image(&mut self, src: &str, alt: &str) -> Result<ViewUpdate, String> {
+        if self.read_only {
+            return Ok(self.unchanged());
+        }
         let done = self.editor.insert_image(src, alt);
         self.finish(done)
     }
@@ -686,6 +767,9 @@ impl Session {
     /// Move the text at `from..to`, such as a picture, to `target`, as one
     /// step for undo. A target inside the text moves nothing.
     pub fn move_text(&mut self, from: usize, to: usize, target: usize) -> Result<ViewUpdate, String> {
+        if self.read_only {
+            return Ok(self.unchanged());
+        }
         let end = self.projection.starts().last().map_or(0, |end| end.saturating_sub(1));
         if self.projection.lines().is_empty() || from > to || to > end || target > end {
             return Err(format!("no text to move at {from}..{to} to {target}"));
@@ -705,6 +789,9 @@ impl Session {
     /// The block a handle at a place moves: the block of its line, or the
     /// table of a cell.
     fn movable(&self, at: usize) -> Option<BlockId> {
+        if self.read_only {
+            return None;
+        }
         let line = self.block_at(at)?;
         Some(line.info.cell.as_ref().map_or(&line.block, |cell| &cell.table).clone())
     }
@@ -733,6 +820,9 @@ impl Session {
     }
 
     pub fn move_block(&mut self, at: usize, target: usize, after: bool) -> Result<ViewUpdate, String> {
+        if self.read_only {
+            return Ok(self.unchanged());
+        }
         let (Some(block), Some(target)) = (self.movable(at), self.movable(target)) else {
             return Err(format!("no block at {at} or {target}"));
         };
@@ -826,6 +916,18 @@ impl FolioEditor {
 
     pub fn markdown(&self) -> String {
         self.0.markdown()
+    }
+
+    #[wasm_bindgen(js_name = readOnly)]
+    pub fn read_only(&self) -> bool {
+        self.0.read_only()
+    }
+
+    /// Refuse local edits, or take them again. Updates from other replicas
+    /// still come in.
+    #[wasm_bindgen(js_name = setReadOnly)]
+    pub fn set_read_only(&mut self, on: bool) {
+        self.0.set_read_only(on);
     }
 
     pub fn input(
@@ -1322,6 +1424,168 @@ mod tests {
         session.command("enter").unwrap();
         session.command("backspace").unwrap();
         assert_eq!(session.markdown(), "");
+    }
+
+    const READ_ONLY_NOTE: &str = "- [ ] task\n- two\n  - three\n\nsome text\n\n/h\n\nsee [[No\n\n```rust\nfn a() {}\n```\n\n| a | b |\n|-|-|\n| c | d |";
+
+    /// Where `needle` starts in the view's text, which is ASCII here.
+    fn at(session: &Session, needle: &str) -> usize {
+        let text = session.text();
+        text.find(needle).unwrap_or_else(|| panic!("no {needle:?} in {text:?}"))
+    }
+
+    fn select_at(session: &mut Session, needle: &str, offset: usize) {
+        let place = at(session, needle) + offset;
+        session.select(place, place).unwrap();
+    }
+
+    #[test]
+    fn a_read_only_session_refuses_every_local_edit() {
+        type Op = Box<dyn Fn(&mut Session) -> Result<ViewUpdate, String>>;
+        let mut ops: Vec<(&str, Op)> = vec![
+            ("paste", Box::new(|s| s.paste("more"))),
+            ("toggle_task", Box::new(|s| s.toggle_task(at(s, "task")))),
+            ("set_code_info", Box::new(|s| s.set_code_info(at(s, "fn a"), "python"))),
+            (
+                "commit_trigger",
+                Box::new(|s| {
+                    select_at(s, "[[No", 4);
+                    s.commit_trigger("[[Note]]")
+                }),
+            ),
+            (
+                "commit_slash",
+                Box::new(|s| {
+                    select_at(s, "/h", 2);
+                    s.commit_slash("Heading 2")
+                }),
+            ),
+            ("run_tool", Box::new(|s| s.run_tool("heading_1"))),
+            (
+                "set_link",
+                Box::new(|s| {
+                    let from = at(s, "some");
+                    s.select(from, from + 4).unwrap();
+                    s.set_link(Some("https://example.com"))
+                }),
+            ),
+            ("replace_match", Box::new(|s| s.replace_match("some", "other", &FindOptions::default(), 0))),
+            ("replace_all", Box::new(|s| s.replace_all("some", "other", &FindOptions::default()))),
+            (
+                "table_run",
+                Box::new(|s| {
+                    select_at(s, "c\nd", 0);
+                    s.table_run("InsertRowBelow")
+                }),
+            ),
+            ("insert_image", Box::new(|s| s.insert_image("cat.png", "cat"))),
+            ("move_text", Box::new(|s| s.move_text(at(s, "some"), at(s, "some") + 4, at(s, "see")))),
+            ("move_block", Box::new(|s| s.move_block(at(s, "some"), at(s, "see"), true))),
+        ];
+        for name in [
+            "enter",
+            "backspace",
+            "delete",
+            "undo",
+            "redo",
+            "exit",
+            "open_above",
+            "move_up",
+            "move_down",
+            "strong",
+            "em",
+            "strike",
+            "code",
+        ] {
+            ops.push((name, Box::new(move |s| s.command(name))));
+        }
+        for (name, item) in [("indent", "two"), ("outdent", "three")] {
+            ops.push((
+                name,
+                Box::new(move |s| {
+                    select_at(s, item, 0);
+                    s.command(name)
+                }),
+            ));
+        }
+        let setup = || {
+            let mut session = Session::open(READ_ONLY_NOTE);
+            // Something to undo and something to redo.
+            let end = at(&session, "some text") + 9;
+            session.select(end, end).unwrap();
+            session.input(end, end, "!", end + 1, end + 1).unwrap();
+            session.paste("?").unwrap();
+            session.command("undo").unwrap();
+            select_at(&mut session, "some", 2);
+            session
+        };
+        for (name, op) in &ops {
+            let mut session = setup();
+            let version = session.version();
+            op(&mut session).unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_ne!(session.version(), version, "{name} changes nothing when writable");
+            let mut session = setup();
+            session.set_read_only(true);
+            let (markdown, version, text) = (session.markdown(), session.version(), session.text());
+            let update = op(&mut session).unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert!(update.changes.is_empty(), "{name} answered with changes");
+            assert_eq!(session.markdown(), markdown, "{name} changed the note");
+            assert_eq!(session.version(), version, "{name} changed the document");
+            assert_eq!(session.text(), text, "{name} changed the view's text");
+        }
+    }
+
+    #[test]
+    fn a_read_only_session_takes_back_what_the_view_typed() {
+        let mut session = Session::open("some text");
+        session.select(2, 2).unwrap();
+        session.set_read_only(true);
+        // The view replaced "ome" with "x" already.
+        let update = session.input(1, 4, "x", 2, 2).unwrap();
+        assert_eq!(
+            update,
+            ViewUpdate {
+                changes: vec![TextChange { from: 1, to: 2, insert: "ome".to_owned() }],
+                anchor: 2,
+                head: 2
+            }
+        );
+        assert_eq!(session.markdown(), "some text\n");
+    }
+
+    #[test]
+    fn a_read_only_session_offers_nothing_that_edits() {
+        let mut session = Session::open(READ_ONLY_NOTE);
+        let from = at(&session, "some");
+        session.select(from, from + 4).unwrap();
+        session.set_read_only(true);
+        assert!(session.read_only());
+        assert!(session.toolbar().is_empty());
+        assert!(session.tools().values().all(|tool| !tool.enabled));
+        assert_eq!(session.handle(from), None);
+        assert!(!session.can_move_block(from, at(&session, "see"), true));
+        select_at(&mut session, "[[No", 4);
+        assert!(session.trigger().is_none());
+        select_at(&mut session, "c\nd", 0);
+        assert!(session.table_actions("row").is_empty());
+        assert_eq!(session.find("some", &FindOptions::default()).len(), 1);
+        session.select_match("some", &FindOptions::default(), 0).unwrap();
+        assert_eq!(session.copy(), "some");
+
+        session.set_read_only(false);
+        select_at(&mut session, "c\nd", 0);
+        assert!(!session.table_actions("row").is_empty());
+    }
+
+    #[test]
+    fn a_read_only_session_takes_updates_from_others() {
+        let mut a = Session::open("one");
+        let mut b = Session::replica();
+        b.apply_update(&a.encode_update(None).unwrap()).unwrap();
+        b.set_read_only(true);
+        a.input(3, 3, "!", 4, 4).unwrap();
+        b.apply_update(&a.encode_update(Some(&b.state_vector())).unwrap()).unwrap();
+        assert_eq!(b.markdown(), "one!\n");
     }
 
     #[test]
