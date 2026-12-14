@@ -197,6 +197,7 @@ export interface FolioCore {
   dropPlaces(at: number, target: number, after: boolean): CoreDropPlace[];
   moveBlockInto(at: number, target: number, after: boolean, place: number): CoreUpdate;
   selectBlock(at: number): CoreUpdate;
+  addBelow(at: number): CoreUpdate;
   insertImage(src: string, alt: string): CoreUpdate;
   insertLink(href: string, text: string): CoreUpdate;
   presence(): Uint8Array | undefined;

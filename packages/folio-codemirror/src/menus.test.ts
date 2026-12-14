@@ -100,6 +100,18 @@ describe('menus', () => {
     expect(surfaces.completion.state).toBeNull();
   });
 
+  it('put a paragraph below a block from the add button of its handle and open the slash menu there', async () => {
+    const { core, view, surfaces } = open('a\n\nb');
+    view.dom.dispatchEvent(new MouseEvent('mousemove', { clientX: 0, clientY: 0, bubbles: true }));
+    const shown = surfaces.completion.shown();
+    view.dom.querySelector('.cm-folio-handle-add')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect((await shown).kind).toBe('slash');
+    expect(core.markdown()).toBe('a\n\n/\n\nb\n');
+    const off = open('a', {}, { blockAdd: false });
+    expect(off.view.dom.querySelector('.cm-folio-handle-add')).toBeNull();
+    expect(off.view.dom.querySelector('.cm-folio-handle-grip')).not.toBeNull();
+  });
+
   it('offer an image in the slash menu only to a host that keeps files, and ask for a picture', async () => {
     const slash = async (host: FolioHost) => {
       const opened = open('a', host);
