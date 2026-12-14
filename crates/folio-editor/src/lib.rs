@@ -22,6 +22,7 @@ mod tools;
 
 pub use buffer::{BlockBuffer, BufferSelection, EditorError, Refresh};
 pub use callout::{Callout, Tone};
+pub use commands::DropPlace;
 pub use complete::{
     Action, CompletionItem, CompletionMenu, CompletionSource, Trigger, TriggerKind, find_trigger,
 };

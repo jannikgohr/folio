@@ -1,11 +1,13 @@
 /**
  * Block handles: the block under the pointer shows a handle on its left.
  * A drag moves the block, with what is below it, in front of or behind
- * another block. A click selects the block's text. The core decides where
- * a block may go and moves it.
+ * another block, and how far right the pointer is says how deep: into
+ * the list item or quote above, or out of them. A click selects the
+ * block's text. The core decides where a block may go and moves it.
  */
 import { BlockType, EditorView, ViewPlugin } from '@codemirror/view';
 import { applyAnswer, type CoreRange, type FolioCore } from './core';
+import { indentAt, indentCss } from './looks';
 
 /** The place a block drawn as a widget marks for its handle, if any. */
 function anchorOf(view: EditorView, from: number) {
@@ -22,16 +24,35 @@ function textLeft(view: EditorView) {
   return view.contentDOM.getBoundingClientRect().left + padding;
 }
 
+/** The place whose text would start nearest to the pointer. */
+export function nearestPlace(lefts: number[], x: number) {
+  let best = 0;
+  lefts.forEach((left, index) => {
+    if (Math.abs(left - x) < Math.abs(lefts[best] - x)) best = index;
+  });
+  return best;
+}
+
+interface Target {
+  at: number;
+  after: boolean;
+  place: number;
+  /** Where the text of the block would start, in the window. */
+  left: number;
+}
+
 interface Drag {
   block: CoreRange;
   startY: number;
   moved: boolean;
-  target?: { at: number; after: boolean };
+  target?: Target;
 }
 
 class Handles {
   handle = document.createElement('div');
   line = document.createElement('div');
+  /** Measures how far a place indents, in the font of the text. */
+  probe = document.createElement('div');
   block: CoreRange | undefined;
   drag: Drag | undefined;
 
@@ -43,6 +64,7 @@ class Handles {
     this.handle.setAttribute('aria-hidden', 'true');
     this.handle.textContent = '⠿';
     this.line.className = 'cm-folio-drop-line';
+    this.probe.className = 'cm-folio-drop-probe';
     this.handle.addEventListener('pointerdown', (event) => this.start(event));
     this.handle.addEventListener('pointermove', (event) => this.move(event));
     this.handle.addEventListener('pointerup', (event) => this.end(event));
@@ -119,28 +141,41 @@ class Handles {
     if (!drag.moved && Math.abs(event.clientY - drag.startY) < 4) return;
     drag.moved = true;
     this.handle.classList.add('cm-folio-dragging');
-    drag.target = this.targetAt(drag.block, event.clientY);
+    drag.target = this.targetAt(drag.block, event.clientX, event.clientY);
     this.showLine(drag.target);
   }
 
-  /** Where a dragged block would go: next to the block nearest to the
-   *  pointer, in front of it or behind it. */
-  targetAt(block: CoreRange, y: number) {
+  /** Where a dragged block would go: in the gap in front of or behind
+   *  the block nearest to the pointer, at the depth whose text would start
+   *  nearest to it. */
+  targetAt(block: CoreRange, x: number, y: number): Target | undefined {
     const target = this.blockAt(y);
     if (!target) return undefined;
     const top = this.view.coordsAtPos(target.from, 1)?.top ?? y;
     const bottom = this.view.coordsAtPos(target.to, -1)?.bottom ?? y;
     const after = y > (top + bottom) / 2;
-    return this.core.canMoveBlock(block.from, target.from, after) ? { at: target.from, after } : undefined;
+    const places = this.core.dropPlaces(block.from, target.from, after);
+    if (places.length === 0) return undefined;
+    const lefts = places.map((place) => this.textLeftAt(indentCss(indentAt(place.depth, place.quoted))));
+    const place = nearestPlace(lefts, x);
+    return places[place].moves ? { at: target.from, after, place, left: lefts[place] } : undefined;
   }
 
-  showLine(target: Drag['target']) {
+  /** Where text indented by `indent`, a CSS length, starts in the window. */
+  textLeftAt(indent: string) {
+    if (!this.probe.isConnected) this.view.dom.appendChild(this.probe);
+    this.probe.style.fontSize = getComputedStyle(this.view.contentDOM).fontSize;
+    this.probe.style.width = indent;
+    return textLeft(this.view) + this.probe.getBoundingClientRect().width;
+  }
+
+  showLine(target: Target | undefined) {
     if (!target) return this.line.remove();
     const range = this.core.handle(target.at);
     if (!range) return this.line.remove();
     const frame = this.view.dom.getBoundingClientRect();
     const content = this.view.contentDOM.getBoundingClientRect();
-    const left = textLeft(this.view);
+    const left = target.left;
     const edge = target.after
       ? this.view.coordsAtPos(range.to, -1)?.bottom
       : this.view.coordsAtPos(range.from, 1)?.top;
@@ -156,8 +191,10 @@ class Handles {
     if (!drag) return;
     this.cancel();
     if (drag.moved) {
-      const target = this.targetAt(drag.block, event.clientY);
-      if (target) applyAnswer(this.view, this.core.moveBlock(drag.block.from, target.at, target.after));
+      const target = this.targetAt(drag.block, event.clientX, event.clientY);
+      if (target) {
+        applyAnswer(this.view, this.core.moveBlockInto(drag.block.from, target.at, target.after, target.place));
+      }
     } else {
       applyAnswer(this.view, this.core.selectBlock(drag.block.from));
       this.view.focus();
@@ -170,6 +207,7 @@ class Handles {
     this.drag = undefined;
     this.handle.classList.remove('cm-folio-dragging');
     this.line.remove();
+    this.probe.remove();
   }
 
   update() {
@@ -184,6 +222,7 @@ class Handles {
     this.view.dom.removeEventListener('mouseleave', this.onLeave);
     this.handle.remove();
     this.line.remove();
+    this.probe.remove();
   }
 }
 
@@ -216,5 +255,6 @@ const handleTheme = EditorView.baseTheme({
     height: '2px',
     background: 'var(--folio-accent, #2563eb)',
     pointerEvents: 'none'
-  }
+  },
+  '.cm-folio-drop-probe': { position: 'absolute', visibility: 'hidden', height: '0', pointerEvents: 'none' }
 });

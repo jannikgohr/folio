@@ -399,7 +399,7 @@ export function indentAt(depth: number, quoted: CoreQuote[] = [], level = quoted
   return { depth: quoted[level]?.depth ?? depth, quotes: outer.length - callouts, callouts };
 }
 
-function indentCss({ depth, quotes, callouts }: ReturnType<typeof indentAt>) {
+export function indentCss({ depth, quotes, callouts }: ReturnType<typeof indentAt>) {
   return `calc(${depth} * 1.5em + ${quotes} * ${quoteIndent} + ${callouts} * ${calloutIndent})`;
 }
 
