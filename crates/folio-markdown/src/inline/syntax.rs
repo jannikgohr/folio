@@ -49,8 +49,7 @@ struct Rules {
 /// Characters that can start or end Markdown in running text.
 const SPECIAL: &str = "\\`*_~[]!<&";
 
-static STANDARD: LazyLock<Syntax> =
-    LazyLock::new(|| Syntax::core().with(Wikilinks).with(Mentions).with(Math));
+static STANDARD: LazyLock<Syntax> = LazyLock::new(|| Syntax::standard_with(true));
 
 impl Syntax {
     /// Markdown and nothing else.
@@ -62,6 +61,13 @@ impl Syntax {
     /// default: [`Wikilinks`], [`Mentions`] and [`Math`].
     pub fn standard() -> Self {
         STANDARD.clone()
+    }
+
+    /// The standard syntax, with or without [`Mentions`].
+    pub fn standard_with(mentions: bool) -> Self {
+        let syntax = Syntax::core().with(Wikilinks);
+        let syntax = if mentions { syntax.with(Mentions) } else { syntax };
+        syntax.with(Math)
     }
 
     pub(crate) fn standard_ref() -> &'static Syntax {

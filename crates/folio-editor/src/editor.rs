@@ -462,10 +462,7 @@ fn import(markdown: &str, syntax: &Syntax) -> Vec<folio_model::Block> {
 /// that reads or writes the same notes elsewhere uses this too, since a
 /// `@name` is a mention under one and text under the other.
 pub fn note_syntax(mentions: bool) -> Syntax {
-    if mentions {
-        return Syntax::standard();
-    }
-    Syntax::core().with(folio_markdown::Wikilinks).with(folio_markdown::Math)
+    if mentions { Syntax::standard() } else { Syntax::standard_with(false) }
 }
 
 /// The document [`Editor::open`] makes of a Markdown file, as one v1
