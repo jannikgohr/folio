@@ -9,7 +9,7 @@ import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
 import { type FolioCore, reconfigured } from './core';
 import type { FolioHost } from './host';
 import { Diagram, Formula, inner, spellchecked } from './looks';
-import { cellsOf, type TableContext, TableWidget } from './tables';
+import { cellsOf, redrawTables, type TableContext, TableWidget } from './tables';
 
 function blockWidgets(
   core: FolioCore,
@@ -52,7 +52,7 @@ function blockWidgets(
 }
 
 export function widgets(core: FolioCore, host: Required<FolioHost>, tables: TableContext) {
-  return StateField.define<DecorationSet>({
+  const field = StateField.define<DecorationSet>({
     create: (state) => blockWidgets(core, host, tables, state),
     update(value, tr) {
       const switched = tr.state.readOnly !== tr.startState.readOnly;
@@ -62,4 +62,5 @@ export function widgets(core: FolioCore, host: Required<FolioHost>, tables: Tabl
     },
     provide: (field) => EditorView.decorations.from(field)
   });
+  return [field, redrawTables];
 }

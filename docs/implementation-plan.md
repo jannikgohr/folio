@@ -221,7 +221,7 @@ The editor's API, in `folio-codemirror`:
 
 Links, mentions and checkers:
 
-- A host hook for the look of a link by its address: the text it shows, a class, an icon and attributes. mindstream shows a note link as `[[current title]]` with the note's id, a mark for a note in the trash or gone, and the user's own mentions in another style. A setting opens a note link on a plain click, where Folio asks for Ctrl or Cmd
+- A host hook for the look of a link by its address (done for classes, attributes, a tooltip and an element after it: `host.linkLook`, asked again on `redraw`). It covers links by their `href`, wikilinks and mentions. mindstream marks a note link to a note in the trash or gone and the user's own mentions. Still open: the text a link shows, such as a note link as `[[current title]]`, and a setting that opens a note link on a plain click, where Folio asks for Ctrl or Cmd
 - Text checkers in the web view (done: `host.check`, `host.diagnosticMenu`, `Folio.recheck`, `uncheckedLinks` and `spellcheck`). Segments go to the host in offsets of their own, since prose and the view's text don't line up: hidden markers, atoms shown as their source. All offset mapping is in `folio-web`, and findings follow edits through the core's sticky positions, not through mapping in TypeScript. The kinds map onto `Severity`: spelling is Error, grammar Warning, style Hint. A check covers every block with prose on open, then only blocks whose text changed since their last whole check, so the first check of a long note goes to the checkers in one piece
 
 On the mindstream side:

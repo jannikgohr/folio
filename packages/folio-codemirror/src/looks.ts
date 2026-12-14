@@ -14,7 +14,7 @@ import {
   WidgetType
 } from '@codemirror/view';
 import { applyAnswer, type CoreBlock, type CoreCallout, type CoreDecoration, type FolioCore, switched } from './core';
-import type { Drawn, FolioHost } from './host';
+import type { Drawn, FolioHost, LinkLook, LookedLink } from './host';
 import { icon } from './icons';
 
 /** Draw again, after something the decorations depend on arrived, such as
@@ -25,22 +25,89 @@ function requestRedraw(view: EditorView) {
   queueMicrotask(() => view.dispatch({ effects: redraw.of(null) }));
 }
 
+/** What the host's `linkLook` is asked about a decoration: a link by its
+ *  text, a wikilink or a mention. `text` reads the text at a range. */
+function linkOf(decoration: CoreDecoration, text: (from: number, to: number) => string): LookedLink | undefined {
+  const attrs = decoration.attrs ?? {};
+  if (decoration.look === 'mark' && decoration.value === 'link' && attrs.href !== undefined) {
+    return { kind: 'link', address: attrs.href, label: text(decoration.from, decoration.to) };
+  }
+  if (decoration.look !== 'atom') return undefined;
+  if (decoration.value === 'wikilink' && attrs.target !== undefined) {
+    return { kind: 'wikilink', address: attrs.target, label: attrs.label ?? attrs.target };
+  }
+  if (decoration.value === 'mention' && attrs.user !== undefined) {
+    return { kind: 'mention', address: attrs.user, label: `@${attrs.user}` };
+  }
+  return undefined;
+}
+
+/** Asks the host how links look, once for each link in one draw. */
+export function linkLooks(host: Required<FolioHost>) {
+  const answers = new Map<string, LinkLook | undefined>();
+  return (decoration: CoreDecoration, text: (from: number, to: number) => string) => {
+    const link = linkOf(decoration, text);
+    if (!link) return undefined;
+    const key = JSON.stringify([link.kind, link.address, link.label]);
+    if (!answers.has(key)) answers.set(key, host.linkLook(link));
+    return answers.get(key);
+  };
+}
+
+/** The attributes of a link's look, its title among them. */
+function lookAttributes(look: LinkLook) {
+  return look.title === undefined ? { ...look.attributes } : { ...look.attributes, title: look.title };
+}
+
+export function styleLink(element: HTMLElement, look: LinkLook | undefined) {
+  if (!look) return;
+  if (look.class) element.classList.add(...look.class.split(/\s+/).filter(Boolean));
+  for (const [name, value] of Object.entries(lookAttributes(look))) element.setAttribute(name, value);
+}
+
+/** A copy of what the host draws after a link. */
+export function drawnAfter(after: HTMLElement) {
+  const element = after.cloneNode(true) as HTMLElement;
+  element.setAttribute('contenteditable', 'false');
+  return element;
+}
+
+function sameLook(a: LinkLook | undefined, b: LinkLook | undefined) {
+  if (!a || !b) return a === b;
+  const after = a.after && b.after ? a.after.isEqualNode(b.after) : a.after === b.after;
+  return after && a.class === b.class && JSON.stringify(lookAttributes(a)) === JSON.stringify(lookAttributes(b));
+}
+
+class After extends WidgetType {
+  constructor(readonly element: HTMLElement) {
+    super();
+  }
+  eq(other: After) {
+    return other.element.isEqualNode(this.element);
+  }
+  toDOM() {
+    return drawnAfter(this.element);
+  }
+}
+
 /** What stands for a stretch the core replaced: an atom's label or a
  *  character reference's character. */
 class Replaced extends WidgetType {
   constructor(
     readonly text: string,
-    readonly atom: boolean
+    readonly atom: boolean,
+    readonly look?: LinkLook
   ) {
     super();
   }
   eq(other: Replaced) {
-    return other.text === this.text && other.atom === this.atom;
+    return other.text === this.text && other.atom === this.atom && sameLook(other.look, this.look);
   }
   toDOM() {
     const span = document.createElement('span');
     span.textContent = this.text;
     if (this.atom) span.className = 'cm-folio-atom';
+    styleLink(span, this.look);
     return span;
   }
 }
@@ -460,7 +527,7 @@ function highlight(
 }
 
 /** What stands for an atom away from the caret. */
-function atomWidget(atom: CoreDecoration, label: string, host: Required<FolioHost>) {
+function atomWidget(atom: CoreDecoration, label: string, host: Required<FolioHost>, look: LinkLook | undefined) {
   const attrs = atom.attrs ?? {};
   if (atom.value === 'math' && attrs.source !== undefined) {
     return new Formula(attrs.source, false, host);
@@ -469,7 +536,7 @@ function atomWidget(atom: CoreDecoration, label: string, host: Required<FolioHos
     const url = host.imageUrl(attrs.src);
     if (url) return new Picture(url, attrs.alt ?? '', atom.to - atom.from);
   }
-  return new Replaced(label, true);
+  return new Replaced(label, true, look);
 }
 
 /** The core's view model of `from..to` in an editor whose text starts at
@@ -504,6 +571,8 @@ function decorations(
 ): DecorationSet {
   const ranges: Range<Decoration>[] = [];
   const seen = new Set<number>();
+  const linkLook = linkLooks(host);
+  const text = (from: number, to: number) => view.state.sliceDoc(from, to);
   for (const { from, to } of view.visibleRanges) {
     const { blocks, decorations } = viewAt(core, from, to, base);
     for (const block of blocks) {
@@ -538,7 +607,7 @@ function decorations(
         case 'replaced': {
           const atom = atoms.get(`${decoration.from}:${decoration.to}`);
           const widget = atom
-            ? atomWidget(atom, decoration.value ?? '', host)
+            ? atomWidget(atom, decoration.value ?? '', host, linkLook(atom, text))
             : new Replaced(decoration.value ?? '', false);
           replace(view, Decoration.replace({ widget }), decoration.from, decoration.to, ranges);
           break;
@@ -567,18 +636,25 @@ function decorations(
           break;
         }
         case 'mark':
-        case 'atom':
+        case 'atom': {
+          const link = linkLook(decoration, text);
           if (decoration.to > decoration.from) {
             const look = `cm-folio-${decoration.look}-${decoration.value}`;
             const spec = unchecked.has(look)
               ? { class: `${look} ${skipped}`, attributes: { spellcheck: 'false' } }
-              : { class: look };
+              : link
+                ? { class: link.class ? `${look} ${link.class}` : look, attributes: lookAttributes(link) }
+                : { class: look };
             ranges.push(Decoration.mark(spec).range(decoration.from, decoration.to));
+          }
+          if (link?.after) {
+            ranges.push(Decoration.widget({ widget: new After(link.after), side: 1 }).range(decoration.to));
           }
           if (decoration.look === 'atom' && decoration.value === 'math') {
             mathMarkers(view, decoration.from, decoration.to, ranges);
           }
           break;
+        }
       }
     }
   }

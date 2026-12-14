@@ -14,6 +14,7 @@ import {
   folioState,
   type LinkState,
   recheck,
+  redraw,
   setReadOnly,
   type Surface,
   type TableLayout,
@@ -346,6 +347,33 @@ describe('tables', () => {
     await vi.advanceTimersByTimeAsync(0);
     await settled();
     expect(underline()).toBeUndefined();
+  });
+
+  it('style links in open and closed cells and ask again on redraw', async () => {
+    const missing = new Set(['mindstream://note/gone']);
+    const icon = document.createElement('span');
+    icon.className = 'missing-icon';
+    const { core, view } = open('| [A](mindstream://note/gone) | [B](mindstream://note/gone) |\n|-|-|\n| c | d |\n\nend', {
+      linkLook: (link) => (missing.has(link.address) ? { class: 'missing', title: 'Missing', after: icon } : undefined)
+    });
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    const closed = Array.from(view.dom.querySelectorAll<HTMLElement>('th .cm-folio-mark-link.missing'));
+    expect(closed.map((link) => [link.textContent, link.title])).toEqual([['A', 'Missing'], ['B', 'Missing']]);
+    expect(view.dom.querySelectorAll('th .missing-icon')).toHaveLength(2);
+    applyAnswer(view, core.select(0, 0));
+    await settled();
+    const cell = cellEditor(view)!;
+    expect(cell.contentDOM.querySelector('.cm-folio-mark-link.missing')?.textContent).toBe('A');
+    expect(cell.contentDOM.querySelector('.missing-icon')?.closest('[contenteditable="false"]')).not.toBeNull();
+    expect(view.dom.querySelector('th:not(.cm-folio-cell-active) .missing-icon')).not.toBeNull();
+    missing.clear();
+    view.dispatch({ effects: redraw.of(null) });
+    await settled();
+    // happy-dom keeps the open cell's old drawing beside its editor, since
+    // it lacks `:scope`, so this looks at the editor and the closed cell.
+    expect(cell.contentDOM.querySelector('.missing, .missing-icon')).toBeNull();
+    expect(view.dom.querySelector('th:not(.cm-folio-cell-active) .missing')).toBeNull();
+    expect(view.dom.querySelector('th:not(.cm-folio-cell-active) .missing-icon')).toBeNull();
   });
 
   it('switch the spellcheck of an open cell with the note', async () => {

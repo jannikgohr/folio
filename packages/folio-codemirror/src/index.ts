@@ -44,7 +44,9 @@ export type {
   DiagnosticMenuContext,
   FolioHost,
   FoundDiagnostic,
-  HighlightSpan
+  HighlightSpan,
+  LinkLook,
+  LookedLink
 } from './host';
 export { redraw } from './looks';
 export { openFind, openLink } from './menus';
