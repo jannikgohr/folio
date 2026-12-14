@@ -114,13 +114,22 @@ Ctrl or Cmd and a click on a link or a wikilink calls `openLink(address, kind)`:
 
 A Folio syncs the way a `Y.Doc` does, so a Yjs provider can carry it. `folio.on('update', (update, origin) => ...)` hears every change as a Yjs update. Each local change gives one, undo, `replaceMarkdown`, `insertMarkdown` and a checker's fix too, with origin `null`. `folio.applyUpdate(update, origin)` gives one for what the update brought, with that origin, so a provider passes over what it applied itself. A deletion gives one too, though the state vector stays as it was. An update that brings nothing new and an edit refused while read-only give none. `stateVector()` and `encodeUpdate(remoteState)` answer a provider's sync steps, and `off` stops listening. `onChange(local)` still tells the host when to save.
 
-`presence` gives the user's selection as bytes that stick to the text. Send them to the others, for example as a field of the y-protocols awareness state, and give each editor the others' bytes with `setPeers` or `folio.setPeers`:
+Carets travel in a y-protocols `Awareness`, the one the provider already syncs:
+
+```ts
+awareness.setLocalStateField('user', { name: 'Ada', color: '#db2777' });
+const folio = await createFolio({ parent, state, markdown, awareness });
+```
+
+While the editor has the focus, Folio keeps the user's selection in the `folio` field of the local state, as `{ selection }` with the presence bytes in base64, and sets it to `null` on a blur and on `destroy`. It draws the caret and selection of every other client with a `folio` field, named and colored by its `user.name` and `user.color`, and redraws when the awareness or the note changes. Folio only needs the members `FolioAwareness` lists, so the package does not depend on y-protocols. The selection sticks to Folio's own blocks, so an editor of another kind on the same awareness, such as y-prosemirror with its `cursor` field, neither shows Folio's carets nor shows in Folio.
+
+A host that carries presence another way takes the bytes from `presence` and gives each editor the others' with `setPeers` or `folio.setPeers`:
 
 ```ts
 folio.setPeers([{ id: clientId, name: 'Ada', color: '#db2777', selection }]);
 ```
 
-A peer whose bytes refer to text this replica has not received yet shows once the update arrives.
+With an awareness too, Folio draws both: the peers of `setPeers` beside those of the awareness. A peer whose bytes refer to text this replica has not received yet shows once the update arrives.
 
 ## Styling
 

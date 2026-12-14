@@ -28,7 +28,7 @@ import { looks, redraw, spellcheck, spellchecked, theme } from './looks';
 import { checks } from './checks';
 import { menus, menuTheme, passKey } from './menus';
 import { Pictures, pictures } from './pictures';
-import { presence } from './presence';
+import { type FolioAwareness, presence } from './presence';
 import { liftOpen, sizingTheme, tableSettings, type TableSizing, type TableWidth } from './sizing';
 import { revealOpen, tableTheme } from './tables';
 import { widgets } from './widgets';
@@ -55,7 +55,7 @@ export type {
 export { redraw } from './looks';
 export { redrawView } from './pictures';
 export { openFind, openLink } from './menus';
-export { type Peer, setPeers } from './presence';
+export { type AwarenessListener, type FolioAwareness, type Peer, setPeers } from './presence';
 export type * from './surface';
 export type { TableLayout, TableSizing, TableWidth } from './sizing';
 
@@ -285,6 +285,11 @@ export interface FolioOptions extends FolioFeatures {
   hostKeys?: boolean;
   /** Text shown while the note is empty. */
   placeholder?: string;
+  /** A y-protocols `Awareness` to share carets through. Folio keeps the
+   *  user's selection in the `folio` field of the local state while the
+   *  editor has the focus, and draws the other clients' with their
+   *  `user.name` and `user.color`. */
+  awareness?: FolioAwareness;
 }
 
 const coreOf = Facet.define<FolioCore, FolioCore | undefined>({ combine: (cores) => cores[0] });
@@ -324,7 +329,7 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
     commands(core, takesFiles, surfaces.commands),
     takesFiles ? fileKeeper.of(host) : [],
     handles(core),
-    presence(core, host),
+    presence(core, host, options.awareness),
     keys(core, options.hostKeys ?? false),
     options.hostKeys ? keptFromBrowser : [],
     files(core, host),

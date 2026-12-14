@@ -1,13 +1,14 @@
 /**
  * Remote cursors: the carets and selections of the other people in a
  * note. A selection travels as bytes that stick to the text, so it stays
- * on its words while anyone edits. How the bytes travel is the host's,
- * such as a y-protocols awareness state.
+ * on its words while anyone edits. They travel in a y-protocols awareness
+ * that the host gives, or however the host carries them.
  */
 import { type Range, StateEffect } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view';
 import type { FolioCore } from './core';
 import type { FolioHost } from './host';
+import { focused } from './surface';
 
 export interface Peer {
   /** Tells peers apart, such as an awareness client id. */
@@ -19,7 +20,27 @@ export interface Peer {
   selection?: Uint8Array;
 }
 
+/** The members of a y-protocols `Awareness` that Folio uses. */
+export interface FolioAwareness {
+  clientID: number;
+  getLocalState(): Record<string, any> | null;
+  setLocalStateField(field: string, value: unknown): void;
+  getStates(): Map<number, Record<string, any>>;
+  on(event: 'change', listener: AwarenessListener): void;
+  off(event: 'change', listener: AwarenessListener): void;
+}
+
+export type AwarenessListener = (
+  changes: { added: number[]; updated: number[]; removed: number[] },
+  origin: unknown
+) => void;
+
+/** The field of the awareness state that holds the selection, as
+ *  `{ selection }` with the presence bytes in base64, or `null`. */
+const field = 'folio';
+
 const peersEffect = StateEffect.define<Peer[]>();
+const sharedEffect = StateEffect.define<Peer[]>();
 
 /** Show these peers, in place of the ones shown before. */
 export function setPeers(view: EditorView, peers: Peer[]) {
@@ -66,22 +87,87 @@ function decorate(core: FolioCore, peers: Peer[], length: number): DecorationSet
   return Decoration.set(ranges, true);
 }
 
-export function presence(core: FolioCore, host: Required<FolioHost>) {
+function toBase64(bytes: Uint8Array) {
+  return btoa(String.fromCharCode(...bytes));
+}
+
+function fromBase64(text: unknown) {
+  if (typeof text !== 'string') return undefined;
+  try {
+    return Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
+  } catch {
+    return undefined;
+  }
+}
+
+/** The other clients with a selection, named and colored as y-prosemirror
+ *  does. */
+function peersOf(awareness: FolioAwareness): Peer[] {
+  const peers: Peer[] = [];
+  for (const [id, state] of awareness.getStates()) {
+    const selection = id === awareness.clientID ? undefined : fromBase64(state[field]?.selection);
+    if (!selection) continue;
+    const user = state.user ?? {};
+    peers.push({ id, name: user.name ?? `User: ${id}`, color: user.color ?? '#ffa500', selection });
+  }
+  return peers;
+}
+
+/** Keep the user's selection in `awareness` while the editor has the
+ *  focus, and draw the selections of the other clients. */
+function share(core: FolioCore, awareness: FolioAwareness) {
+  const write = (view: EditorView, active = focused(view)) => {
+    const bytes = active ? core.presence() : undefined;
+    const value = bytes ? { selection: toBase64(bytes) } : null;
+    const state = awareness.getLocalState();
+    if (state && state[field]?.selection !== value?.selection) awareness.setLocalStateField(field, value);
+  };
+  const plugin = ViewPlugin.define((view) => {
+    const changed: AwarenessListener = ({ added, updated, removed }) => {
+      // What `write` sets draws nothing here.
+      if ([...added, ...updated, ...removed].every((id) => id === awareness.clientID)) return;
+      view.dispatch({ effects: sharedEffect.of(peersOf(awareness)) });
+    };
+    // Into a table cell is no blur: the cell's editor is inside.
+    const left = (event: FocusEvent) => {
+      if (!(event.relatedTarget instanceof Node && view.dom.contains(event.relatedTarget))) write(view, false);
+    };
+    awareness.on('change', changed);
+    view.dom.addEventListener('focusout', left);
+    return {
+      destroy() {
+        awareness.off('change', changed);
+        view.dom.removeEventListener('focusout', left);
+        if (awareness.getLocalState()?.[field]) awareness.setLocalStateField(field, null);
+      }
+    };
+  });
+  const send = EditorView.updateListener.of((update) => {
+    if (update.selectionSet || update.focusChanged) write(update.view);
+  });
+  return [plugin, send];
+}
+
+export function presence(core: FolioCore, host: Required<FolioHost>, awareness?: FolioAwareness) {
   const peers = ViewPlugin.fromClass(
     class {
       peers: Peer[] = [];
-      decorations: DecorationSet = Decoration.none;
+      shared: Peer[] = awareness ? peersOf(awareness) : [];
+      decorations: DecorationSet;
+      constructor(view: EditorView) {
+        this.decorations = decorate(core, this.shared, view.state.doc.length);
+      }
       update(update: ViewUpdate) {
         let changed = update.docChanged;
         for (const tr of update.transactions) {
           for (const effect of tr.effects) {
-            if (effect.is(peersEffect)) {
-              this.peers = effect.value;
-              changed = true;
-            }
+            if (effect.is(peersEffect)) this.peers = effect.value;
+            else if (effect.is(sharedEffect)) this.shared = effect.value;
+            else continue;
+            changed = true;
           }
         }
-        if (changed) this.decorations = decorate(core, this.peers, update.state.doc.length);
+        if (changed) this.decorations = decorate(core, [...this.peers, ...this.shared], update.state.doc.length);
       }
     },
     { decorations: (plugin) => plugin.decorations }
@@ -89,7 +175,7 @@ export function presence(core: FolioCore, host: Required<FolioHost>) {
   const send = EditorView.updateListener.of((update) => {
     if (update.selectionSet) host.presence(core.presence());
   });
-  return [peers, send, presenceTheme];
+  return [peers, send, awareness ? share(core, awareness) : [], presenceTheme];
 }
 
 const presenceTheme = EditorView.baseTheme({
