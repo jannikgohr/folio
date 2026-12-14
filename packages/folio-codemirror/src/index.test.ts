@@ -100,6 +100,17 @@ describe('folio in CodeMirror', () => {
     expect(view.contentDOM.textContent).toContain('[!tip] Title');
   });
 
+  it('writes a callout title from the one its type gives it', () => {
+    const { core, view } = open('> [!warning]\n> body\n\nnext');
+    caret(view, view.state.doc.length);
+    const title = view.contentDOM.querySelector('.cm-folio-callout-default-title') as HTMLElement;
+    title.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    expect(view.state.selection.main.head).toBe('[!warning]'.length);
+    expect(view.contentDOM.textContent).not.toContain('Warning');
+    type(view, 'M');
+    expect(core.markdown()).toBe('> [!warning] M\n> body\n\nnext\n');
+  });
+
   it('ticks a task through its box', () => {
     const { core, view } = open('- [ ] todo');
     const box = view.contentDOM.querySelector('input.cm-folio-task') as HTMLInputElement;

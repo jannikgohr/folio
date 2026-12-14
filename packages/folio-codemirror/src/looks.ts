@@ -266,31 +266,29 @@ export function sameCallout(a: CoreCallout | undefined, b: CoreCallout | undefin
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-/** The icon that stands for a callout's `[!type]` away from the caret. A
- *  click puts the caret behind the type, which shows the marker. Right
- *  behind `]` a typed letter would end the callout. */
+/** Puts the caret behind the type of the callout `span` heads, which shows
+ *  its marker. */
+function editType(view: EditorView, span: HTMLElement, event: MouseEvent) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  const line = view.state.doc.lineAt(view.posAtDOM(span));
+  clickAt(view, event, line.from + line.text.indexOf(']', line.text.indexOf('[!')));
+}
+
+/** The icon that stands for a callout's `[!type]` away from the caret. */
 class CalloutIcon extends WidgetType {
-  constructor(
-    readonly name: string,
-    readonly length: number
-  ) {
+  constructor(readonly name: string) {
     super();
   }
   eq(other: CalloutIcon) {
-    return other.name === this.name && other.length === this.length;
+    return other.name === this.name;
   }
   toDOM(view: EditorView) {
     const span = document.createElement('span');
     span.className = 'cm-folio-callout-icon';
     const svg = icon(this.name);
     if (svg) span.append(svg);
-    span.addEventListener('mousedown', (event) => {
-      if (event.button !== 0) return;
-      event.preventDefault();
-      const from = view.posAtDOM(span);
-      const marker = view.state.doc.sliceString(from, from + this.length);
-      clickAt(view, event, from + Math.max(marker.indexOf(']'), 0));
-    });
+    span.addEventListener('mousedown', (event) => editType(view, span, event));
     return span;
   }
   ignoreEvent(event: Event) {
@@ -298,7 +296,8 @@ class CalloutIcon extends WidgetType {
   }
 }
 
-/** The title a callout without one gets from its type. */
+/** The title a callout without one gets from its type, away from the
+ *  caret. A click puts the caret behind the marker to write one. */
 class CalloutTitle extends WidgetType {
   constructor(readonly title: string) {
     super();
@@ -306,11 +305,19 @@ class CalloutTitle extends WidgetType {
   eq(other: CalloutTitle) {
     return other.title === this.title;
   }
-  toDOM() {
+  toDOM(view: EditorView) {
     const span = document.createElement('span');
     span.className = 'cm-folio-callout-title cm-folio-callout-default-title';
     span.textContent = this.title;
+    span.addEventListener('mousedown', (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      clickAt(view, event, view.posAtDOM(span));
+    });
     return span;
+  }
+  ignoreEvent(event: Event) {
+    return event.type === 'mousedown';
   }
 }
 
@@ -518,7 +525,7 @@ function decorations(
           if (decoration.value === 'code') ranges.push(codeSpan.range(decoration.from, decoration.to));
           break;
         case 'icon': {
-          const widget = new CalloutIcon(decoration.value ?? '', decoration.to - decoration.from);
+          const widget = new CalloutIcon(decoration.value ?? '');
           replace(view, Decoration.replace({ widget }), decoration.from, decoration.to, ranges);
           break;
         }
@@ -695,7 +702,7 @@ export const theme = EditorView.baseTheme({
   '.cm-folio-callout-last': { paddingBottom: '0.7em', backgroundSize: '100% calc(100% - 0.3em)' },
   '.cm-folio-callout-first.cm-folio-callout-last': { backgroundSize: '100% calc(100% - 0.6em)' },
   '.cm-folio-callout-title': { color: 'var(--folio-callout-color)', fontWeight: '600' },
-  '.cm-folio-callout-default-title': { marginLeft: '0.4em' },
+  '.cm-folio-callout-default-title': { marginLeft: '0.4em', userSelect: 'none' },
   '.cm-folio-callout-icon': {
     display: 'inline-block',
     width: '1em',
