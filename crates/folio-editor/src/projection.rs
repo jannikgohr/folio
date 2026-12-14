@@ -79,9 +79,8 @@ pub struct LineInfo {
     pub kind: String,
     /// How many list items hold the block.
     pub depth: u32,
-    /// The quotes that hold the block, outermost first, each with how
-    /// many list items hold it.
-    pub quoted: Vec<(BlockId, u32)>,
+    /// The quotes that hold the block, outermost first.
+    pub quoted: Vec<Quote>,
     /// The level of a heading.
     pub level: Option<u8>,
     /// The number of an item in an ordered list. `None` for a bullet.
@@ -92,10 +91,17 @@ pub struct LineInfo {
     pub info: Option<String>,
     /// Where a table cell is in its table.
     pub cell: Option<Cell>,
-    /// The first block of each quote that holds the block, innermost
-    /// first, where that block is a paragraph. A callout's marker is
-    /// there.
-    pub heads: Vec<BlockId>,
+}
+
+/// A quote that holds a block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Quote {
+    pub id: BlockId,
+    /// How many list items hold the quote.
+    pub depth: u32,
+    /// The quote's first block, where that is a paragraph. A callout's
+    /// marker is there.
+    pub head: Option<BlockId>,
 }
 
 /// Where a table cell is: row 0 is the head. `align` is the alignment of
@@ -230,18 +236,21 @@ impl Projection {
     /// nearest quote around the line whose first paragraph starts with a
     /// callout's marker.
     pub fn callout(&self, editor: &Editor, index: usize) -> Option<(usize, Callout)> {
+        self.lines[index].info.quoted.iter().rev().find_map(|quote| self.callout_of(editor, quote))
+    }
+
+    /// The callout a quote is, and the line that starts it.
+    pub fn callout_of(&self, editor: &Editor, quote: &Quote) -> Option<(usize, Callout)> {
         if !editor.callouts() {
             return None;
         }
-        self.lines[index].info.heads.iter().find_map(|head| {
-            let at = self.line_of(head)?;
-            let text = &self.lines[at].text;
-            // Most quotes are not callouts, and this spares them a parse.
-            if !text.starts_with("[!") {
-                return None;
-            }
-            Some((at, callout::header(text, &self.parsed(editor, at))?))
-        })
+        let at = self.line_of(quote.head.as_ref()?)?;
+        let text = &self.lines[at].text;
+        // Most quotes are not callouts, and this spares them a parse.
+        if !text.starts_with("[!") {
+            return None;
+        }
+        Some((at, callout::header(text, &self.parsed(editor, at))?))
     }
 
     /// The view replaced `from..to` of its text with `insert` and put its
@@ -442,7 +451,7 @@ impl Projection {
         {
             let tree = editor.doc().tree();
             let mut found = Vec::new();
-            walk(&tree.blocks, 0, &[], &[], editor.doc().schema(), &mut found);
+            walk(&tree.blocks, 0, &[], editor.doc().schema(), &mut found);
             assert_eq!(found.len(), self.lines.len(), "a line for every block");
             for ((node, info), line) in found.into_iter().zip(&self.lines) {
                 let shown = self.text_of(editor, &node.id, &info, node.text.clone()).0;
@@ -458,7 +467,7 @@ impl Projection {
     fn lay_out(&mut self, editor: &Editor) -> Option<Change> {
         let tree = editor.doc().tree();
         let mut found = Vec::new();
-        walk(&tree.blocks, 0, &[], &[], editor.doc().schema(), &mut found);
+        walk(&tree.blocks, 0, &[], editor.doc().schema(), &mut found);
         let active = editor.buffer().map(|buffer| buffer.block());
         // The old line each new one keeps, if any.
         let kept: Vec<Option<usize>> = found
@@ -611,8 +620,7 @@ fn locate(starts: &[usize], offset: usize) -> (usize, usize) {
 fn walk<'a>(
     nodes: &'a [Node],
     depth: u32,
-    quoted: &[(BlockId, u32)],
-    heads: &[BlockId],
+    quoted: &[Quote],
     schema: &Schema,
     out: &mut Vec<(&'a Node, LineInfo)>,
 ) {
@@ -647,7 +655,6 @@ fn walk<'a>(
             checked,
             info,
             cell: None,
-            heads: heads.to_vec(),
         };
         if node.kind == kind::TABLE {
             table(node, line, out);
@@ -660,21 +667,14 @@ fn walk<'a>(
         let (depth, quoted) = match node.kind.as_str() {
             kind::LIST_ITEM => (depth + 1, quoted),
             kind::QUOTE => {
-                inner = [quoted, &[(node.id.clone(), depth)]].concat();
+                let head = node.children.first().filter(|first| first.kind == kind::PARAGRAPH);
+                let quote = Quote { id: node.id.clone(), depth, head: head.map(|head| head.id.clone()) };
+                inner = [quoted, &[quote]].concat();
                 (depth, &inner[..])
             }
             _ => (depth, quoted),
         };
-        let head =
-            node.children.first().filter(|first| node.kind == kind::QUOTE && first.kind == kind::PARAGRAPH);
-        match head {
-            Some(head) => {
-                let heads: Vec<BlockId> =
-                    std::iter::once(head.id.clone()).chain(heads.iter().cloned()).collect();
-                walk(&node.children, depth, quoted, &heads, schema, out);
-            }
-            None => walk(&node.children, depth, quoted, heads, schema, out),
-        }
+        walk(&node.children, depth, quoted, schema, out);
     }
 }
 

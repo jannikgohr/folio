@@ -73,6 +73,8 @@ pub struct BlockView {
 pub struct QuoteView {
     /// How many list items hold the quote.
     pub depth: u32,
+    /// The quote is a callout.
+    pub callout: bool,
     /// The block is the quote's first.
     pub first: bool,
     /// The block is the quote's last.
@@ -125,9 +127,11 @@ pub struct WidgetView {
     /// The callout it is in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callout: Option<CalloutView>,
-    /// How many list items and quotes hold it.
+    /// How many list items hold it.
     pub depth: u32,
-    pub quotes: u32,
+    /// The quotes that hold it, outermost first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quoted: Vec<QuoteView>,
 }
 
 /// A heading for an outline: its plain text, with atoms as the text they
@@ -657,16 +661,17 @@ impl Session {
         let lines = self.projection.lines();
         let holds = |at: Option<usize>, quote: &BlockId| {
             at.and_then(|at| lines.get(at))
-                .is_some_and(|line| line.info.quoted.iter().any(|(id, _)| id == quote))
+                .is_some_and(|line| line.info.quoted.iter().any(|other| &other.id == quote))
         };
         lines[index]
             .info
             .quoted
             .iter()
-            .map(|(quote, depth)| QuoteView {
-                depth: *depth,
-                first: !holds(index.checked_sub(1), quote),
-                last: !holds(Some(index + 1), quote),
+            .map(|quote| QuoteView {
+                depth: quote.depth,
+                callout: self.projection.callout_of(&self.editor, quote).is_some(),
+                first: !holds(index.checked_sub(1), &quote.id),
+                last: !holds(Some(index + 1), &quote.id),
             })
             .collect()
     }
@@ -704,8 +709,8 @@ impl Session {
                 }
                 _ => {
                     let callout = self.callout_at(index).map(|(view, _)| view);
-                    let (depth, quotes) = (info.depth, info.quoted.len() as u32);
-                    widgets.push(WidgetView { from, to, kind, active: is_active, callout, depth, quotes });
+                    let (depth, quoted) = (info.depth, self.quoted_at(index));
+                    widgets.push(WidgetView { from, to, kind, active: is_active, callout, depth, quoted });
                     ends.push(index);
                 }
             }
@@ -1577,9 +1582,36 @@ mod tests {
                 vec![whole],
             ]
         );
-        let widgets: Vec<_> =
-            session.widgets().into_iter().map(|widget| (widget.kind, widget.depth, widget.quotes)).collect();
+        let widgets: Vec<_> = session
+            .widgets()
+            .into_iter()
+            .map(|widget| (widget.kind, widget.depth, widget.quoted.len()))
+            .collect();
         assert_eq!(widgets, [("table", 0, 1)]);
+
+        // A callout is told apart from the quotes around and inside it.
+        let mut session =
+            Session::open("> [!warning] W\n> > inner\n\n> outer\n> > [!tip]\n> > - item\n> >   > deep");
+        let callouts = |session: &Session| {
+            let view = session.view(0, session.text().encode_utf16().count());
+            view.blocks
+                .iter()
+                .map(|block| block.quoted.iter().map(|quote| (quote.depth, quote.callout)).collect())
+                .collect::<Vec<Vec<_>>>()
+        };
+        assert_eq!(
+            callouts(&session),
+            [
+                vec![(0, true)],
+                vec![(0, true), (0, false)],
+                vec![(0, false)],
+                vec![(0, false), (0, true)],
+                vec![(0, false), (0, true)],
+                vec![(0, false), (0, true), (1, false)],
+            ]
+        );
+        session.configure(&Features { callouts: Some(false), ..Features::default() });
+        assert!(callouts(&session).iter().flatten().all(|(_, callout)| !callout));
     }
 
     #[test]
