@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { EditorView } from '@codemirror/view';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
 import {
   applyAnswer,
@@ -122,6 +122,25 @@ describe('menus', () => {
     expect(state.buttons.map((button) => button.mark)).toEqual(['strong', 'em', 'strike', 'code', 'link']);
     surfaces.toolbar.actions.press('strong');
     expect(core.markdown()).toBe('a **word** here\n');
+  });
+
+  it('measure the toolbar on the text the note has when the layout is read', async () => {
+    const shrinks = [
+      (core: FolioEditor, view: EditorView) => applyAnswer(view, core.paste('short')),
+      (core: FolioEditor, view: EditorView) => applyAnswer(view, core.replaceMarkdown('short'), false)
+    ];
+    for (const shrink of shrinks) {
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { core, view, surfaces } = open('a longer note\n\nwith two paragraphs');
+      applyAnswer(view, core.select(0, view.state.doc.length));
+      shrink(core, view);
+      await new Promise<void>((resolve) => view.requestMeasure({ read: () => {}, write: resolve }));
+      // CodeMirror logs an error thrown while it measures.
+      expect(errors).not.toHaveBeenCalled();
+      errors.mockRestore();
+      const { from, to } = view.state.selection.main;
+      expect(surfaces.toolbar.state === null).toBe(from === to);
+    }
   });
 
   it('leave a selection to the system when the toolbar is off', async () => {

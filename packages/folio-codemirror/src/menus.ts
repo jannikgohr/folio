@@ -31,12 +31,16 @@ interface Entry {
 }
 
 /** Show a surface once the layout can be read, which it cannot during an
- *  update. */
-function measured(view: EditorView, from: number, to: number, show: (anchor: Anchor) => void) {
+ *  update. The text may change before then, so `range` gives the place
+ *  at that time, or nothing when the surface no longer wants it. */
+function measured(view: EditorView, range: () => CoreRange | undefined, show: (anchor: Anchor) => void) {
   view.requestMeasure({
-    // A place that is not drawn has no coordinates. The editor stands in.
-    read: (view) => anchorOf(view, from, to) ?? view.contentDOM.getBoundingClientRect(),
-    write: show
+    read: (view) => {
+      const at = range();
+      // A place that is not drawn has no coordinates. The editor stands in.
+      return at && (anchorOf(view, at.from, at.to) ?? view.contentDOM.getBoundingClientRect());
+    },
+    write: (anchor) => anchor && show(anchor)
   });
 }
 
@@ -116,8 +120,9 @@ class Completion {
     const trigger = this.trigger;
     if (!trigger) return;
     const entries = this.entries;
-    measured(this.view, trigger.from, trigger.from, (anchor) => {
-      if (this.trigger !== trigger) return;
+    // A change of the text finds the trigger anew.
+    const at = () => (this.trigger === trigger ? { from: trigger.from, to: trigger.from } : undefined);
+    measured(this.view, at, (anchor) => {
       const state: CompletionState = {
         kind: trigger.kind,
         query: trigger.query,
@@ -166,6 +171,8 @@ class Selection {
   dragging = false;
   linkOpen = false;
   toolbarShown = false;
+  /** Counts the toolbar's draws, so only the latest one shows it. */
+  toolbarRequest = 0;
   toolbarActions: ToolbarActions;
   linkActions: LinkActions;
 
@@ -213,11 +220,14 @@ class Selection {
     const hidden = !this.showToolbar || from === to || this.dragging || this.linkOpen || !focused(this.view);
     const buttons = hidden ? [] : this.core.toolbar();
     if (buttons.length === 0) {
+      this.toolbarRequest++;
       if (this.toolbarShown) this.surfaces.toolbar.update(null, this.toolbarActions, this.view);
       this.toolbarShown = false;
       return;
     }
-    measured(this.view, from, to, (anchor) => {
+    const request = ++this.toolbarRequest;
+    const at = () => (request === this.toolbarRequest ? this.view.state.selection.main : undefined);
+    measured(this.view, at, (anchor) => {
       this.toolbarShown = true;
       this.surfaces.toolbar.update({ buttons, anchor }, this.toolbarActions, this.view);
     });
@@ -229,7 +239,8 @@ class Selection {
     if (this.view.state.readOnly || (from === to && href === undefined)) return false;
     this.linkOpen = true;
     this.drawToolbar();
-    measured(this.view, from, to, (anchor) => {
+    const at = () => (this.linkOpen ? this.view.state.selection.main : undefined);
+    measured(this.view, at, (anchor) => {
       const state: LinkState = { href: href ?? '', existing: href !== undefined, anchor };
       this.surfaces.link.update(state, this.linkActions, this.view);
     });
