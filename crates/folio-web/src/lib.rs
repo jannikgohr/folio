@@ -83,7 +83,8 @@ pub struct CalloutView {
 /// `mark`, `atom`, or for a callout's first line `icon`, `title` and
 /// `default-title`. `value` is the replacement text, the mark's name, the
 /// atom's kind, the icon's Lucide name or the default title, and `attrs`
-/// are an atom's attributes, such as an image's `src`.
+/// are an atom's or a mark's attributes, such as an image's `src` or a
+/// link's `href`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DecorationView {
     pub from: usize,
@@ -559,7 +560,9 @@ impl Session {
                     Look::Replaced(text) => ("replaced", Some(text), None),
                     Look::Marker => ("marker", None, None),
                     Look::Span(name) => ("span", Some(name), None),
-                    Look::Mark(name) => ("mark", Some(name), None),
+                    Look::Mark(name, attrs) => {
+                        ("mark", Some(name), Some(attrs).filter(|attrs| !attrs.is_empty()))
+                    }
                     Look::Atom(atom) => ("atom", Some(atom.kind), Some(atom.attrs)),
                     Look::Icon(name) => ("icon", Some(name), None),
                     Look::Title => ("title", None, None),
@@ -1457,6 +1460,10 @@ mod tests {
         assert_eq!(cells[2], (Some(1), Some(0), Some('l')));
         let image = view.decorations.iter().find(|decoration| decoration.look == "atom").unwrap();
         assert_eq!(image.attrs.as_ref().unwrap()["src"], "pic.png");
+        let session = Session::open("[a](x)");
+        let link =
+            session.view(0, 1).decorations.into_iter().find(|decoration| decoration.look == "mark").unwrap();
+        assert_eq!(link.attrs.unwrap()["href"], "x");
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use folio_markdown::{ConstructKind, ParsedInline, atom};
-use folio_model::{Atom, UnitKind};
+use folio_model::{Atom, MarkValue, UnitKind};
 
 /// How a stretch of a block's Markdown looks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,8 +23,9 @@ pub enum Look {
     /// markers and its text, so a view can draw the markers as part of
     /// it, such as the backticks of code.
     Span(String),
-    /// Text that carries a mark, by the mark's name.
-    Mark(String),
+    /// Text that carries a mark, by the mark's name, with its attributes,
+    /// such as a link's `href`.
+    Mark(String, BTreeMap<String, String>),
     /// The source of an atom, or its label, with the atom.
     Atom(Atom),
     /// A callout's marker, shown as the icon of its type, by the icon's
@@ -103,26 +104,34 @@ pub fn decorate(parsed: &ParsedInline, selection: Option<Range<usize>>) -> Vec<D
         }
     }
     // A mark over touching units is one stretch, so a view draws its
-    // background and corners once, not around every character.
-    let mut runs: BTreeMap<&str, Range<usize>> = BTreeMap::new();
+    // background and corners once, not around every character. Two links
+    // side by side stay two.
+    let mark = |name: &str, value: &MarkValue, range| {
+        let attrs = match value {
+            MarkValue::Attrs(attrs) => attrs.clone(),
+            MarkValue::On => BTreeMap::new(),
+        };
+        Decoration { range, look: Look::Mark(name.to_owned(), attrs) }
+    };
+    let mut runs: BTreeMap<&str, (Range<usize>, &MarkValue)> = BTreeMap::new();
     for (unit, source) in units.iter().zip(parsed.map.sources()) {
         if source.is_empty()
             || whole.iter().any(|outer| outer.start <= source.start && source.end <= outer.end)
         {
             continue;
         }
-        for name in unit.marks.keys() {
+        for (name, value) in unit.marks.iter() {
             match runs.get_mut(name.as_str()) {
-                Some(run) if run.end == source.start => run.end = source.end,
+                Some((run, held)) if run.end == source.start && *held == value => run.end = source.end,
                 _ => {
-                    if let Some(run) = runs.insert(name, source.clone()) {
-                        out.push(Decoration { range: run, look: Look::Mark(name.clone()) });
+                    if let Some((run, held)) = runs.insert(name, (source.clone(), value)) {
+                        out.push(mark(name, held, run));
                     }
                 }
             }
         }
     }
-    out.extend(runs.into_iter().map(|(name, range)| Decoration { range, look: Look::Mark(name.to_owned()) }));
+    out.extend(runs.into_iter().map(|(name, (range, value))| mark(name, value, range)));
     out.sort_by_key(|decoration| (decoration.range.start, decoration.range.end));
     out
 }
@@ -158,7 +167,11 @@ mod tests {
         let away = looks("a **bc** c", None);
         assert_eq!(
             away,
-            [("**", Look::Hidden), ("bc", Look::Mark(mark::STRONG.to_owned())), ("**", Look::Hidden)]
+            [
+                ("**", Look::Hidden),
+                ("bc", Look::Mark(mark::STRONG.to_owned(), BTreeMap::new())),
+                ("**", Look::Hidden)
+            ]
         );
         let at = looks("a **bc** c", Some(4..4));
         assert_eq!(
@@ -166,7 +179,7 @@ mod tests {
             [
                 ("**", Look::Marker),
                 ("**bc**", Look::Span(mark::STRONG.to_owned())),
-                ("bc", Look::Mark(mark::STRONG.to_owned())),
+                ("bc", Look::Mark(mark::STRONG.to_owned(), BTreeMap::new())),
                 ("**", Look::Marker)
             ]
         );
@@ -184,5 +197,17 @@ mod tests {
             [("[[Note|a note]]", Look::Replaced("a note".to_owned())), ("[[Note|a note]]", note())]
         );
         assert_eq!(looks(text, Some(text.len()..text.len())), [("[[Note|a note]]", note())]);
+    }
+
+    #[test]
+    fn a_link_carries_its_address_and_ends_where_the_next_one_starts() {
+        let link = |href: &str| {
+            Look::Mark(mark::LINK.to_owned(), BTreeMap::from([("href".to_owned(), href.to_owned())]))
+        };
+        let marks: Vec<_> = looks("[a](x)[b](y)", None)
+            .into_iter()
+            .filter(|(_, look)| matches!(look, Look::Mark(..)))
+            .collect();
+        assert_eq!(marks, [("a", link("x")), ("b", link("y"))]);
     }
 }
