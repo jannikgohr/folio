@@ -209,6 +209,21 @@ export class TableWidget extends WidgetType {
     state.editor.sync(focus);
   }
 
+  /** Where a place in a cell is on the screen: its cell, so that scrolling
+   *  to the caret shows the cell and not the whole table. A cell scrolled
+   *  out of the table's box sideways counts as at the box's edge. */
+  coordsAt(dom: HTMLElement, pos: number) {
+    const state = mounted.get(dom);
+    const cell = state?.widget.cells.find((cell) => pos >= cell.start && pos <= cell.start + cell.text.length);
+    const element = cell && state!.table.rows[cell.row]?.cells[cell.column];
+    if (!element) return null;
+    const rect = element.getBoundingClientRect();
+    const box = (element.closest('.cm-folio-table-scroller') ?? dom) as HTMLElement;
+    const edge = box.getBoundingClientRect().left + box.clientLeft + parseFloat(getComputedStyle(box).paddingLeft);
+    const left = Math.max(rect.left, edge);
+    return { left, right: Math.max(rect.right, left), top: rect.top, bottom: rect.bottom };
+  }
+
   /** Where the table starts and ends in the view's text. */
   edges(view: EditorView, dom: HTMLElement) {
     const from = view.posAtDOM(dom);
