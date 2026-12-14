@@ -106,7 +106,8 @@ impl Callout {
     }
 
     /// How the first line looks. While the selection touches the line the
-    /// marker shows. Away from it, a known type shows its icon instead.
+    /// marker shows and a missing title stays empty. Away from it, a known
+    /// type shows its icon instead.
     pub fn decorate(&self, selection: Option<Range<usize>>) -> Vec<Decoration> {
         let touched = selection.is_some_and(|selection| selection.start <= self.line_end);
         let marker = self.marker.clone();
@@ -115,12 +116,14 @@ impl Callout {
             _ => Look::Marker,
         };
         let title = match &self.title {
-            Some(title) => Decoration { range: title.clone(), look: Look::Title },
-            None => {
-                Decoration { range: marker.end..marker.end, look: Look::DefaultTitle(self.default_title()) }
-            }
+            Some(title) => Some(Decoration { range: title.clone(), look: Look::Title }),
+            None if touched => None,
+            None => Some(Decoration {
+                range: marker.end..marker.end,
+                look: Look::DefaultTitle(self.default_title()),
+            }),
         };
-        vec![Decoration { range: marker, look }, title]
+        [Some(Decoration { range: marker, look }), title].into_iter().flatten().collect()
     }
 }
 
@@ -205,5 +208,9 @@ mod tests {
         assert_eq!(looks(None), [Look::Icon("flame".to_owned()), Look::Title]);
         assert_eq!(looks(Some(12..12)), [Look::Marker, Look::Title]);
         assert_eq!(looks(Some(14..14)), [Look::Icon("flame".to_owned()), Look::Title]);
+        let bare = callout("[!tip]\nbody").unwrap();
+        let looks = |selection| bare.decorate(selection).into_iter().map(|d| d.look).collect::<Vec<_>>();
+        assert_eq!(looks(None), [Look::Icon("flame".to_owned()), Look::DefaultTitle("Tip".to_owned())]);
+        assert_eq!(looks(Some(5..5)), [Look::Marker]);
     }
 }
