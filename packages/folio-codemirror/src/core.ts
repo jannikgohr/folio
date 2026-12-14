@@ -39,6 +39,9 @@ export interface CoreBlock {
   /** The alignment of a cell's column. */
   align?: 'l' | 'c' | 'r' | '-';
   active: boolean;
+  /** How many quote markers, `>`, each of its lines shows: one for each
+   *  of `quoted` while it has the caret. */
+  markers: number;
   /** The callout the block is in: a quote whose first line starts with
    *  `[!type]`. */
   callout?: CoreCallout;
