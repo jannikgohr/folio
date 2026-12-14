@@ -208,6 +208,9 @@ export interface FolioFeatures {
   autoPair?: boolean;
   /** A quote that starts with `[!type]` is a callout. Off, it is a quote. */
   callouts?: boolean;
+  /** The browser checks the spelling of prose, for a host without
+   *  checkers of its own. Unlike the others, off unless set. */
+  spellcheck?: boolean;
 }
 
 /** Marks a transaction that carries the core's answer, so it is not sent

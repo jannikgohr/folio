@@ -8,7 +8,7 @@ import { type EditorState, type Range, StateField } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
 import { type FolioCore, reconfigured } from './core';
 import type { FolioHost } from './host';
-import { Diagram, Formula, inner } from './looks';
+import { Diagram, Formula, inner, spellchecked } from './looks';
 import { cellsOf, type TableContext, TableWidget } from './tables';
 
 function blockWidgets(
@@ -23,7 +23,15 @@ function blockWidgets(
     const { callout } = widget;
     if (widget.kind === 'table') {
       const cells = cellsOf(core, state, widget.from, widget.to);
-      const table = new TableWidget(cells, widget.to - widget.from, tables, index++, state.readOnly, callout);
+      const table = new TableWidget(
+        cells,
+        widget.to - widget.from,
+        tables,
+        index++,
+        state.readOnly,
+        callout,
+        state.facet(spellchecked)
+      );
       ranges.push(Decoration.replace({ widget: table, block: true }).range(widget.from, widget.to));
       continue;
     }

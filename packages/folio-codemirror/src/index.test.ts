@@ -685,7 +685,9 @@ describe('checks', () => {
     expect(underlined(view)).toHaveLength(1);
     view.posAtCoords = () => 5;
     const click = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
-    view.contentDOM.querySelector('.cm-folio-diagnostic')!.dispatchEvent(click);
+    const underline = view.contentDOM.querySelector('.cm-folio-diagnostic')!;
+    expect(underline.getAttribute('data-diagnostic-kind')).toBe('spelling');
+    underline.dispatchEvent(click);
     expect(click.defaultPrevented).toBe(true);
     const [diagnostic, event, context] = menu.mock.calls[0];
     expect(event).toBe(click);
@@ -730,9 +732,18 @@ describe('checks', () => {
     const { view } = open('a `b` **c**', {}, { spellcheck: true });
     // Markers show around the caret.
     caret(view, view.state.doc.length - 2);
+    const nonProse = () =>
+      ['.cm-folio-mark-code', '.cm-folio-marker'].map((look) =>
+        view.contentDOM.querySelector(look)?.getAttribute('spellcheck')
+      );
     expect(view.contentDOM.getAttribute('spellcheck')).toBe('true');
-    expect(view.contentDOM.querySelector('.cm-folio-mark-code')?.getAttribute('spellcheck')).toBe('false');
-    expect(view.contentDOM.querySelector('.cm-folio-marker')?.getAttribute('spellcheck')).toBe('false');
+    expect(nonProse()).toEqual(['false', 'false']);
+    // It switches while the note is open.
+    configure(view, { spellcheck: false });
+    expect(view.contentDOM.getAttribute('spellcheck')).toBe('false');
+    expect(nonProse()).toEqual(['false', 'false']);
+    configure(view, { spellcheck: true });
+    expect(view.contentDOM.getAttribute('spellcheck')).toBe('true');
     const { view: plain } = open('a');
     expect(plain.contentDOM.getAttribute('spellcheck')).toBe('false');
   });

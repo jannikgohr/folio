@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
 import {
   applyAnswer,
+  configure,
   createFolio,
   type FindState,
   type FolioHost,
@@ -323,7 +324,7 @@ describe('tables', () => {
     const cell = call.segments.find((segment) => segment.text === 'x teh')!;
     call.done([checkFinding(cell, 'teh', 'style')]);
     await vi.advanceTimersByTimeAsync(0);
-    expect(view.dom.querySelector('td .cm-folio-diagnostic-style')?.textContent).toBe('teh');
+    expect(view.dom.querySelector('td [data-diagnostic-kind="style"]')?.textContent).toBe('teh');
     const span = view.dom.querySelector<HTMLElement>('td .cm-folio-diagnostic')!;
     const place = document as unknown as { caretRangeFromPoint?: () => unknown };
     place.caretRangeFromPoint = () => ({ startContainer: span.firstChild, startOffset: 1 });
@@ -336,7 +337,7 @@ describe('tables', () => {
     // The cell with the caret draws them in its own editor.
     view.dispatch({ selection: { anchor: menu.mock.calls[0][0].from } });
     await settled();
-    const underline = () => cellEditor(view)?.contentDOM.querySelector('.cm-folio-diagnostic-style')?.textContent;
+    const underline = () => cellEditor(view)?.contentDOM.querySelector('[data-diagnostic-kind="style"]')?.textContent;
     expect(underline()).toBe('teh');
     // Findings that come in while it is open reach it too.
     recheck(view);
@@ -345,5 +346,19 @@ describe('tables', () => {
     await vi.advanceTimersByTimeAsync(0);
     await settled();
     expect(underline()).toBeUndefined();
+  });
+
+  it('switch the spellcheck of an open cell with the note', async () => {
+    const { view } = open(`${table}\n\nend`, {}, { spellcheck: true });
+    view.dispatch({ selection: { anchor: 0 } });
+    await settled();
+    const spellcheck = () => cellEditor(view)?.contentDOM.getAttribute('spellcheck');
+    expect(spellcheck()).toBe('true');
+    configure(view, { spellcheck: false });
+    await settled();
+    expect(spellcheck()).toBe('false');
+    configure(view, { spellcheck: true });
+    await settled();
+    expect(spellcheck()).toBe('true');
   });
 });

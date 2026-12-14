@@ -4,7 +4,7 @@
  * visible part. Blocks drawn as pictures come from a state field, since
  * CodeMirror takes block decorations only from there.
  */
-import { type Range, StateEffect, type Text } from '@codemirror/state';
+import { Facet, type Range, StateEffect, type Text } from '@codemirror/state';
 import {
   Decoration,
   type DecorationSet,
@@ -340,9 +340,15 @@ export function uncheck(element: HTMLElement) {
   element.setAttribute('spellcheck', 'false');
 }
 
-/** The browser's own spellcheck on prose. Code, math and markers, which
- *  show the address of a link, turn it off for themselves. */
-export const spellcheck = EditorView.contentAttributes.of({ spellcheck: 'true' });
+/** Whether the browser's own spellcheck runs on prose. Code, math and
+ *  markers, which show the address of a link, turn it off for themselves
+ *  either way. */
+export const spellchecked = Facet.define<boolean, boolean>({ combine: (values) => values.some(Boolean) });
+
+export const spellcheck = EditorView.contentAttributes.compute(
+  [spellchecked],
+  (state): Record<string, string> => (state.facet(spellchecked) ? { spellcheck: 'true' } : {})
+);
 
 const hidden = Decoration.replace({});
 const marker = Decoration.mark({ class: 'cm-folio-marker', attributes: { spellcheck: 'false' } });
@@ -352,7 +358,10 @@ const findings = new Map<string, Decoration>();
 function finding(kind: string) {
   let decoration = findings.get(kind);
   if (!decoration) {
-    decoration = Decoration.mark({ class: `cm-folio-diagnostic cm-folio-diagnostic-${kind}` });
+    decoration = Decoration.mark({
+      class: `cm-folio-diagnostic cm-folio-diagnostic-${kind}`,
+      attributes: { 'data-diagnostic-kind': kind }
+    });
     findings.set(kind, decoration);
   }
   return decoration;
