@@ -228,7 +228,7 @@ Links, mentions and checkers:
 On the mindstream side:
 
 - `NoteEditor.svelte` is built around `createFolio`. The y-prosemirror parts go: the seed, the watch for unknown content, the undo snapshot and the presence of the source pane
-- mindstream's components become surfaces: its toolbars through `commands`, `FindBar` through `find`, the wikilink and mention menus through `completion`. The selection toolbar is off on phones
+- mindstream's components become surfaces: its toolbars through `commands`, `FindBar` through `find`, the wikilink and mention menus through `completion` with `kinds: ['wikilink', 'mention']`, which leaves the slash menu to Folio. The selection toolbar is off on phones
 - `host.complete` gives the notes for `[[` and the people for `@`, who come from the note's share. Settings turn wikilinks and mentions off one by one
 - Folio's own mention atom is off for mindstream, for the whole vault: `createFolio({ mentions: false })`, `seedUpdate(body, { mentions: false })` and `folio_editor::note_syntax(false)` in the backend. A typed `@name` stays text, and the `@` menu commits mindstream's link. All three have to agree, since a `@name` is an atom under one syntax and text under the other
 - No source or split mode for Folio notes. Plugin note kinds keep theirs

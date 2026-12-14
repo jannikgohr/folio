@@ -140,14 +140,26 @@ describe('menus', () => {
       complete: async (kind, query) => (kind === 'wikilink' ? [{ label: `${query}ote`, markdown: `[[${query}ote]]` }] : [])
     };
     const { core, view, surfaces } = open('see', host);
+    // The host draws wikilinks, and Folio's own menu the rest.
+    Object.assign(surfaces.completion, { kinds: ['wikilink'] });
+    const drawn = () => new Promise<void>((resolve) => view.requestMeasure({ read: () => {}, write: resolve }));
+    const menu = () => view.dom.querySelector('.cm-folio-menu');
     view.dispatch({ selection: { anchor: 3 } });
     type(view, ' ');
     const shown = surfaces.completion.shown((state) => state.items.length > 0);
     type(view, '[[N');
     const state = await shown;
     expect(state.items[0].label).toBe('Note');
+    expect(menu()).toBeNull();
     surfaces.completion.actions.pick(0);
     expect(core.markdown()).toBe('see [[Note]]\n');
+    applyAnswer(view, core.command('enter'));
+    type(view, '/h');
+    await drawn();
+    expect(surfaces.completion.state).toBeNull();
+    expect(menu()?.textContent).toContain('Heading 2');
+    key(view, 'Escape');
+    expect(menu()).toBeNull();
   });
 
   it('show the toolbar for a selection and toggle a mark', async () => {

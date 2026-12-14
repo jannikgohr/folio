@@ -305,7 +305,8 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
   const { math, mermaid, autoPair, callouts } = options;
   core.configure({ math, mermaid, autoPair, callouts });
   const host = withDefaults(options.host ?? {});
-  const surfaces = { ...defaultSurfaces(), ...options.surfaces };
+  const plain = defaultSurfaces();
+  const surfaces = { ...plain, ...options.surfaces };
   const code = codeTools(core, surfaces);
   const takesFiles = options.host?.storeFile !== undefined;
   return [
@@ -313,7 +314,7 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
     readOnlySync(core),
     coreOf.of(core),
     handOver(core),
-    menus(core, host, surfaces, options.selectionToolbar ?? true, takesFiles),
+    menus(core, host, surfaces, plain.completion, options.selectionToolbar ?? true, takesFiles),
     commands(core, host, takesFiles, surfaces.commands),
     handles(core),
     presence(core, host),

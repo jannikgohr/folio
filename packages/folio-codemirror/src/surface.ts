@@ -50,6 +50,12 @@ export interface CompletionActions {
   dismiss(): void;
 }
 
+/** Draws the completion menu. With `kinds` it draws only those, and
+ *  Folio's own menu draws the rest. */
+export interface CompletionSurface extends Surface<CompletionState, CompletionActions> {
+  kinds?: readonly CompletionKind[];
+}
+
 export interface ToolbarButton {
   /** The mark it toggles: `strong`, `em`, `strike`, `code` or `link`. */
   mark: string;
@@ -182,7 +188,7 @@ export interface CommandsActions {
 
 /** The surfaces of an editor. A host replaces any of them. */
 export interface FolioSurfaces {
-  completion: Surface<CompletionState, CompletionActions>;
+  completion: CompletionSurface;
   toolbar: Surface<ToolbarState, ToolbarActions>;
   link: Surface<LinkState, LinkActions>;
   find: Surface<FindState, FindActions>;
