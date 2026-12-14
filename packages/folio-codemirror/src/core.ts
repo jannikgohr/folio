@@ -150,12 +150,12 @@ export interface FolioCore {
   version(): number;
 }
 
-/** The update turned read-only on or off. */
 /** The host switched features. Unlike `redraw`, which code highlighting
  *  sends later and which may come after the core is freed, it is sent
  *  right away, so the widgets field may ask the core for it. */
 export const reconfigured = StateEffect.define<null>();
 
+/** The update turned read-only on or off. */
 export function switched(update: ViewUpdate) {
   return update.state.readOnly !== update.startState.readOnly;
 }
