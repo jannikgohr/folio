@@ -3,15 +3,18 @@
  * through the host. With `openLinksOnClick` a plain click does too, while
  * the link is drawn as one: away from the caret, its source hidden. Once
  * the caret is in it, by the keyboard or the link popover, its source
- * shows, and a plain click there places the caret to edit it.
+ * shows, and a plain click there places the caret to edit it. As a
+ * function, it decides per link which plain clicks open.
  */
 import { EditorSelection, Facet } from '@codemirror/state';
 import { EditorView, type MouseSelectionStyle } from '@codemirror/view';
-import type { CoreDecoration, FolioCore } from './core';
+import type { CoreDecoration, FolioCore, FolioFeatures } from './core';
 import type { FolioHost, LinkKind } from './host';
 
-/** A plain click opens a link. */
-export const linksOnClick = Facet.define<boolean, boolean>({ combine: (values) => values.some(Boolean) });
+type OnClick = NonNullable<FolioFeatures['openLinksOnClick']>;
+
+/** Whether a plain click opens a link, or which links it opens. */
+export const linksOnClick = Facet.define<OnClick, OnClick>({ combine: (values) => values[0] ?? false });
 
 /** The link or wikilink at `at` among the decorations of the core's view
  *  model, and whether it is drawn as a link, with its source hidden. */
@@ -43,12 +46,14 @@ const dragThreshold = 5;
 
 /** The link at `at`, a place in the core's text, if `event` is a press
  *  that follows it once it ends as a click. */
-export function followable(core: FolioCore, onClick: boolean, event: MouseEvent, at: number) {
+export function followable(core: FolioCore, onClick: OnClick, event: MouseEvent, at: number) {
   if (event.button !== 0 || event.detail > 1) return undefined;
   const mod = event.ctrlKey || event.metaKey;
   if (!mod && !(onClick && !event.shiftKey && !event.altKey)) return undefined;
   const link = linkAt(core.view(at, at).decorations, at);
-  return link && (mod || link.drawn) ? link : undefined;
+  if (!link || mod) return link;
+  if (!link.drawn) return undefined;
+  return onClick === true || (onClick && onClick(link.address, link.kind)) ? link : undefined;
 }
 
 const moved = (from: MouseEvent, to: MouseEvent) =>
@@ -92,7 +97,7 @@ const linkParts = '.cm-folio-mark-link, .cm-folio-atom, .cm-folio-atom-wikilink,
 export function followLinks(
   core: FolioCore,
   host: Required<FolioHost>,
-  onClick: (view: EditorView) => boolean,
+  onClick: (view: EditorView) => OnClick,
   base: () => number = () => 0
 ) {
   return [

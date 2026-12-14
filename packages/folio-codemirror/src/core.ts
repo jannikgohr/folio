@@ -7,7 +7,7 @@
  */
 import { Annotation, EditorState, StateEffect, type TransactionSpec } from '@codemirror/state';
 import type { EditorView, ViewUpdate } from '@codemirror/view';
-import type { CheckFinding, CheckSegment, FoundDiagnostic } from './host';
+import type { CheckFinding, CheckSegment, FoundDiagnostic, LinkKind } from './host';
 
 export interface CoreChange {
   from: number;
@@ -212,8 +212,9 @@ export interface FolioFeatures {
    *  checkers of its own. */
   spellcheck?: boolean;
   /** A plain click opens a link or a wikilink drawn as one, as Ctrl or
-   *  Cmd and a click always does. See `links.ts`. */
-  openLinksOnClick?: boolean;
+   *  Cmd and a click always does. A function decides per link, asked on
+   *  the press. See `links.ts`. */
+  openLinksOnClick?: boolean | ((address: string, kind: LinkKind) => boolean);
 }
 
 /** Marks a transaction that carries the core's answer, so it is not sent

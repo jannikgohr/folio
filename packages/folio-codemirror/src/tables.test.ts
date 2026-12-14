@@ -412,7 +412,16 @@ describe('tables', () => {
     document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 40 }));
     expect(opened).toEqual([]);
     expect(view.state.selection.main.head).toBe(view.state.doc.toString().indexOf(' x') + 2);
-    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    const last = view.state.doc.length;
+    view.dispatch({ selection: { anchor: last } });
+    // The host decides per link: a link it keeps closed places the caret.
+    configure(view, { openLinksOnClick: (address) => address.startsWith('note:') });
+    expect(press(cell(), 'A')).toEqual([]);
+    expect(view.state.selection.main.head).not.toBe(last);
+    view.dispatch({ selection: { anchor: last } });
+    expect(press(cell(), 'A', ctrl)).toEqual([['https://a.b', 'link']]);
+    configure(view, { openLinksOnClick: true });
+    view.dispatch({ selection: { anchor: last } });
 
     // The cell with the caret, away from its links.
     const inCell = view.state.doc.toString().indexOf(' x') + 2;
