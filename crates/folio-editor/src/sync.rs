@@ -286,8 +286,9 @@ impl Editor {
     }
 
     /// The same for a Markdown text, read with the syntax of the editor.
+    /// An empty text is one empty paragraph, as when it opens.
     pub fn sync_markdown(&mut self, markdown: &str) -> Result<bool, EditorError> {
-        let blocks = self.syntax.import(markdown);
+        let blocks = crate::editor::import(markdown, &self.syntax);
         self.sync_blocks(&blocks)
     }
 }
