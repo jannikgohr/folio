@@ -417,6 +417,10 @@ impl Session {
 
     /// Run a command of the editor and answer with what the view changes.
     pub fn command(&mut self, name: &str) -> Result<ViewUpdate, String> {
+        // Read-only, the way into the note only puts the caret at its start.
+        if self.read_only && name == "open_start" {
+            return self.select(0, 0);
+        }
         if self.read_only && name != "select_all" {
             return Ok(self.unchanged());
         }
@@ -437,6 +441,7 @@ impl Session {
             }
             "exit" => editor.exit_block(),
             "open_above" => editor.open_above(),
+            "open_start" => editor.open_start(),
             "move_up" => editor.move_up(),
             "move_down" => editor.move_down(),
             "select_all" => editor.select_all(),
@@ -1852,6 +1857,7 @@ mod tests {
             "redo",
             "exit",
             "open_above",
+            "open_start",
             "move_up",
             "move_down",
             "strong",
@@ -1895,6 +1901,11 @@ mod tests {
             assert_eq!(session.version(), version, "{name} changed the document");
             assert_eq!(session.text(), text, "{name} changed the view's text");
         }
+        // The way into the note still puts the caret at its start.
+        let mut session = setup();
+        session.set_read_only(true);
+        let update = session.command("open_start").unwrap();
+        assert_eq!((update.anchor, update.head), (0, 0));
     }
 
     #[test]
