@@ -5,8 +5,7 @@
  */
 import { EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { applyAnswer, type FolioCore, switched } from './core';
-import { pickImages } from './files';
-import type { FolioHost } from './host';
+import { askForImages } from './files';
 import { redraw } from './looks';
 import { openFind, openLink } from './menus';
 import { type CommandsActions, type CommandsState, focused, type Surface } from './surface';
@@ -36,11 +35,13 @@ export const fixedKeys = [
 ] as const;
 
 /** Run a command or a toolbar button of the core by its name and show
- *  the answer, or open the link popover or the find bar. Answers whether
- *  the note or the selection changed, or the surface opened. */
+ *  the answer, or open the link popover, the find bar or the picture
+ *  picker. Answers whether the note or the selection changed, or the
+ *  surface opened. */
 export function runCore(view: EditorView, core: FolioCore, name: string): boolean {
   if (name === 'link') return openLink(view);
   if (name === 'find') return openFind(view);
+  if (name === 'image') return askForImages(view, core);
   const version = core.version();
   const { anchor, head } = view.state.selection.main;
   const update = core.run(name);
@@ -55,7 +56,6 @@ class Commands {
   constructor(
     readonly view: EditorView,
     readonly core: FolioCore,
-    readonly host: Required<FolioHost>,
     readonly takesFiles: boolean,
     readonly surface: Surface<CommandsState, CommandsActions>
   ) {
@@ -84,7 +84,7 @@ class Commands {
 
   run(command: string) {
     if (command === 'link') return void openLink(this.view);
-    if (command === 'image') return pickImages(this.view, this.core, this.host);
+    if (command === 'image') return void askForImages(this.view, this.core);
     runCore(this.view, this.core, command);
     if (!focused(this.view)) this.view.focus();
   }
@@ -96,10 +96,9 @@ class Commands {
 
 export function commands(
   core: FolioCore,
-  host: Required<FolioHost>,
   takesFiles: boolean,
   surface: Surface<CommandsState, CommandsActions> | undefined
 ) {
   if (!surface) return [];
-  return ViewPlugin.define((view) => new Commands(view, core, host, takesFiles, surface));
+  return ViewPlugin.define((view) => new Commands(view, core, takesFiles, surface));
 }

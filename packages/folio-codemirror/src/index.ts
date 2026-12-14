@@ -21,7 +21,7 @@ import { commands, editKeys, fixedKeys, runCore } from './commands';
 import { applyAnswer, type FolioCore, type FolioFeatures, handOver, reconfigured, switched } from './core';
 import { type FolioHost, withDefaults } from './host';
 import { defaultSurfaces, surfaceTheme } from './defaults';
-import { files } from './files';
+import { fileKeeper, files } from './files';
 import { handles } from './handles';
 import { linksOnClick } from './links';
 import { looks, redraw, spellcheck, spellchecked, theme } from './looks';
@@ -315,7 +315,8 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
     coreOf.of(core),
     handOver(core),
     menus(core, host, surfaces, plain.completion, options.selectionToolbar ?? true, takesFiles),
-    commands(core, host, takesFiles, surfaces.commands),
+    commands(core, takesFiles, surfaces.commands),
+    takesFiles ? fileKeeper.of(host) : [],
     handles(core),
     presence(core, host),
     keys(core, options.hostKeys ?? false),

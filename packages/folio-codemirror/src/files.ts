@@ -3,6 +3,7 @@
  * back as an image, a picture or selected text dragged in the editor moves
  * as one step, and text dropped from elsewhere is pasted as Markdown.
  */
+import { Facet } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { applyAnswer, type FolioCore } from './core';
 import type { FolioHost } from './host';
@@ -33,6 +34,20 @@ export function pickImages(view: EditorView, core: FolioCore, host: Required<Fol
   input.multiple = true;
   input.addEventListener('change', () => void insertFiles(view, core, host, Array.from(input.files ?? [])));
   input.click();
+}
+
+/** The host, when it has `storeFile`. */
+export const fileKeeper = Facet.define<Required<FolioHost>, Required<FolioHost> | undefined>({
+  combine: (hosts) => hosts[0]
+});
+
+/** Ask for pictures like the toolbar's `image`. Answers whether the picker
+ *  opened, which it does not without `storeFile` or while read-only. */
+export function askForImages(view: EditorView, core: FolioCore) {
+  const host = view.state.facet(fileKeeper);
+  if (!host || view.state.readOnly) return false;
+  pickImages(view, core, host);
+  return true;
 }
 
 function imagesOf(data: DataTransfer | null): File[] {
