@@ -588,6 +588,25 @@ describe('folio in CodeMirror', () => {
     expect(core.markdown()).toBe('a![](assets/shot.png)[notes [1].pdf](<assets/notes [1].pdf>)\n');
   });
 
+  it('pastes the text that came with files the host turned down', async () => {
+    for (const text of ['**sum** 42', '']) {
+      let answered: Promise<string | undefined> = Promise.resolve(undefined);
+      const { core, view } = open('a', { storeFile: () => (answered = Promise.resolve(undefined)) });
+      caret(view, 1);
+      const paste = new Event('paste', { bubbles: true, cancelable: true });
+      // A spreadsheet hands over a picture of the cells along with their text.
+      const files = [new File(['x'], 'cells.png', { type: 'image/png' })];
+      Object.defineProperty(paste, 'clipboardData', { value: { files, getData: () => text } });
+      view.contentDOM.dispatchEvent(paste);
+      await answered;
+      expect(core.markdown()).toBe(text ? 'a**sum** 42\n' : 'a\n');
+      if (text) {
+        applyAnswer(view, core.command('undo'));
+        expect(core.markdown()).toBe('a\n');
+      }
+    }
+  });
+
   it('shows the caret and selection of a peer where its text went', () => {
     let sent: Uint8Array | undefined;
     const left = open('hello world', { presence: (selection) => (sent = selection) });

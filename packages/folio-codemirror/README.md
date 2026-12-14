@@ -74,7 +74,7 @@ Every member of `FolioHost` is optional.
 
 ## Files and pictures
 
-Every file the user pastes or drops goes to `storeFile`, whatever its type. A file the host keeps goes in at the caret as a picture, `![](address)`, when its type starts with `image/`, or when the type is empty, as a native drag on Linux can leave it, and its name ends in a picture's extension such as `.png`. Any other file goes in as a link, `[name](address)`. The read-only note takes no files.
+Every file the user pastes or drops goes to `storeFile`, whatever its type. A file the host keeps goes in at the caret as a picture, `![](address)`, when its type starts with `image/`, or when the type is empty, as a native drag on Linux can leave it, and its name ends in a picture's extension such as `.png`. Any other file goes in as a link, `[name](address)`. When the host turns down every pasted file and the clipboard has text too, as a spreadsheet gives a picture of its cells along with their text, the text is pasted at the caret instead. The read-only note takes no files.
 
 `imageUrl` may answer a promise, such as for a blob URL read from storage. The editor shows `.cm-folio-image-loading` in the picture's place, colored by `--folio-image-loading`, and the picture once the promise settles, in table cells too. A promise that settles with `undefined` or fails shows the image as text. The editor asks once per `src` for as long as the view lives, so drawing again shows the picture at once. `folio.redraw()` asks again for every `src`, as after a sync brought a missing file, and keeps showing a picture until its new URL comes.
 
