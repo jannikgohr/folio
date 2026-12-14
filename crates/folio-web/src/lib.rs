@@ -419,6 +419,14 @@ impl Session {
         self.finish(done)
     }
 
+    /// Make the note hold `markdown` by the smallest change, so what a
+    /// peer edits in a block that stays survives. It is the host's act,
+    /// not the user's: undo skips it, and it works while read-only.
+    pub fn replace_markdown(&mut self, markdown: &str) -> Result<ViewUpdate, String> {
+        let done = self.editor.sync_markdown(markdown).map(drop);
+        self.finish(done)
+    }
+
     /// The selection as Markdown, for the clipboard.
     pub fn copy(&self) -> String {
         self.editor.selected_markdown()
@@ -709,6 +717,14 @@ impl Session {
             .ok_or_else(|| format!("no tool {name}"))?;
         let done = self.editor.run_tool(tool).map(drop);
         self.finish(done)
+    }
+
+    /// Run a button of the host's toolbar or a command by its name.
+    pub fn run(&mut self, name: &str) -> Result<ViewUpdate, String> {
+        match Tool::from_name(name) {
+            Some(_) => self.run_tool(name),
+            None => self.command(name),
+        }
     }
 
     /// The address of the link at the selection or around the caret.
@@ -1066,6 +1082,11 @@ impl FolioEditor {
         js(self.0.paste(markdown))
     }
 
+    #[wasm_bindgen(js_name = replaceMarkdown)]
+    pub fn replace_markdown(&mut self, markdown: &str) -> Result<JsValue, JsError> {
+        js(self.0.replace_markdown(markdown))
+    }
+
     #[wasm_bindgen(js_name = toggleTask)]
     pub fn toggle_task(&mut self, at: usize) -> Result<JsValue, JsError> {
         js(self.0.toggle_task(at))
@@ -1127,6 +1148,10 @@ impl FolioEditor {
     #[wasm_bindgen(js_name = runTool)]
     pub fn run_tool(&mut self, name: &str) -> Result<JsValue, JsError> {
         js(self.0.run_tool(name))
+    }
+
+    pub fn run(&mut self, name: &str) -> Result<JsValue, JsError> {
+        js(self.0.run(name))
     }
 
     #[wasm_bindgen(js_name = linkHref)]
@@ -1618,6 +1643,8 @@ mod tests {
             ("insert_image", Box::new(|s| s.insert_image("cat.png", "cat"))),
             ("move_text", Box::new(|s| s.move_text(at(s, "some"), at(s, "some") + 4, at(s, "see")))),
             ("move_block", Box::new(|s| s.move_block(at(s, "some"), at(s, "see"), true))),
+            ("run a tool", Box::new(|s| s.run("heading_1"))),
+            ("run a command", Box::new(|s| s.run("enter"))),
         ];
         for name in [
             "enter",
@@ -1712,6 +1739,38 @@ mod tests {
         session.set_read_only(false);
         select_at(&mut session, "c\nd", 0);
         assert!(!session.table_actions("row").is_empty());
+    }
+
+    #[test]
+    fn a_replace_works_while_read_only_and_undo_passes_it_by() {
+        let mut session = Session::open("one\n\ntwo");
+        session.select(3, 3).unwrap();
+        session.input(3, 3, "!", 4, 4).unwrap();
+        session.set_read_only(true);
+        let version = session.version();
+        let update = session.replace_markdown("one!\n\nthree").unwrap();
+        assert_ne!(session.version(), version);
+        assert_eq!(update.changes, [TextChange { from: 6, to: 8, insert: "hree".to_owned() }]);
+        assert_eq!((update.anchor, update.head), (4, 4));
+        session.set_read_only(false);
+        // Undo takes back what the user typed, not the replace.
+        session.command("undo").unwrap();
+        assert_eq!(session.markdown(), "one\n\nthree\n");
+        session.command("undo").unwrap();
+        assert_eq!(session.markdown(), "one\n\nthree\n");
+    }
+
+    #[test]
+    fn run_takes_the_names_of_tools_and_commands() {
+        let mut session = Session::open("one");
+        session.select(0, 3).unwrap();
+        session.run("strong").unwrap();
+        session.run("heading_2").unwrap();
+        assert_eq!(session.markdown(), "## **one**\n");
+        session.run("select_all").unwrap();
+        session.run("undo").unwrap();
+        assert_eq!(session.markdown(), "**one**\n");
+        assert!(session.run("nothing").is_err());
     }
 
     #[test]
