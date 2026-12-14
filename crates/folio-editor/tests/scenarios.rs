@@ -137,6 +137,17 @@ fn there_are_ways_out_of_a_code_block() {
         ("```\na|b\n```", &[CtrlShiftEnter], "|\n\n```\nab\n```"),
         ("```\na|b\n```", &[CtrlShiftEnter, Undo], "```\na|b\n```"),
         ("a\n\n# b|", &[CtrlShiftEnter, Type("x")], "a\n\nx|\n\n# b"),
+        // On the first line of a quote it goes in front of the quote, so a
+        // callout keeps its marker. Further down it stays in.
+        ("> |[!warning] Warning\n> tihi", &[CtrlShiftEnter, Type("X")], "X|\n\n> [!warning] Warning\n> tihi"),
+        ("> |Plain quote", &[CtrlShiftEnter, Type("X")], "X|\n\n> Plain quote"),
+        ("> Pla|in quote", &[CtrlShiftEnter], "|\n\n> Plain quote"),
+        ("> - a|", &[CtrlShiftEnter], "|\n\n> - a"),
+        ("> a\n>\n> |b", &[CtrlShiftEnter], "> a\n>\n> |\n>\n> b"),
+        // It leaves every quote whose first line it is on, but no list item.
+        ("> > |a", &[CtrlShiftEnter], "|\n\n> > a"),
+        ("> a\n>\n> > |b", &[CtrlShiftEnter], "> a\n>\n> |\n>\n> > b"),
+        ("- a\n\n  > |b", &[CtrlShiftEnter], "- a\n\n  |\n\n  > b"),
     ]);
 }
 
