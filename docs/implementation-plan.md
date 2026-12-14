@@ -214,7 +214,7 @@ The editor's API, in `folio-codemirror`:
 - Focus at the start and at the end of the note. A click below the last block puts the caret at the end
 - A placeholder in an empty note
 - Undo that survives the webview unloading a hidden window. mindstream snapshots prosemirror-history for that. Folio's undo lives in the Wasm core and goes with it. Either the core writes and reads its undo stack, or that is dropped
-- Options to turn off math, Mermaid, auto-pairing, callouts and, on a phone, block handles. mindstream switches the first four with settings, and callouts can come on while a note is open. The core has `set_auto_pair`, which `folio-web` does not offer. The browser's spell check is on or off by a setting in the browser build. In the apps it is always off, along with autocorrect, since mindstream's own checkers do that work
+- Options to turn off math, Mermaid, auto-pairing and callouts: done. They are on `FolioOptions` and switch while a note is open through `Folio.configure`. Each changes only drawing and typing, never the note's Markdown. Block handles on a phone have no option yet. The browser's spell check is on or off by a setting in the browser build. In the apps it is always off, along with autocorrect, since mindstream's own checkers do that work
 - `imageUrl` is synchronous, but mindstream resolves `asset:mindstream/<id>` to a blob URL asynchronously and again after a sync brought the file. A cache in the host and the `redraw` effect cover the main view. Cells of a table that do not have the caret keep what they drew and do not redraw yet
 - Files: mindstream tells pictures by their extension where the type is missing, and takes files dropped on the pane around the text. Folio looks at the type only and takes drops on its own view
 - A slash item for a picture, with the file picker the toolbar's `image` has. A Mermaid item can be Markdown from the host
@@ -229,6 +229,7 @@ On the mindstream side:
 - `NoteEditor.svelte` is built around `createFolio`. The y-prosemirror parts go: the seed, the watch for unknown content, the undo snapshot and the presence of the source pane
 - mindstream's components become surfaces: its toolbars through `commands`, `FindBar` through `find`, the wikilink and mention menus through `completion`. The selection toolbar is off on phones
 - `host.complete` gives the notes for `[[` and the people for `@`, who come from the note's share. Settings turn wikilinks and mentions off one by one
+- Folio's own mention atom is off for mindstream, for the whole vault: `createFolio({ mentions: false })`, `seedUpdate(body, { mentions: false })` and `folio_editor::note_syntax(false)` in the backend. A typed `@name` stays text, and the `@` menu commits mindstream's link. All three have to agree, since a `@name` is an atom under one syntax and text under the other
 - No source or split mode for Folio notes. Plugin note kinds keep theirs
 - Milkdown runs in more places than the note: the read-only view of the history and of plugin docs, the diff view of the history, the onboarding editor, the builder of demo notes, which makes state and body without a view and needs the seed above, and the renderer of Kanban descriptions, which can stay on remark
 - About 160 lines of `app.css` style `.milkdown`, `.ProseMirror` and `--crepe-color-*`. They move to the `--folio-*` variables
@@ -236,7 +237,6 @@ On the mindstream side:
 
 Still to decide:
 
-- Folio's own mention: a typed `@name` becomes Folio's mention atom, while mindstream writes mentions as links. Turn the atom off for mindstream, or take it over
 - Pasting rich text. Folio pastes Markdown, so HTML from a browser arrives as plain text
 - What reads the saved body: backlinks look for `](mindstream://note/`, the word count and the words a history version adds come from regular expressions in Rust with a copy in TypeScript, and the exports parse it with remark. Whether they still work with `<br>` paragraphs, `<div data-block>` and the tags of marks without syntax
 - mindstream's Code block key turns the line into code and its toolbar button puts a new block in. Folio has both: the slash command turns the block, the `code_block` tool puts one in. Which one the key and the button run

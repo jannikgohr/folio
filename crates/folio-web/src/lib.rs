@@ -6,9 +6,11 @@
 //! for the view, line by line.
 
 use folio_editor::{
-    Action, Callout, Change, Editor, EditorError, Look, Match, Projection, SearchOptions, Selection, Syntax,
-    TableAction, TableAxis, Tool, TriggerKind, Unit, Update, decorate, slash_items,
+    Action, BlockCommand, Callout, Change, CompletionItem, Editor, EditorError, Look, Match, Projection,
+    SearchOptions, Selection, Syntax, TableAction, TableAxis, Tool, TriggerKind, Unit, Update, decorate,
+    note_syntax, slash_items,
 };
+use folio_markdown::atom;
 use folio_model::{Affinity, BlockId, Position, StickyPosition, kind};
 use std::collections::BTreeMap;
 
@@ -205,6 +207,35 @@ fn collect(node: &folio_model::Node, ids: &mut Vec<BlockId>) {
     }
 }
 
+/// What a note is read and written with, fixed when the editor is made.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SyntaxOptions {
+    /// Whether `@name` is a mention: on unless set. See [`note_syntax`].
+    pub mentions: Option<bool>,
+}
+
+impl SyntaxOptions {
+    fn syntax(&self) -> Syntax {
+        note_syntax(self.mentions.unwrap_or(true))
+    }
+}
+
+/// Features a host switches while a note is open. What is not set stays
+/// as it is. None of them change the document or its Markdown.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Features {
+    /// Draw formulas, and offer the math block.
+    pub math: Option<bool>,
+    /// Draw Mermaid code blocks, and offer the diagram.
+    pub mermaid: Option<bool>,
+    /// See [`Editor::set_auto_pair`].
+    pub auto_pair: Option<bool>,
+    /// See [`Editor::set_callouts`].
+    pub callouts: Option<bool>,
+}
+
 /// The editor and its projection, in the units of JavaScript.
 pub struct Session {
     editor: Editor,
@@ -212,22 +243,28 @@ pub struct Session {
     /// Local edits answer with no change. Updates from other replicas
     /// still come in.
     read_only: bool,
+    math: bool,
+    mermaid: bool,
 }
 
 impl Session {
     pub fn open(markdown: &str) -> Self {
-        Session::with_editor(Editor::open(markdown, Syntax::standard()))
+        Session::open_with(markdown, Syntax::standard())
+    }
+
+    pub fn open_with(markdown: &str, syntax: Syntax) -> Self {
+        Session::with_editor(Editor::open(markdown, syntax))
     }
 
     /// An empty replica that is about to get its content from another one.
-    pub fn replica() -> Self {
+    pub fn replica(syntax: Syntax) -> Self {
         let doc = folio_model::Doc::new(std::sync::Arc::new(folio_model::Schema::core()));
-        Session::with_editor(Editor::with_syntax(doc, Syntax::standard()))
+        Session::with_editor(Editor::with_syntax(doc, syntax))
     }
 
     fn with_editor(editor: Editor) -> Self {
         let projection = Projection::new(&editor, Unit::Utf16);
-        Session { editor, projection, read_only: false }
+        Session { editor, projection, read_only: false, math: true, mermaid: true }
     }
 
     pub fn read_only(&self) -> bool {
@@ -243,6 +280,27 @@ impl Session {
     fn unchanged(&self) -> ViewUpdate {
         let (anchor, head) = self.projection.selection(&self.editor);
         ViewUpdate { changes: Vec::new(), anchor, head }
+    }
+
+    /// Switch features. The view draws everything again afterwards.
+    pub fn configure(&mut self, features: &Features) {
+        self.math = features.math.unwrap_or(self.math);
+        self.mermaid = features.mermaid.unwrap_or(self.mermaid);
+        if let Some(on) = features.auto_pair {
+            self.editor.set_auto_pair(on);
+        }
+        if let Some(on) = features.callouts {
+            self.editor.set_callouts(on);
+        }
+    }
+
+    /// Whether a tool is offered with the features that are on.
+    fn offers(&self, tool: Tool) -> bool {
+        match tool {
+            Tool::MathBlock => self.math,
+            Tool::Diagram => self.mermaid,
+            _ => true,
+        }
     }
 
     /// The text the view shows. It costs the whole document.
@@ -424,6 +482,20 @@ impl Session {
             });
             let parsed = self.projection.parsed(&self.editor, index);
             let mut decorations = decorate(&parsed, selection.clone());
+            if !self.math {
+                // A formula shows its source, as text.
+                let formulas: Vec<_> = decorations
+                    .iter()
+                    .filter(
+                        |decoration| matches!(&decoration.look, Look::Atom(atom) if atom.kind == atom::MATH),
+                    )
+                    .map(|decoration| decoration.range.clone())
+                    .collect();
+                decorations.retain(|decoration| {
+                    !(formulas.contains(&decoration.range)
+                        && matches!(decoration.look, Look::Atom(_) | Look::Replaced(_)))
+                });
+            }
             if let Some((_, callout)) = callout.filter(|(view, _)| view.first) {
                 decorations.extend(callout.decorate(selection));
             }
@@ -479,10 +551,11 @@ impl Session {
         for (index, line) in self.projection.lines().iter().enumerate() {
             let info = &line.info;
             let kind = match info.kind.as_str() {
-                kind::MATH => "math",
+                kind::MATH if self.math => "math",
                 kind::CODE_BLOCK
-                    if info.info.as_deref().and_then(|info| info.split_whitespace().next())
-                        == Some("mermaid") =>
+                    if self.mermaid
+                        && info.info.as_deref().and_then(|info| info.split_whitespace().next())
+                            == Some("mermaid") =>
                 {
                     "diagram"
                 }
@@ -556,7 +629,17 @@ impl Session {
 
     /// The labels of the built-in slash commands that match a query.
     pub fn slash_items(&self, query: &str) -> Vec<String> {
-        slash_items(query).into_iter().map(|item| item.label).collect()
+        self.slash_commands(query).into_iter().map(|item| item.label).collect()
+    }
+
+    /// The built-in slash items that the features that are on offer.
+    fn slash_commands(&self, query: &str) -> Vec<CompletionItem> {
+        let mut items = slash_items(query);
+        items.retain(|item| {
+            self.math
+                || !matches!(&item.action, Action::Command(BlockCommand::TurnInto { kind, .. }) if kind == kind::MATH)
+        });
+        items
     }
 
     /// Put Markdown in the place of the trigger at the caret.
@@ -575,7 +658,9 @@ impl Session {
             return Ok(self.unchanged());
         }
         let command =
-            slash_items("").into_iter().find(|item| item.label == label).and_then(|item| match item.action {
+            self.slash_commands("").into_iter().find(|item| item.label == label).and_then(|item| match item
+                .action
+            {
                 Action::Command(command) => Some(command),
                 Action::Insert(_) => None,
             });
@@ -608,7 +693,8 @@ impl Session {
             .tool_states(Tool::ALL)
             .into_iter()
             .map(|(tool, state)| {
-                (tool.name(), ToolView { enabled: state.enabled && !self.read_only, active: state.active })
+                let enabled = state.enabled && !self.read_only && self.offers(tool);
+                (tool.name(), ToolView { enabled, active: state.active })
             })
             .collect()
     }
@@ -618,7 +704,9 @@ impl Session {
         if self.read_only {
             return Ok(self.unchanged());
         }
-        let tool = Tool::from_name(name).ok_or_else(|| format!("no tool {name}"))?;
+        let tool = Tool::from_name(name)
+            .filter(|tool| self.offers(*tool))
+            .ok_or_else(|| format!("no tool {name}"))?;
         let done = self.editor.run_tool(tool).map(drop);
         self.finish(done)
     }
@@ -877,8 +965,11 @@ fn convert(update: Update) -> ViewUpdate {
 /// two. Apply it to a replica, which keeps its own random client id for
 /// later edits. Needs `loadFolio` first.
 #[wasm_bindgen(js_name = seedUpdate)]
-pub fn seed_update(markdown: &str) -> Vec<u8> {
-    folio_editor::seed_update(markdown, &Syntax::standard())
+pub fn seed_update(
+    markdown: &str,
+    #[wasm_bindgen(unchecked_optional_param_type = "{ mentions?: boolean }")] options: JsValue,
+) -> Result<Vec<u8>, JsError> {
+    Ok(folio_editor::seed_update(markdown, &options_from::<SyntaxOptions>(options)?.syntax()))
 }
 
 /// The editor for JavaScript.
@@ -891,23 +982,45 @@ fn js<T: Serialize>(value: Result<T, String>) -> Result<JsValue, JsError> {
     value.serialize(&serializer).map_err(|error| JsError::new(&error.to_string()))
 }
 
-fn find_options(options: JsValue) -> Result<FindOptions, JsError> {
+fn options_from<T: Default + serde::de::DeserializeOwned>(options: JsValue) -> Result<T, JsError> {
     if options.is_undefined() || options.is_null() {
-        return Ok(FindOptions::default());
+        return Ok(T::default());
     }
     serde_wasm_bindgen::from_value(options).map_err(|error| JsError::new(&error.to_string()))
+}
+
+fn find_options(options: JsValue) -> Result<FindOptions, JsError> {
+    options_from(options)
 }
 
 #[wasm_bindgen]
 impl FolioEditor {
     #[wasm_bindgen(constructor)]
-    pub fn new(markdown: &str) -> FolioEditor {
-        FolioEditor(Session::open(markdown))
+    pub fn new(
+        markdown: &str,
+        #[wasm_bindgen(unchecked_optional_param_type = "{ mentions?: boolean }")] options: JsValue,
+    ) -> Result<FolioEditor, JsError> {
+        Ok(FolioEditor(Session::open_with(markdown, options_from::<SyntaxOptions>(options)?.syntax())))
     }
 
     /// An empty replica that takes its content from another one.
-    pub fn replica() -> FolioEditor {
-        FolioEditor(Session::replica())
+    pub fn replica(
+        #[wasm_bindgen(unchecked_optional_param_type = "{ mentions?: boolean }")] options: JsValue,
+    ) -> Result<FolioEditor, JsError> {
+        Ok(FolioEditor(Session::replica(options_from::<SyntaxOptions>(options)?.syntax())))
+    }
+
+    /// Switch features, see [`Features`]. The view draws everything again
+    /// afterwards.
+    pub fn configure(
+        &mut self,
+        #[wasm_bindgen(
+            unchecked_param_type = "{ math?: boolean; mermaid?: boolean; autoPair?: boolean; callouts?: boolean }"
+        )]
+        features: JsValue,
+    ) -> Result<(), JsError> {
+        self.0.configure(&options_from(features)?);
+        Ok(())
     }
 
     pub fn text(&self) -> String {
@@ -1252,6 +1365,30 @@ mod tests {
     }
 
     #[test]
+    fn math_and_diagrams_off_draw_their_source_and_keep_the_file() {
+        let markdown = "see $y$\n\n$$\nx\n$$\n\n```mermaid\ngraph LR\n```\n\nend\n";
+        let mut session = Session::open(markdown);
+        session.configure(&Features { math: Some(false), mermaid: Some(false), ..Features::default() });
+        let atoms = session
+            .view(0, usize::MAX)
+            .decorations
+            .into_iter()
+            .filter(|decoration| matches!(decoration.look, "atom" | "replaced"));
+        assert_eq!(atoms.count(), 0);
+        assert!(session.widgets().is_empty());
+        assert!(session.slash_items("math").is_empty());
+        let tools = session.tools();
+        assert!(!tools["math_block"].enabled && !tools["diagram"].enabled);
+        assert!(session.run_tool("math_block").is_err());
+        assert_eq!(session.markdown(), markdown);
+        // The formula is still an atom, which the next view that draws math
+        // draws.
+        session.configure(&Features { math: Some(true), ..Features::default() });
+        assert_eq!(session.widgets().len(), 1);
+        assert_eq!(session.slash_items("math"), ["Math block"]);
+    }
+
+    #[test]
     fn a_slash_trigger_runs_a_command_and_a_wikilink_takes_markdown() {
         let mut session = Session::open("a\n\n/h");
         session.select(4, 4).unwrap();
@@ -1333,7 +1470,7 @@ mod tests {
     #[test]
     fn a_selection_travels_to_another_replica_and_follows_its_text() {
         let mut a = Session::open("hello world\n\nnext");
-        let mut b = Session::replica();
+        let mut b = Session::replica(Syntax::standard());
         b.apply_update(&a.encode_update(None).unwrap()).unwrap();
         a.select(6, 11).unwrap();
         let presence = a.presence().unwrap();
@@ -1375,7 +1512,7 @@ mod tests {
 
     #[test]
     fn a_replica_without_content_has_no_handles() {
-        let session = Session::replica();
+        let session = Session::replica(Syntax::standard());
         assert_eq!(session.handle(0), None);
         assert!(!session.can_move_block(0, 0, false));
     }
@@ -1397,7 +1534,7 @@ mod tests {
     #[test]
     fn a_note_without_blocks_shows_an_empty_line_and_writes_it_on_the_first_key() {
         let mut a = Session::open("1. first\n2. second");
-        let mut b = Session::replica();
+        let mut b = Session::replica(Syntax::standard());
         b.apply_update(&a.encode_update(None).unwrap()).unwrap();
         a.move_block(0, 6, true).unwrap();
         b.input(0, 6, "", 0, 0).unwrap();
@@ -1420,7 +1557,7 @@ mod tests {
 
     #[test]
     fn a_replica_without_content_takes_commands_and_does_nothing() {
-        let mut session = Session::replica();
+        let mut session = Session::replica(Syntax::standard());
         session.command("enter").unwrap();
         session.command("backspace").unwrap();
         assert_eq!(session.markdown(), "");
@@ -1580,7 +1717,7 @@ mod tests {
     #[test]
     fn a_read_only_session_takes_updates_from_others() {
         let mut a = Session::open("one");
-        let mut b = Session::replica();
+        let mut b = Session::replica(Syntax::standard());
         b.apply_update(&a.encode_update(None).unwrap()).unwrap();
         b.set_read_only(true);
         a.input(3, 3, "!", 4, 4).unwrap();
@@ -1591,7 +1728,7 @@ mod tests {
     #[test]
     fn two_sessions_meet_through_updates() {
         let mut a = Session::open("one");
-        let mut b = Session::replica();
+        let mut b = Session::replica(Syntax::standard());
         b.apply_update(&a.encode_update(None).unwrap()).unwrap();
         assert_eq!(b.text(), "one");
         a.input(3, 3, "!", 4, 4).unwrap();

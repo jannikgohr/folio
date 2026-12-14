@@ -6,16 +6,16 @@
  * text, takes input, moves the caret and applies what the core answers.
  * Nothing here changes the document on its own.
  */
-import { Compartment, EditorSelection, EditorState, Prec, type Extension } from '@codemirror/state';
+import { Compartment, EditorSelection, EditorState, Facet, Prec, type Extension } from '@codemirror/state';
 import { EditorView, keymap, ViewPlugin } from '@codemirror/view';
 import { codeTheme, codeTools } from './code';
 import { commands } from './commands';
-import { applyAnswer, type FolioCore, handOver, switched } from './core';
+import { applyAnswer, type FolioCore, type FolioFeatures, handOver, switched } from './core';
 import { type FolioHost, withDefaults } from './host';
 import { defaultSurfaces, surfaceTheme } from './defaults';
 import { files } from './files';
 import { handles } from './handles';
-import { looks, theme } from './looks';
+import { looks, redraw, theme } from './looks';
 import { menus, menuTheme, passKey } from './menus';
 import { presence } from './presence';
 import { liftOpen, sizingTheme, tableSettings, type TableSizing, type TableWidth } from './sizing';
@@ -157,7 +157,7 @@ function readOnlySync(core: FolioCore) {
   });
 }
 
-export interface FolioOptions {
+export interface FolioOptions extends FolioFeatures {
   /** Show the note without letting the user change it, as for a note in
    *  the trash or a view-only share. `setReadOnly` switches it later. */
   readOnly?: boolean;
@@ -181,14 +181,27 @@ export interface FolioOptions {
   tableWidth?: TableWidth;
 }
 
+const coreOf = Facet.define<FolioCore, FolioCore | undefined>({ combine: (cores) => cores[0] });
+
+/** Switch features of the editor in `view` and draw it again. What
+ *  `features` leaves out stays as it is. */
+export function configure(view: EditorView, features: FolioFeatures) {
+  const { math, mermaid, autoPair, callouts } = features;
+  view.state.facet(coreOf)?.configure({ math, mermaid, autoPair, callouts });
+  view.dispatch({ effects: redraw.of(null) });
+}
+
 /** The extensions that make a CodeMirror editor show and edit `core`. */
 export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
+  const { math, mermaid, autoPair, callouts } = options;
+  core.configure({ math, mermaid, autoPair, callouts });
   const host = withDefaults(options.host ?? {});
   const surfaces = { ...defaultSurfaces(), ...options.surfaces };
   const code = codeTools(core, surfaces);
   return [
     readOnlyMode.of(EditorState.readOnly.of(options.readOnly ?? false)),
     readOnlySync(core),
+    coreOf.of(core),
     handOver(core),
     menus(core, host, surfaces, options.selectionToolbar ?? true),
     commands(core, host, options.host?.storeFile !== undefined, surfaces.commands),
