@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use folio_editor::scenario::{load, show};
-use folio_editor::{Editor, Syntax, seed_update};
+use folio_editor::{Editor, Syntax, note_syntax, seed_update};
 use folio_markdown::{canonical, export, import};
-use folio_model::{BlockId, Doc, Schema};
+use folio_model::{BlockId, Doc, Schema, UnitKind};
 use proptest::prelude::*;
 
 /// The id of the block with this text.
@@ -150,6 +150,20 @@ fn seeds_of_two_bodies_merge_as_two_copies() {
     assert_eq!(markdown.matches("# A").count(), 2, "{markdown}");
     assert!(markdown.contains("- z"), "{markdown}");
     assert!(editor.doc().tree().is_valid(editor.doc().schema()));
+}
+
+#[test]
+fn a_body_without_mentions_keeps_its_at_names_as_text() {
+    let body = "hi @bob and [@ann](mindstream://user/ann)\n";
+    let open = Editor::open(body, note_syntax(false));
+    let mut editor = Editor::with_syntax(Doc::new(Arc::new(Schema::core())), note_syntax(false));
+    editor.apply_update(&seed_update(body, &note_syntax(false))).unwrap();
+    for editor in [&open, &editor] {
+        assert_eq!(markdown(editor), body);
+        let tree = editor.doc().tree();
+        let units = tree.iter().flat_map(|node| node.text.units());
+        assert!(units.into_iter().all(|unit| matches!(unit.kind, UnitKind::Char(_))));
+    }
 }
 
 #[test]

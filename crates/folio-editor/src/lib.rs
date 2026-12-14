@@ -25,7 +25,7 @@ pub use complete::{
     Action, CompletionItem, CompletionMenu, CompletionSource, Trigger, TriggerKind, find_trigger,
 };
 pub use diagnostics::{ATOM, Diagnostic, Finding, Segment, Severity};
-pub use editor::{Editor, Selection, seed_update};
+pub use editor::{Editor, Selection, note_syntax, seed_update};
 pub use folio_markdown::{InlineSyntax, Syntax};
 pub use host::{Assets, Checker, Formula, Highlighter, MathRenderer, Picture, SoftKeyboard, Token};
 pub use input::InputState;
