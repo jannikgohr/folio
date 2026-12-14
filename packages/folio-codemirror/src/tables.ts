@@ -105,6 +105,10 @@ const closeMenu = new WeakMap<EditorView, () => void>();
  *  core has made it the active one. */
 const wantsFocus = new WeakSet<EditorView>();
 
+/** Where a press in a closed cell puts the caret once it ends, kept in
+ *  step with the text until then. */
+const held = new WeakMap<EditorView, { at: number }>();
+
 export class TableWidget extends WidgetType {
   readonly key: string;
   readonly rows: number;
@@ -225,19 +229,26 @@ export class TableWidget extends WidgetType {
 
   /** Draw every cell again, for looks the host gives, such as those of
    *  links. */
-  redraw(state: Mounted) {
+  redraw(view: EditorView, dom: HTMLElement, state: Mounted) {
     for (const cell of this.cells) {
       const element = state.table.rows[cell.row]?.cells[cell.column];
       if (element && !cell.active) this.draw(element, cell);
     }
-    const editor = state.editor?.view;
-    // The cell's editor may be in the middle of an update of its own.
-    if (editor) queueMicrotask(() => state.editor?.view === editor && editor.dispatch({ effects: redraw.of(null) }));
+    if (!state.editor) return;
+    // The cell's editor may be in the middle of an update of its own, and
+    // its text may lag the core's until it is synced, so it draws once
+    // synced, with the latest widget.
+    queueMicrotask(() => {
+      const active = state.widget.cells.find((cell) => cell.active);
+      if (active && state.editor && dom.isConnected && mounted.get(dom) === state) {
+        state.widget.activate(view, dom, state, active, false, true);
+      }
+    });
   }
 
   /** Give the active cell its editor, or bring the one it has up to
-   *  date. */
-  activate(view: EditorView, dom: HTMLElement, state: Mounted, active: TableCell, focus: boolean) {
+   *  date, and draw it `again` when asked. */
+  activate(view: EditorView, dom: HTMLElement, state: Mounted, active: TableCell, focus: boolean, again = false) {
     const element = state.table.rows[active.row].cells[active.column];
     const base = () => view.posAtDOM(dom) + active.start;
     if (!state.editor || state.editor.cell.row !== active.row || state.editor.cell.column !== active.column) {
@@ -249,7 +260,7 @@ export class TableWidget extends WidgetType {
       state.editor.cell = active;
       state.editor.base = base;
     }
-    state.editor.sync(focus);
+    state.editor.sync(focus, again);
   }
 
   /** Where a place in a cell is on the screen: its cell, so that scrolling
@@ -286,10 +297,13 @@ export class TableWidget extends WidgetType {
     if (!cell) return;
     const start = view.posAtDOM(dom) + cell.start;
     const offset = offsetAt(event, element) ?? cell.text.length;
-    const at = start + Math.min(offset, cell.text.length);
+    const place = { at: start + Math.min(offset, cell.text.length) };
+    held.set(view, place);
     const select = () => {
+      if (held.get(view) !== place) return;
+      held.delete(view);
       wantsFocus.add(view);
-      applyAnswer(view, this.context.core.select(at, at));
+      applyAnswer(view, this.context.core.select(place.at, place.at));
     };
     // A click on a link opens it, and a press that turns out to be no
     // click puts the caret where it began.
@@ -370,8 +384,16 @@ export const redrawTables = ViewPlugin.define((view) => ({
     if (!update.transactions.some((tr) => tr.effects.some((effect) => effect.is(redraw)))) return;
     view.contentDOM.querySelectorAll<HTMLElement>('.cm-folio-table-wrap').forEach((wrap) => {
       const state = mounted.get(wrap);
-      state?.widget.redraw(state);
+      if (state) state.widget.redraw(view, wrap, state);
     });
+  }
+}));
+
+/** Moves the place a held press waits to select with the text. */
+export const holdPresses = ViewPlugin.define((view) => ({
+  update(update: ViewUpdate) {
+    const place = held.get(view);
+    if (place && update.docChanged) place.at = update.changes.mapPos(place.at);
   }
 }));
 
@@ -669,8 +691,9 @@ class CellEditor {
     applyAnswer(this.main, update);
   }
 
-  /** Take the cell's text and the selection from the main editor. */
-  sync(focus: boolean) {
+  /** Take the cell's text and the selection from the main editor, and
+   *  draw `again` when the looks changed outside the core. */
+  sync(focus: boolean, again = false) {
     if (this.view.dom.parentElement === null) return;
     const text = this.cell.text;
     const state = this.view.state;
@@ -689,7 +712,7 @@ class CellEditor {
     // The looks come from the core, which may change them without an edit,
     // as when the host's checkers find something.
     const drawn = JSON.stringify(this.cell.decorations);
-    if (drawn !== this.drawn) {
+    if (again || drawn !== this.drawn) {
       this.drawn = drawn;
       effects.push(redraw.of(null));
     }

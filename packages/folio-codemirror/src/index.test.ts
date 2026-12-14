@@ -426,7 +426,7 @@ describe('folio in CodeMirror', () => {
   it('opens a link on a click that ends on it, and selects on a drag that starts there', () => {
     for (const init of [{}, { ctrlKey: true }]) {
       const opened: string[] = [];
-      const { view } = open('[A](https://a.b) b\n\nend', { openLink: (address) => void opened.push(address) }, {
+      const { core, view } = open('[A](https://a.b) b\n\nend', { openLink: (address) => void opened.push(address) }, {
         openLinksOnClick: true
       });
       Object.defineProperty(view, 'hasFocus', { get: () => true });
@@ -441,14 +441,17 @@ describe('folio in CodeMirror', () => {
       link.dispatchEvent(mouse('mouseup', { clientX: 2, buttons: 0 }));
       expect(opened.splice(0)).toEqual(['https://a.b']);
       expect(view.state.selection.main.head).toBe(end);
-      // A drag that starts on the link selects and opens nothing.
+      // A drag that starts on the link selects from there and opens
+      // nothing, also when a peer's text moved the link meanwhile.
+      view.posAtCoords = () => 1;
       link.dispatchEvent(mouse('mousedown', {}));
-      view.posAtCoords = () => end;
+      applyAnswer(view, core.replaceMarkdown('Hi [A](https://a.b) b\n\nend'), false);
+      view.posAtCoords = () => view.state.doc.length;
       document.dispatchEvent(mouse('mousemove', { clientX: 40 }));
       view.contentDOM.dispatchEvent(mouse('mouseup', { clientX: 40, buttons: 0 }));
       expect(opened).toEqual([]);
-      expect(view.state.selection.main.empty).toBe(false);
-      expect(view.state.selection.main.head).toBe(end);
+      expect(view.state.selection.main.anchor).toBe(4);
+      expect(view.state.selection.main.head).toBe(view.state.doc.length);
     }
   });
 
