@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { EditorView } from '@codemirror/view';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
-import { applyAnswer, createFolio, type FolioHost, folioState, setPeers } from './index';
+import { applyAnswer, createFolio, type FolioHost, folioState, setPeers, setReadOnly } from './index';
 
 initSync({ module: readFileSync(resolve(__dirname, '../wasm/folio_web_bg.wasm')) });
 
@@ -116,6 +116,19 @@ describe('folio in CodeMirror', () => {
     const box = view.contentDOM.querySelector('input.cm-folio-task') as HTMLInputElement;
     box.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
     expect(core.markdown()).toBe('- [x] todo\n');
+  });
+
+  it('draws a task box and the language of code as inert while read-only', () => {
+    const { core, view } = open('- [ ] todo\n\n```rust\nfn a() {}\n```');
+    const box = () => view.contentDOM.querySelector('input.cm-folio-task') as HTMLInputElement;
+    const language = () => view.contentDOM.querySelector('.cm-folio-code-language')!;
+    expect([box().disabled, language().tagName]).toEqual([false, 'BUTTON']);
+    setReadOnly(view, true);
+    expect([box().disabled, language().tagName, language().textContent]).toEqual([true, 'SPAN', 'rust']);
+    box().dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    expect(core.markdown()).toBe('- [ ] todo\n\n```rust\nfn a() {}\n```\n');
+    setReadOnly(view, false);
+    expect([box().disabled, language().tagName]).toEqual([false, 'BUTTON']);
   });
 
   it('shows what another replica wrote', () => {

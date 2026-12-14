@@ -4,10 +4,10 @@
  * `commands` surface after every change.
  */
 import { EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
-import { applyAnswer, type FolioCore } from './core';
+import { applyAnswer, type FolioCore, switched } from './core';
 import { insertFiles } from './files';
 import type { FolioHost } from './host';
-import { openLink, switched } from './menus';
+import { openLink } from './menus';
 import { type CommandsActions, type CommandsState, focused, type Surface } from './surface';
 
 class Commands {

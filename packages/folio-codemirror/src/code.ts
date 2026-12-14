@@ -59,7 +59,6 @@ class Picker {
   }
 
   async open(at: number, language: string, anchor: Anchor) {
-    if (this.view.state.readOnly) return;
     this.at = at;
     const offered = await languages();
     if (this.at !== at) return;
@@ -94,28 +93,39 @@ function button(className: string, title: string) {
   return made;
 }
 
+/** The language of a code block the user can't change. */
+function label() {
+  const made = document.createElement('span');
+  made.className = 'cm-folio-code-label cm-folio-code-language';
+  return made;
+}
+
 /** The buttons in the corner of a code block. */
 class Tools extends WidgetType {
   constructor(
     readonly language: string,
+    readonly readOnly: boolean,
     readonly core: FolioCore,
     readonly picker: ViewPlugin<Picker>
   ) {
     super();
   }
   eq(other: Tools) {
-    return other.language === this.language;
+    return other.language === this.language && other.readOnly === this.readOnly;
   }
   toDOM(view: EditorView) {
     const tools = document.createElement('span');
     tools.className = 'cm-folio-code-tools';
-    const language = button('cm-folio-code-language', 'Language');
-    language.append(this.language || 'Plain text', icon('chevron-down')!);
-    language.addEventListener('click', () => {
-      const rect = language.getBoundingClientRect();
-      const anchor = { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
-      void view.plugin(this.picker)?.open(view.posAtDOM(tools), this.language, anchor);
-    });
+    const language = this.readOnly ? label() : button('cm-folio-code-language', 'Language');
+    language.append(this.language || 'Plain text');
+    if (!this.readOnly) {
+      language.append(icon('chevron-down')!);
+      language.addEventListener('click', () => {
+        const rect = language.getBoundingClientRect();
+        const anchor = { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+        void view.plugin(this.picker)?.open(view.posAtDOM(tools), this.language, anchor);
+      });
+    }
     const copy = button('cm-folio-code-copy', 'Copy code');
     copy.setAttribute('aria-label', copy.title);
     copy.append(icon('copy')!);
@@ -136,7 +146,10 @@ class Tools extends WidgetType {
  *  shows. */
 export function codeTools(core: FolioCore, surfaces: FolioSurfaces) {
   const picker = ViewPlugin.define((view) => new Picker(view, core, surfaces));
-  return { picker, tools: (language: string) => new Tools(language, core, picker) };
+  return {
+    picker,
+    tools: (language: string, readOnly: boolean) => new Tools(language, readOnly, core, picker)
+  };
 }
 
 export const codeTheme = EditorView.baseTheme({
@@ -164,6 +177,7 @@ export const codeTheme = EditorView.baseTheme({
     borderRadius: '4px',
     cursor: 'pointer'
   },
+  '.cm-folio-code-label': { display: 'inline-flex', alignItems: 'center', padding: '1px 5px' },
   '.cm-folio-code-tool:hover': { background: 'var(--folio-highlight, rgba(37, 99, 235, 0.12))' },
   '.cm-folio-code-tool .cm-folio-icon': { width: '1.1em', height: '1.1em' }
 });
