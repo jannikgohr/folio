@@ -253,6 +253,18 @@ impl Projection {
         Some((at, callout::header(text, &self.parsed(editor, at))?))
     }
 
+    /// How many quote markers, `>`, a line shows in front of its text: one
+    /// for each quote around it while its block has the caret, as a
+    /// heading shows its `#`. They are not in the text, so they cannot be
+    /// edited. A table cell shows none, since its row holds the `>`.
+    pub fn quote_markers(&self, index: usize) -> usize {
+        let line = &self.lines[index];
+        match self.active.as_ref() == Some(&line.block) && line.info.cell.is_none() {
+            true => line.info.quoted.len(),
+            false => 0,
+        }
+    }
+
     /// The view replaced `from..to` of its text with `insert` and put its
     /// selection at `anchor..head`, in its text after the change.
     pub fn input(
@@ -850,6 +862,38 @@ mod tests {
         assert_eq!(kinds(&editor, &projection), [tip.clone(), tip, None]);
         editor.set_callouts(false);
         assert_eq!(kinds(&editor, &projection), [None, None, None]);
+    }
+
+    fn quote_markers(projection: &Projection) -> Vec<usize> {
+        (0..projection.lines().len()).map(|index| projection.quote_markers(index)).collect()
+    }
+
+    #[test]
+    fn the_line_with_the_caret_shows_a_quote_marker_for_each_quote_around_it() {
+        let (mut editor, mut projection, mut view) = open("> a|\n>\n> > b\n\n- c\n\n  > d");
+        assert_eq!(view.text, "a\nb\nc\nd");
+        assert_eq!(quote_markers(&projection), [1, 0, 0, 0]);
+        view.select(&mut editor, &mut projection, 3, 3);
+        assert_eq!(quote_markers(&projection), [0, 2, 0, 0]);
+        view.select(&mut editor, &mut projection, 5, 5);
+        assert_eq!(quote_markers(&projection), [0, 0, 0, 0]);
+        view.select(&mut editor, &mut projection, 7, 7);
+        assert_eq!(quote_markers(&projection), [0, 0, 0, 1]);
+        // The markers are drawn, not part of the text.
+        assert_eq!(view.text, "a\nb\nc\nd");
+    }
+
+    #[test]
+    fn a_callout_counts_as_the_quote_it_is_and_a_cell_shows_no_marker() {
+        let (mut editor, mut projection, mut view) =
+            open("> > [!tip] T‸\n> >\n> > body\n\n> | x |\n> |-|\n> | y |");
+        assert_eq!(view.text, "[!tip] T\nbody\nx\ny");
+        assert_eq!(quote_markers(&projection), [2, 0, 0, 0]);
+        view.select(&mut editor, &mut projection, 9, 9);
+        assert_eq!(quote_markers(&projection), [0, 2, 0, 0]);
+        // A row of a table holds the `>`, so a cell has none to show.
+        view.select(&mut editor, &mut projection, 15, 15);
+        assert_eq!(quote_markers(&projection), [0, 0, 0, 0]);
     }
 
     #[test]

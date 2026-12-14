@@ -60,6 +60,9 @@ pub struct BlockView {
     pub align: Option<char>,
     /// The block has the caret, so it shows its markers.
     pub active: bool,
+    /// How many quote markers, `>`, each of its lines shows: one for each
+    /// of `quoted` while it has the caret.
+    pub markers: u32,
     /// The callout the block is in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callout: Option<CalloutView>,
@@ -590,6 +593,7 @@ impl Session {
                 column: info.cell.as_ref().map(|cell| cell.column),
                 align: info.cell.as_ref().map(|cell| cell.align),
                 active: is_active,
+                markers: self.projection.quote_markers(index) as u32,
                 callout: callout.as_ref().map(|(view, _)| view.clone()),
                 quoted: self.quoted_at(index),
             });
