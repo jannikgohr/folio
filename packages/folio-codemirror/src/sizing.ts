@@ -28,6 +28,7 @@ import { StateEffect, StateField } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import type { FolioHost } from './host';
 import { icon as draw } from './icons';
+import { indent } from './looks';
 
 export type TableSizing = 'auto' | 'sheet' | 'document' | 'content';
 export type TableWidth = 'grow' | 'fit';
@@ -566,6 +567,7 @@ export const sizingTheme = EditorView.baseTheme({
   // The scroller takes the wrap's padding, where the row and column
   // controls stand, so it does not cut them off.
   '.cm-folio-table-wrap.cm-folio-table-sized': { position: 'relative', overflow: 'visible', paddingLeft: '0' },
+  '.cm-folio-table-wrap.cm-folio-table-sized.cm-folio-quoted': { paddingLeft: indent },
   '.cm-folio-table-wrap.cm-folio-table-sized:not(.cm-folio-callout-first)': { paddingTop: '0' },
   '.cm-folio-table-wrap.cm-folio-table-sized:not(.cm-folio-callout-last)': { paddingBottom: '0' },
   '.cm-folio-table-frame': { position: 'relative' },
