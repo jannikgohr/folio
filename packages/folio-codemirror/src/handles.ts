@@ -65,9 +65,11 @@ class Handles {
         const frame = view.dom.getBoundingClientRect();
         const line = view.lineBlockAt(block.from);
         // A block that reaches left of the text, like a widened table,
-        // takes its handle with it.
+        // takes its handle with it. The handle stands at a block's first
+        // line, where a table leaves room above its first row.
         const left = Math.min(textLeft(view), start?.left ?? Infinity);
-        return start && { top: start.top - frame.top, height: Math.min(start.bottom - start.top, line.height), left: left - frame.left };
+        const height = Math.min(start ? start.bottom - start.top : 0, line.height, view.defaultLineHeight);
+        return start && { top: start.top - frame.top, height, left: left - frame.left };
       },
       write: (place) => {
         if (!place || this.block !== block) return;
