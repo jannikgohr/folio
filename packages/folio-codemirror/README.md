@@ -27,6 +27,8 @@ What `createFolio` opens depends on whether the note syncs:
 
 `seedUpdate(markdown, { mentions })` gives the seed as bytes, for a host that writes the state outside an editor.
 
+`folio.destroy()` closes the editor and frees the core, and a second call does nothing. After it, `markdown`, `encodeUpdate`, `stateVector` and `headings` throw, since an empty answer could overwrite the saved note. Every other method does nothing, and `run` answers false, so an update or a redraw that comes in late is dropped.
+
 `folio(core, options)` and `folioState` give the same editor as CodeMirror extensions, for a host that builds its own `EditorView`.
 
 `folio.replaceMarkdown(markdown)` makes the note hold new Markdown by the smallest change, for a restore from history, a recovered draft or a reset. Blocks that stay keep their identity, so what a peer is typing in one of them survives. Undo passes the replace by, and it works while read-only, like `applyUpdate`. An empty text leaves one empty paragraph, as an empty note opens with. It calls `onChange(true)`, so the host saves it and sends it to others. `folio.insertMarkdown(markdown)` inserts at the caret the way a paste does, in one undo step, and does nothing while read-only.
