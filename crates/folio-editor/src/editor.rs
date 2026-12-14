@@ -97,10 +97,7 @@ impl Editor {
     /// paragraph.
     pub fn open(markdown: &str, syntax: Syntax) -> Self {
         let mut doc = Doc::new(Arc::new(Schema::core()));
-        let mut blocks = syntax.import(markdown);
-        if blocks.is_empty() {
-            blocks = syntax.import("<br>");
-        }
+        let blocks = import(markdown, &syntax);
         doc.edit(Origin::System, |edit| edit.insert_trees(Parent::Root, 0, &blocks))
             .expect("an imported file is a valid document");
         let mut editor = Editor::with_syntax(doc, syntax);
@@ -437,4 +434,48 @@ fn push_to(steps: &mut Vec<Step>, depth: usize, step: Step) {
 fn places<'a>(doc: &Doc, tree: &'a Tree) -> impl Iterator<Item = &'a Node> {
     let schema = doc.schema().clone();
     tree.iter().filter(move |node| schema.spec(&node.kind).text != TextKind::None || node.children.is_empty())
+}
+
+/// The blocks of a Markdown file. An empty file is one empty paragraph.
+fn import(markdown: &str, syntax: &Syntax) -> Vec<folio_model::Block> {
+    let blocks = syntax.import(markdown);
+    if blocks.is_empty() { syntax.import("<br>") } else { blocks }
+}
+
+/// The Yrs client id of every seed, see [`seed_update`]. No live replica
+/// may take it.
+pub const SEED_CLIENT_ID: u64 = 0x5eed_f011;
+
+/// The document [`Editor::open`] makes of a Markdown file, as one v1
+/// update that is the same bytes on every machine. Replicas that seed the
+/// same file apart and merge hold one copy of it.
+///
+/// The seed is only ever an update. A host opens an empty replica, which
+/// has a random client id, and applies the seed to it, so its own edits
+/// never write under [`SEED_CLIENT_ID`].
+///
+/// Block ids come from a hash of the file and the block's place in
+/// pre-order, so seeds of different files share no block id.
+pub fn seed_update(markdown: &str, syntax: &Syntax) -> Vec<u8> {
+    let body = fnv1a(FNV_OFFSET, markdown.as_bytes());
+    let mut index = 0u64;
+    let ids = move || {
+        let id = fnv1a(body, &index.to_le_bytes());
+        index += 1;
+        folio_model::BlockId::new(format!("{id:032x}"))
+    };
+    Doc::seed(Arc::new(Schema::core()), SEED_CLIENT_ID, &import(markdown, syntax), ids)
+        .expect("an imported file is a valid document")
+}
+
+const FNV_OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+
+/// 128-bit FNV-1a: the same on every platform and Rust version, unlike
+/// the hasher of the standard library.
+fn fnv1a(mut hash: u128, bytes: &[u8]) -> u128 {
+    for &byte in bytes {
+        hash ^= u128::from(byte);
+        hash = hash.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+    }
+    hash
 }

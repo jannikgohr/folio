@@ -17,7 +17,7 @@ const folio = await createFolio({
 });
 ```
 
-`createFolio` loads the Wasm on its first call. Vite finds the file through `import.meta.url`. Another bundler may need `loadFolio(url)` first. A replica that takes its content from another one leaves out `markdown` and calls `applyUpdate` with an update from the other side. The updates are Yjs updates, so a Yjs provider can carry them.
+`createFolio` loads the Wasm on its first call. Vite finds the file through `import.meta.url`. Another bundler may need `loadFolio(url)` first. A replica that takes its content from another one leaves out `markdown` and calls `applyUpdate` with an update from the other side. The updates are Yjs updates, so a Yjs provider can carry them. A note that has no state yet gets it from `seedUpdate(markdown)`, which gives the same update on every device, so two devices that seed the same note apart hold one copy once they merge. Apply it to a replica, after `loadFolio()` or `createFolio`, rather than opening with `markdown`.
 
 `folio(core, options)` and `folioState` give the same editor as CodeMirror extensions, for a host that builds its own `EditorView`.
 

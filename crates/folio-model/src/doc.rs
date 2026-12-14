@@ -107,7 +107,7 @@ impl NewBlock {
 }
 
 pub struct Doc {
-    ydoc: yrs::Doc,
+    pub(crate) ydoc: yrs::Doc,
     blocks: MapRef,
     root: ArrayRef,
     schema: Arc<Schema>,
@@ -224,6 +224,7 @@ impl Doc {
             doc: self,
             touched: Vec::new(),
             root_touched: false,
+            seed_ids: None,
         };
         f(&mut edit)
     }
@@ -455,6 +456,9 @@ pub struct Edit<'a> {
     /// Blocks this transaction changed and the cache has not seen yet.
     touched: Vec<BlockId>,
     root_touched: bool,
+    /// Where a seed takes the ids of new blocks from. A seed also writes
+    /// marks one at a time, see [`Doc::seed`].
+    pub(crate) seed_ids: Option<Box<dyn FnMut() -> BlockId>>,
 }
 
 impl Edit<'_> {
@@ -506,7 +510,7 @@ impl Edit<'_> {
 
     /// Create a block that no parent lists yet.
     fn create(&mut self, kind: &str, attrs: &Attrs, text: &Inline) -> Result<BlockId> {
-        let id = BlockId::random();
+        let id = self.seed_ids.as_mut().map_or_else(BlockId::random, |next| next());
         let map =
             self.doc.blocks.insert(&mut self.txn, id.as_str(), MapPrelim::from([(KIND, Any::from(kind))]));
         for (key, value) in attrs {
@@ -717,6 +721,14 @@ impl Edit<'_> {
             match step {
                 Step::Remove { at, len } => text.remove_range(&mut self.txn, at, len),
                 Step::Format { at, len, changes } => text.format(&mut self.txn, at, len, changes),
+                Step::InsertText { at, text: chunk, marks } if self.seed_ids.is_some() => {
+                    text.insert_with_attributes(&mut self.txn, at, &chunk, YAttrs::new());
+                    format_one_by_one(&mut self.txn, &text, at, chunk.len() as u32, &marks);
+                }
+                Step::InsertAtom { at, atom, marks } if self.seed_ids.is_some() => {
+                    text.insert_embed_with_attributes(&mut self.txn, at, atom_to_any(&atom), YAttrs::new());
+                    format_one_by_one(&mut self.txn, &text, at, 1, &marks);
+                }
                 Step::InsertText { at, text: chunk, marks } => {
                     text.insert_with_attributes(&mut self.txn, at, &chunk, marks_to_attrs(&marks));
                 }
@@ -882,6 +894,15 @@ fn marks_to_attrs(marks: &Marks) -> YAttrs {
             (Arc::from(name.as_str()), value)
         })
         .collect()
+}
+
+/// Yrs writes the marks of one call in the random order of a hash map. One
+/// call per mark, in name order, writes the same items on every replica.
+fn format_one_by_one(txn: &mut TransactionMut, text: &TextRef, at: u32, len: u32, marks: &Marks) {
+    for (name, value) in marks {
+        let one = Marks::from([(name.clone(), value.clone())]);
+        text.format(txn, at, len, marks_to_attrs(&one));
+    }
 }
 
 /// Marks a document can hold. A replica that wrote something else is

@@ -1,6 +1,8 @@
 import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FolioEditor } from '../wasm/folio_web.js';
+import { applyAnswer } from './core';
+import { seedUpdate } from './index';
 import {
   documents,
   dropPending,
@@ -118,5 +120,14 @@ describe('the view and the core', { timeout: 30 * 60_000 }, () => {
     expectQuiet(left);
     expect(left.view.dom.querySelector('.cm-folio-image')).not.toBeNull();
     expect(left.core.markdown()).toBe(right.core.markdown());
+  });
+
+  it('show a note seeded twice on a replica once', async () => {
+    const side = open(FolioEditor.replica());
+    const note = '# Note\n\n- one\n  - two\n';
+    applyAnswer(side.view, side.core.applyUpdate(seedUpdate(note)), false);
+    applyAnswer(side.view, side.core.applyUpdate(seedUpdate(note)), false);
+    expectQuiet(side);
+    expect(side.core.markdown()).toBe(note);
   });
 });
