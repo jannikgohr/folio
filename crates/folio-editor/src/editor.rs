@@ -61,6 +61,9 @@ pub struct Editor {
     /// Whether an opening bracket brings its closing one, see
     /// [`Editor::set_auto_pair`].
     pub(crate) auto_pair: bool,
+    /// Whether a quote that starts with `[!type]` is a callout, see
+    /// [`Editor::set_callouts`].
+    pub(crate) callouts: bool,
     /// What the host's checkers found, attached to the content.
     pub(crate) diagnostics: Vec<crate::diagnostics::Stuck>,
     /// The completion trigger the user closed the menu on.
@@ -86,6 +89,7 @@ impl Editor {
             typing: false,
             in_step: false,
             auto_pair: true,
+            callouts: true,
             dismissed: std::cell::RefCell::new(None),
             diagnostics: Vec::new(),
         }
@@ -115,6 +119,17 @@ impl Editor {
     /// Backspace inside an empty pair takes both. Code is left alone.
     pub fn set_auto_pair(&mut self, on: bool) {
         self.auto_pair = on;
+    }
+
+    /// Turn callouts on or off. They are on at the start. Off, a quote
+    /// that starts with `[!type]` is drawn and typed in as any other
+    /// quote. The document holds the same either way.
+    pub fn set_callouts(&mut self, on: bool) {
+        self.callouts = on;
+    }
+
+    pub fn callouts(&self) -> bool {
+        self.callouts
     }
 
     pub fn doc(&self) -> &Doc {
@@ -440,6 +455,17 @@ fn places<'a>(doc: &Doc, tree: &'a Tree) -> impl Iterator<Item = &'a Node> {
 fn import(markdown: &str, syntax: &Syntax) -> Vec<folio_model::Block> {
     let blocks = syntax.import(markdown);
     if blocks.is_empty() { syntax.import("<br>") } else { blocks }
+}
+
+/// The syntax of a note in the editor of `folio-web`: the standard one,
+/// without [`folio_markdown::Mentions`] when `mentions` is off. A host
+/// that reads or writes the same notes elsewhere uses this too, since a
+/// `@name` is a mention under one and text under the other.
+pub fn note_syntax(mentions: bool) -> Syntax {
+    if mentions {
+        return Syntax::standard();
+    }
+    Syntax::core().with(folio_markdown::Wikilinks).with(folio_markdown::Math)
 }
 
 /// The document [`Editor::open`] makes of a Markdown file, as one v1

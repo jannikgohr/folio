@@ -381,6 +381,11 @@ fn text_typed_behind_a_callout_marker_starts_its_title() {
         ("[!warning]|", &[Type("x")], "[!warning]x|"),
         ("> a\n>\n> [!warning]|", &[Type("x")], "> a\n>\n> [!warning]x|"),
     ]);
+    // Without callouts the marker is only text.
+    let mut editor = load("> [!warning]|");
+    editor.set_callouts(false);
+    press(&mut editor, Type("x"));
+    assert_eq!(show(&editor).trim_end(), "> [!warning]x|");
 }
 
 /// In a document with a table the caret is `‸`, since the pipe is taken.

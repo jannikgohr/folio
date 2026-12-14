@@ -293,7 +293,7 @@ impl Editor {
     /// Whether `text` typed at a caret would stand right behind the marker
     /// of a callout, which ends it. A fold sign may go there once.
     fn ends_callout(&self, text: &str) -> bool {
-        let Some(buffer) = self.buffer.as_ref() else { return false };
+        let Some(buffer) = self.buffer.as_ref().filter(|_| self.callouts) else { return false };
         let Some(callout) = callout::header(buffer.text(), buffer.parsed()) else { return false };
         let selection = buffer.selection();
         let at = selection.head;

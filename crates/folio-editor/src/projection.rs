@@ -229,6 +229,9 @@ impl Projection {
     /// nearest quote around the line whose first paragraph starts with a
     /// callout's marker.
     pub fn callout(&self, editor: &Editor, index: usize) -> Option<(usize, Callout)> {
+        if !editor.callouts() {
+            return None;
+        }
         self.lines[index].info.heads.iter().find_map(|head| {
             let at = self.line_of(head)?;
             let text = &self.lines[at].text;
@@ -840,6 +843,8 @@ mod tests {
         assert_eq!(view.text, "[!tip]\nitem\nafter");
         let tip = Some((0, "tip".to_owned()));
         assert_eq!(kinds(&editor, &projection), [tip.clone(), tip, None]);
+        editor.set_callouts(false);
+        assert_eq!(kinds(&editor, &projection), [None, None, None]);
     }
 
     #[test]
