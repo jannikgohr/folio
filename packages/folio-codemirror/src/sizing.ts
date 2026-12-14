@@ -572,7 +572,10 @@ export const sizingTheme = EditorView.baseTheme({
   '.cm-folio-table-scroller': {
     position: 'relative',
     padding: '24px 24px 4px',
+    // A table in the text scrolls only sideways. With `overflow-x` alone,
+    // anything a pixel below it would add an empty vertical scrollbar.
     overflowX: 'auto',
+    overflowY: 'hidden',
     contain: 'inline-size'
   },
   '.cm-folio-table-sized .cm-folio-table': { tableLayout: 'fixed' },
