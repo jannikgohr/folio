@@ -16,9 +16,9 @@ impl Doc {
     /// arguments give the same bytes on every machine, so two replicas that
     /// seed the same content apart end up with one copy of it.
     ///
-    /// New blocks take their ids from `ids`, called in pre-order. The ids
-    /// must differ for different content, since every seed shares
-    /// `client_id` and its clocks.
+    /// New blocks take their ids from `ids`, called in pre-order. Seeds of
+    /// different content need different client ids: seeds that share one
+    /// share its clocks, and a replica keeps only the first it gets.
     pub fn seed(
         schema: Arc<Schema>,
         client_id: u64,
