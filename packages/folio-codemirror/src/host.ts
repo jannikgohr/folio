@@ -14,6 +14,44 @@ export interface HighlightSpan {
   className: string;
 }
 
+export type DiagnosticKind = 'spelling' | 'grammar' | 'style';
+
+/** The prose of one block for a checker, with one U+FFFC for each run of
+ *  what is not prose: code, atoms, links to unchecked addresses. `from`
+ *  and `to` place it among the segments of one check, one unit apart, and
+ *  are no places in the note. */
+export interface CheckSegment {
+  from: number;
+  to: number;
+  text: string;
+}
+
+/** A finding, placed like the segments it was found in. */
+export interface CheckFinding {
+  from: number;
+  to: number;
+  kind: DiagnosticKind;
+  message: string;
+  /** Texts to put in its place, the best first. */
+  replacements: string[];
+  /** The checker that found it. */
+  source: string;
+}
+
+/** A finding where it is now: `from` and `to` are places in the view's
+ *  text. */
+export interface FoundDiagnostic extends CheckFinding {
+  /** The text it is about, without Markdown markers. */
+  word: string;
+}
+
+export interface DiagnosticMenuContext {
+  word: string;
+  /** Put `replacement` in place of the finding, in one undo step. Nothing
+   *  while read-only, or once the finding moved or is gone. */
+  apply(replacement: string): void;
+}
+
 /** What drawing a diagram answers: nothing, or a function to stop it. */
 export type Drawn = void | (() => void);
 
@@ -52,7 +90,20 @@ export interface FolioHost {
   /** Keep how the user laid out the table at `index`, or forget it with
    *  `undefined`. */
   saveTable?(index: number, layout: TableLayout | undefined): void;
+  /** Check the prose of the note. The editor hands over what changed, a
+   *  moment after the user stops typing, and aborts a check that a newer
+   *  one replaces. `onPartial` takes all that is found so far, while the
+   *  promise answers with all of it. Without this nothing is checked. */
+  check?(
+    segments: CheckSegment[],
+    signal: AbortSignal,
+    onPartial: (findings: CheckFinding[]) => void
+  ): Promise<CheckFinding[]>;
+  /** Open a menu for the finding the user right-clicked. Without this the
+   *  browser shows its own menu. */
+  diagnosticMenu?(diagnostic: FoundDiagnostic, event: MouseEvent, context: DiagnosticMenuContext): void;
 }
+
 
 /** The host with the package's defaults where it has nothing: KaTeX for
  *  math, pele for Mermaid and CodeMirror's language parsers for code.
@@ -68,7 +119,10 @@ export function withDefaults(host: FolioHost): Required<FolioHost> {
     renderMath: host.renderMath ?? katexMath,
     renderDiagram: host.renderDiagram ?? peleDiagram,
     loadTable: host.loadTable ?? (() => undefined),
-    saveTable: host.saveTable ?? (() => {})
+    saveTable: host.saveTable ?? (() => {}),
+    // Checking and its menu are off without the host's, see `checks.ts`.
+    check: host.check ?? (async () => []),
+    diagnosticMenu: host.diagnosticMenu ?? (() => {})
   };
 }
 

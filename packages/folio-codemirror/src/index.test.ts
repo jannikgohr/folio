@@ -12,9 +12,11 @@ import {
   type FindState,
   folioState,
   type LinkState,
+  recheck,
   setPeers,
   setReadOnly
 } from './index';
+import { checkFinding, fakeChecker } from './test/checker';
 
 initSync({ module: readFileSync(resolve(__dirname, '../wasm/folio_web_bg.wasm')) });
 
@@ -617,5 +619,121 @@ describe('folio in CodeMirror', () => {
     expect(folio.markdown()).toBe('- [x] tod\n');
     expect(changes).toEqual([true, true]);
     folio.destroy();
+  });
+});
+
+describe('checks', () => {
+  afterEach(() => vi.useRealTimers());
+
+  const underlined = (view: EditorView) =>
+    Array.from(view.contentDOM.querySelectorAll('.cm-folio-diagnostic')).map(
+      (element) => `${element.textContent} ${element.className.split(' ').at(-1)}`
+    );
+
+  it('checks the note on open, then what changed once typing stops', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const checker = fakeChecker();
+    const { view } = open('a teh b\n\nc teh', { check: checker.check });
+    await vi.advanceTimersByTimeAsync(0);
+    const [first] = checker.calls;
+    expect(first.segments).toEqual([
+      { from: 0, to: 7, text: 'a teh b' },
+      { from: 8, to: 13, text: 'c teh' }
+    ]);
+    // What the fast checkers found shows before the slow ones answer.
+    first.partial([checkFinding(first.segments[0], 'teh', 'spelling')]);
+    expect(underlined(view)).toEqual(['teh cm-folio-diagnostic-spelling']);
+    first.done([checkFinding(first.segments[0], 'teh', 'spelling'), checkFinding(first.segments[1], 'teh', 'grammar')]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(underlined(view)).toEqual(['teh cm-folio-diagnostic-spelling', 'teh cm-folio-diagnostic-grammar']);
+
+    caret(view, view.state.doc.length);
+    type(view, 's');
+    await vi.advanceTimersByTimeAsync(399);
+    expect(checker.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(checker.calls[1].segments.map((segment) => segment.text)).toEqual(['c tehs']);
+    // Typing on aborts the check of the text that was, and its answer is
+    // dropped.
+    type(view, '!');
+    await vi.advanceTimersByTimeAsync(400);
+    expect(checker.calls[1].signal.aborted).toBe(true);
+    expect(checker.calls[2].segments.map((segment) => segment.text)).toEqual(['c tehs!']);
+    checker.calls[1].done([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(underlined(view)).toHaveLength(2);
+
+    recheck(view);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(checker.calls[2].signal.aborted).toBe(true);
+    expect(checker.calls[3].segments).toHaveLength(2);
+    // Nothing found takes the underlines away.
+    checker.calls[3].done([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(underlined(view)).toEqual([]);
+  });
+
+  it('opens the host menu on a right click over a finding and applies a fix as one undo step', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const checker = fakeChecker();
+    const menu = vi.fn();
+    const { core, view } = open('a **teh** b', { check: checker.check, diagnosticMenu: menu });
+    await vi.advanceTimersByTimeAsync(0);
+    const [call] = checker.calls;
+    call.done([checkFinding(call.segments[0], 'teh', 'spelling')]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(underlined(view)).toHaveLength(1);
+    view.posAtCoords = () => 5;
+    const click = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    view.contentDOM.querySelector('.cm-folio-diagnostic')!.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    const [diagnostic, event, context] = menu.mock.calls[0];
+    expect(event).toBe(click);
+    expect(diagnostic).toMatchObject({ from: 4, to: 7, kind: 'spelling', word: 'teh', source: 'test' });
+    expect(context.word).toBe('teh');
+    setReadOnly(view, true);
+    context.apply('the');
+    expect(core.markdown()).toBe('a **teh** b\n');
+    setReadOnly(view, false);
+    context.apply('tea');
+    expect(core.markdown()).toBe('a **tea** b\n');
+    expect(view.state.doc.toString()).toBe(core.text());
+    // Off a finding, the browser keeps its own menu.
+    view.posAtCoords = () => 0;
+    const plain = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    view.contentDOM.dispatchEvent(plain);
+    expect(plain.defaultPrevented).toBe(false);
+    applyAnswer(view, core.command('undo'));
+    expect(core.markdown()).toBe('a **teh** b\n');
+  });
+
+  it('leaves links to unchecked addresses out of what a note made in one call checks', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const checker = fakeChecker();
+    const folio = await createFolio({
+      parent: document.body,
+      markdown: 'see [a note](app://note/1) and [the web](https://x.y)',
+      uncheckedLinks: ['app://'],
+      host: { check: checker.check }
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(checker.calls[0].segments[0].text).toBe('see \ufffc and the web');
+    checker.calls[0].done([]);
+    await vi.advanceTimersByTimeAsync(0);
+    folio.recheck();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(checker.calls).toHaveLength(2);
+    folio.destroy();
+  });
+
+  it('lets the browser check prose but not code or markers', () => {
+    const { view } = open('a `b` **c**', {}, { spellcheck: true });
+    // Markers show around the caret.
+    caret(view, view.state.doc.length - 2);
+    expect(view.contentDOM.getAttribute('spellcheck')).toBe('true');
+    expect(view.contentDOM.querySelector('.cm-folio-mark-code')?.getAttribute('spellcheck')).toBe('false');
+    expect(view.contentDOM.querySelector('.cm-folio-marker')?.getAttribute('spellcheck')).toBe('false');
+    const { view: plain } = open('a');
+    expect(plain.contentDOM.getAttribute('spellcheck')).toBe('false');
   });
 });

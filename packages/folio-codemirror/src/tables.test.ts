@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { StateEffect } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
 import {
   applyAnswer,
@@ -12,17 +12,22 @@ import {
   type FolioOptions,
   folioState,
   type LinkState,
+  recheck,
   setReadOnly,
   type Surface,
   type TableLayout,
   type TableMenuActions,
   type TableMenuState
 } from './index';
+import { checkFinding, fakeChecker } from './test/checker';
 
 initSync({ module: readFileSync(resolve(__dirname, '../wasm/folio_web_bg.wasm')) });
 
 const views: EditorView[] = [];
-afterEach(() => views.splice(0).forEach((view) => view.destroy()));
+afterEach(() => {
+  views.splice(0).forEach((view) => view.destroy());
+  vi.useRealTimers();
+});
 
 class Recorder<State, Actions = unknown> implements Surface<State, Actions> {
   state: State | null = null;
@@ -305,5 +310,40 @@ describe('tables', () => {
     expect(buttons[0].title).toBe('Size columns by their content');
     buttons[1].click();
     expect(saved.at(-1)).toEqual([1, { widths: [null, null], shares: [null, null], fit: false }]);
+  });
+
+  it('underline findings in cells and open their menu', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const checker = fakeChecker();
+    const menu = vi.fn();
+    const { view } = open('| a | b |\n|-|-|\n| x teh | d |\n\nend', { check: checker.check, diagnosticMenu: menu });
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    await vi.advanceTimersByTimeAsync(0);
+    const [call] = checker.calls;
+    const cell = call.segments.find((segment) => segment.text === 'x teh')!;
+    call.done([checkFinding(cell, 'teh', 'style')]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view.dom.querySelector('td .cm-folio-diagnostic-style')?.textContent).toBe('teh');
+    const span = view.dom.querySelector<HTMLElement>('td .cm-folio-diagnostic')!;
+    const place = document as unknown as { caretRangeFromPoint?: () => unknown };
+    place.caretRangeFromPoint = () => ({ startContainer: span.firstChild, startOffset: 1 });
+    try {
+      span.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    } finally {
+      delete place.caretRangeFromPoint;
+    }
+    expect(menu.mock.calls[0][0]).toMatchObject({ kind: 'style', word: 'teh' });
+    // The cell with the caret draws them in its own editor.
+    view.dispatch({ selection: { anchor: menu.mock.calls[0][0].from } });
+    await settled();
+    const underline = () => cellEditor(view)?.contentDOM.querySelector('.cm-folio-diagnostic-style')?.textContent;
+    expect(underline()).toBe('teh');
+    // Findings that come in while it is open reach it too.
+    recheck(view);
+    await vi.advanceTimersByTimeAsync(0);
+    checker.calls[1].done([]);
+    await vi.advanceTimersByTimeAsync(0);
+    await settled();
+    expect(underline()).toBeUndefined();
   });
 });

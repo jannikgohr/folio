@@ -15,7 +15,8 @@ import { type FolioHost, withDefaults } from './host';
 import { defaultSurfaces, surfaceTheme } from './defaults';
 import { files } from './files';
 import { handles } from './handles';
-import { looks, redraw, theme } from './looks';
+import { looks, redraw, spellcheck, theme } from './looks';
+import { checks } from './checks';
 import { menus, menuTheme, passKey } from './menus';
 import { presence } from './presence';
 import { liftOpen, sizingTheme, tableSettings, type TableSizing, type TableWidth } from './sizing';
@@ -25,9 +26,18 @@ import type { FolioSurfaces } from './surface';
 
 export * from './core';
 export { defaultSurfaces } from './defaults';
+export { recheck } from './checks';
 export { type CreateOptions, createFolio, type Folio, loadFolio } from './editor';
 export { seedUpdate } from '../wasm/folio_web.js';
-export type { FolioHost, HighlightSpan } from './host';
+export type {
+  CheckFinding,
+  CheckSegment,
+  DiagnosticKind,
+  DiagnosticMenuContext,
+  FolioHost,
+  FoundDiagnostic,
+  HighlightSpan
+} from './host';
 export { redraw } from './looks';
 export { openFind, openLink } from './menus';
 export { type Peer, setPeers } from './presence';
@@ -260,6 +270,9 @@ export interface FolioOptions extends FolioFeatures {
   hostKeys?: boolean;
   /** Text shown while the note is empty. */
   placeholder?: string;
+  /** Let the browser check the spelling of prose, as where the host has
+   *  no checkers of its own. Fixed for the life of the editor. */
+  spellcheck?: boolean;
 }
 
 const coreOf = Facet.define<FolioCore, FolioCore | undefined>({ combine: (cores) => cores[0] });
@@ -296,6 +309,8 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
     clickBelow(core),
     options.placeholder ? placeholder(core, options.placeholder) : [],
     looks(core, host, undefined, code.tools),
+    checks(core, options.host ?? {}),
+    options.spellcheck ? spellcheck : [],
     code.picker,
     widgets(core, host, {
       core,
@@ -303,6 +318,7 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
       surfaces,
       passKey,
       hostKeys: options.hostKeys ?? false,
+      spellcheck: options.spellcheck ?? false,
       sizing: options.tableSizing ?? 'content',
       width: options.tableWidth ?? 'grow'
     }),
