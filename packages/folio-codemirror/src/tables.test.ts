@@ -172,6 +172,15 @@ describe('tables', () => {
     expect(cellEditor(view)?.state.doc.toString()).toBe('a**b**');
   });
 
+  it('place a position inside a cell at its cell, so scrolling to the caret shows the cell', () => {
+    const { view } = open(`${table}\n\nend`);
+    const cell = view.dom.querySelectorAll<HTMLElement>('.cm-folio-cell')[2];
+    cell.getBoundingClientRect = () => new DOMRect(10, 200, 50, 20);
+    // The text is `a`, `**b**`, `c` and `d` on lines of their own.
+    const at = view.coordsAtPos(9, 1);
+    expect([at?.top, at?.bottom]).toEqual([200, 220]);
+  });
+
   it('keep an open table over the page when the editor sets its classes anew', async () => {
     const { view } = open(`${table}\n\nend`);
     await settled();

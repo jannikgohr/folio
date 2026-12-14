@@ -4,7 +4,7 @@
  * another block. A click selects the block's text. The core decides where
  * a block may go and moves it.
  */
-import { EditorView, ViewPlugin } from '@codemirror/view';
+import { BlockType, EditorView, ViewPlugin } from '@codemirror/view';
 import { applyAnswer, type CoreRange, type FolioCore } from './core';
 
 /** Where the lines start, inside the padding of the content. */
@@ -68,8 +68,11 @@ class Handles {
         // takes its handle with it. The handle stands at a block's first
         // line, where a table leaves room above its first row.
         const left = Math.min(textLeft(view), start?.left ?? Infinity);
-        const height = Math.min(start ? start.bottom - start.top : 0, line.height, view.defaultLineHeight);
-        return start && { top: start.top - frame.top, height, left: left - frame.left };
+        // A block drawn as a widget may answer where a place inside it is,
+        // like a table its first cell, so its top is that of its box.
+        const top = line.type === BlockType.WidgetRange ? view.documentTop + line.top : (start?.top ?? 0);
+        const height = Math.min(start ? start.bottom - top : 0, line.height, view.defaultLineHeight);
+        return start && { top: top - frame.top, height, left: left - frame.left };
       },
       write: (place) => {
         if (!place || this.block !== block) return;
