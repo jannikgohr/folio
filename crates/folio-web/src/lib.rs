@@ -63,6 +63,20 @@ pub struct BlockView {
     /// The callout the block is in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callout: Option<CalloutView>,
+    /// The quotes that hold the block, outermost first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quoted: Vec<QuoteView>,
+}
+
+/// A quote that holds a block, and where in the quote the block is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct QuoteView {
+    /// How many list items hold the quote.
+    pub depth: u32,
+    /// The block is the quote's first.
+    pub first: bool,
+    /// The block is the quote's last.
+    pub last: bool,
 }
 
 /// The callout a block is in, and where in it the block is.
@@ -111,6 +125,9 @@ pub struct WidgetView {
     /// The callout it is in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callout: Option<CalloutView>,
+    /// How many list items and quotes hold it.
+    pub depth: u32,
+    pub quotes: u32,
 }
 
 /// A heading for an outline: its plain text, with atoms as the text they
@@ -560,7 +577,7 @@ impl Session {
                 to: end,
                 kind: info.kind.clone(),
                 depth: info.depth,
-                quotes: info.quotes,
+                quotes: info.quoted.len() as u32,
                 level: info.level,
                 number: info.number,
                 checked: info.checked,
@@ -570,6 +587,7 @@ impl Session {
                 align: info.cell.as_ref().map(|cell| cell.align),
                 active: is_active,
                 callout: callout.as_ref().map(|(view, _)| view.clone()),
+                quoted: self.quoted_at(index),
             });
             let parsed = self.projection.parsed(&self.editor, index);
             let mut decorations = decorate(&parsed, selection.clone());
@@ -629,9 +647,28 @@ impl Session {
             first: head == index,
             last: next.flatten().is_none_or(|(next, _)| next != head),
             depth: lines[head].info.depth,
-            quotes: lines[head].info.quotes,
+            quotes: lines[head].info.quoted.len() as u32,
         };
         Some((view, callout))
+    }
+
+    /// The quotes that hold a line, as the view draws them.
+    fn quoted_at(&self, index: usize) -> Vec<QuoteView> {
+        let lines = self.projection.lines();
+        let holds = |at: Option<usize>, quote: &BlockId| {
+            at.and_then(|at| lines.get(at))
+                .is_some_and(|line| line.info.quoted.iter().any(|(id, _)| id == quote))
+        };
+        lines[index]
+            .info
+            .quoted
+            .iter()
+            .map(|(quote, depth)| QuoteView {
+                depth: *depth,
+                first: !holds(index.checked_sub(1), quote),
+                last: !holds(Some(index + 1), quote),
+            })
+            .collect()
     }
 
     /// The blocks of the whole document that the view draws as widgets.
@@ -667,7 +704,8 @@ impl Session {
                 }
                 _ => {
                     let callout = self.callout_at(index).map(|(view, _)| view);
-                    widgets.push(WidgetView { from, to, kind, active: is_active, callout });
+                    let (depth, quotes) = (info.depth, info.quoted.len() as u32);
+                    widgets.push(WidgetView { from, to, kind, active: is_active, callout, depth, quotes });
                     ends.push(index);
                 }
             }
@@ -1510,6 +1548,38 @@ mod tests {
             .map(|widget| widget.callout.map(|callout| (callout.tone, callout.first, callout.last)))
             .collect();
         assert_eq!(callouts, [Some(("accent", false, true))]);
+    }
+
+    #[test]
+    fn the_view_draws_a_bar_for_each_quote_that_holds_a_block() {
+        let session =
+            Session::open("> a\n> > b\n>\n> | x |\n> |---|\n> | y |\n\n> d\n\n- item\n  > e\n\n> - f");
+        let view = session.view(0, session.text().encode_utf16().count());
+        let bars: Vec<Vec<_>> = view
+            .blocks
+            .iter()
+            .map(|block| block.quoted.iter().map(|quote| (quote.depth, quote.first, quote.last)).collect())
+            .collect();
+        let whole = (0, true, true);
+        assert_eq!(
+            bars,
+            [
+                vec![(0, true, false)],
+                vec![(0, false, false), whole],
+                // The cells of the table.
+                vec![(0, false, false)],
+                vec![(0, false, true)],
+                // A quote of its own after a blank line.
+                vec![whole],
+                vec![],
+                // In a list item, the quote stands at the item's text.
+                vec![(1, true, true)],
+                vec![whole],
+            ]
+        );
+        let widgets: Vec<_> =
+            session.widgets().into_iter().map(|widget| (widget.kind, widget.depth, widget.quotes)).collect();
+        assert_eq!(widgets, [("table", 0, 1)]);
     }
 
     #[test]
