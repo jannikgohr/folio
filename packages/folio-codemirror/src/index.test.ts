@@ -378,15 +378,19 @@ describe('folio in CodeMirror', () => {
     const { view } = open('[A](https://a.b) [[Note]] @me\n\nend', {
       openLink: (address, kind) => void opened.push([address, kind])
     });
-    // CodeMirror's own handling of a press that follows nothing needs a
-    // real browser.
+    // CodeMirror's own handling of a press needs a real browser. The next
+    // test runs it for a click and a drag.
     const swallow = Prec.lowest(EditorView.domEventHandlers({ mousedown: () => true }));
     view.dispatch({ effects: StateEffect.appendConfig.of(swallow) });
     const end = view.state.doc.length;
     caret(view, end);
+    const part = (selector: string, text: string) =>
+      Array.from(view.contentDOM.querySelectorAll(selector)).find((part) => part.textContent === text)!;
+    const mouse = (type: string, init: MouseEventInit) =>
+      new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: 1, ...init });
     const press = (selector: string, text: string, init: MouseEventInit = {}) => {
-      const part = Array.from(view.contentDOM.querySelectorAll(selector)).find((part) => part.textContent === text)!;
-      part.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, ...init }));
+      part(selector, text).dispatchEvent(mouse('mousedown', init));
+      part(selector, text).dispatchEvent(mouse('mouseup', { ...init, buttons: 0 }));
       return opened.splice(0);
     };
     const ctrl = { ctrlKey: true };
@@ -417,6 +421,35 @@ describe('folio in CodeMirror', () => {
     caret(view, end);
     expect(press('.cm-folio-mark-link', 'A')).toEqual([]);
     expect(press('.cm-folio-mark-link', 'A', ctrl)).toEqual([['https://a.b', 'link']]);
+  });
+
+  it('opens a link on a click that ends on it, and selects on a drag that starts there', () => {
+    for (const init of [{}, { ctrlKey: true }]) {
+      const opened: string[] = [];
+      const { view } = open('[A](https://a.b) b\n\nend', { openLink: (address) => void opened.push(address) }, {
+        openLinksOnClick: true
+      });
+      Object.defineProperty(view, 'hasFocus', { get: () => true });
+      view.dispatch({});
+      const end = view.state.doc.length;
+      caret(view, end);
+      const mouse = (type: string, more: MouseEventInit) =>
+        new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: 1, ...init, ...more });
+      const link = view.contentDOM.querySelector('.cm-folio-mark-link')!;
+      link.dispatchEvent(mouse('mousedown', {}));
+      expect(opened).toEqual([]);
+      link.dispatchEvent(mouse('mouseup', { clientX: 2, buttons: 0 }));
+      expect(opened.splice(0)).toEqual(['https://a.b']);
+      expect(view.state.selection.main.head).toBe(end);
+      // A drag that starts on the link selects and opens nothing.
+      link.dispatchEvent(mouse('mousedown', {}));
+      view.posAtCoords = () => end;
+      document.dispatchEvent(mouse('mousemove', { clientX: 40 }));
+      view.contentDOM.dispatchEvent(mouse('mouseup', { clientX: 40, buttons: 0 }));
+      expect(opened).toEqual([]);
+      expect(view.state.selection.main.empty).toBe(false);
+      expect(view.state.selection.main.head).toBe(end);
+    }
   });
 
   it('keeps a pasted picture with the host and puts in its image', async () => {

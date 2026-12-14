@@ -388,6 +388,7 @@ describe('tables', () => {
         (part) => part.textContent === text
       )!;
       part.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, ...init }));
+      part.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0, ...init }));
       return opened.splice(0);
     };
     const ctrl = { ctrlKey: true };
@@ -403,6 +404,13 @@ describe('tables', () => {
     expect(press(cell(), 'A')).toEqual([['https://a.b', 'link']]);
     expect(press(cell(), 'Note')).toEqual([['Note', 'wikilink']]);
     expect(view.state.selection.main.head).toBe(end);
+    // A press on a link that ends elsewhere puts the caret where it began.
+    const link = Array.from(cell().querySelectorAll('.cm-folio-mark-link')).find((part) => part.textContent === 'A')!;
+    link.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+    document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 40 }));
+    expect(opened).toEqual([]);
+    expect(view.state.selection.main.head).not.toBe(end);
+    view.dispatch({ selection: { anchor: end } });
 
     // The cell with the caret, away from its links.
     const inCell = view.state.doc.toString().indexOf(' x') + 2;

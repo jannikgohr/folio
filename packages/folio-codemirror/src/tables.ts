@@ -26,7 +26,7 @@ import {
 } from './core';
 import type { FolioHost, LinkLook } from './host';
 import { icon, tableIcons } from './icons';
-import { follow, followLinks, linksOnClick } from './links';
+import { followable, followLinks, linksOnClick, onRelease } from './links';
 import {
   drawnAfter,
   linkLooks,
@@ -285,14 +285,20 @@ export class TableWidget extends WidgetType {
     const cell = this.cells.find((cell) => cell.row === row && cell.column === element.cellIndex);
     if (!cell) return;
     const start = view.posAtDOM(dom) + cell.start;
-    const part = target.closest<HTMLElement>('[data-from]');
-    const onClick = view.state.facet(linksOnClick);
-    const { core, host } = this.context;
-    if (part && element.contains(part) && follow(core, host, onClick, event, start + Number(part.dataset.from))) return;
     const offset = offsetAt(event, element) ?? cell.text.length;
     const at = start + Math.min(offset, cell.text.length);
-    wantsFocus.add(view);
-    applyAnswer(view, this.context.core.select(at, at));
+    const select = () => {
+      wantsFocus.add(view);
+      applyAnswer(view, this.context.core.select(at, at));
+    };
+    // A click on a link opens it, and a press that turns out to be no
+    // click puts the caret where it began.
+    const { core, host } = this.context;
+    const part = target.closest<HTMLElement>('[data-from]');
+    const pressed = part && element.contains(part) ? start + Number(part.dataset.from) : undefined;
+    const link = pressed === undefined ? undefined : followable(core, view.state.facet(linksOnClick), event, pressed);
+    if (link && part) onRelease(event, part, () => host.openLink(link.address, link.kind), select);
+    else select();
   }
 
   /** The buttons that open the menus of the active row and column: at
