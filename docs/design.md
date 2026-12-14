@@ -306,7 +306,7 @@ CodeMirror 6 is the base because it brings input methods, dead keys, Android key
 
 The core decides what menus and popovers offer: the trigger and its query, the built-in slash commands, the toolbar's buttons, the link at the caret, the matches of a search, the block a handle moves and the actions of a table row. It also runs what the user picks. Which item is highlighted and what is typed into the find bar live in the package, since they never touch the document. Each menu draws through a surface, an object with one `update(state, actions)` method. mindstream-notes hands in surfaces built from its own components, and the package has plain ones.
 
-A collaborator's selection travels as Yrs sticky positions, encoded as bytes. They resolve on any replica that has the text they point at, and they follow edits made after they were sent. The host carries them, so mindstream can put them in its awareness state.
+A collaborator's selection travels as Yrs sticky positions, encoded as bytes. They resolve on any replica that has the text they point at, and they follow edits made after they were sent. They go in a y-protocols awareness state, base64-encoded, or travel however the host carries them.
 
 ## Host traits
 

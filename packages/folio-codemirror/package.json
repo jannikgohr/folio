@@ -31,7 +31,9 @@
     "happy-dom": "^15.11.0",
     "typescript": "^5.7.2",
     "vite": "^6.0.5",
-    "vitest": "^2.1.0"
+    "vitest": "^2.1.0",
+    "y-protocols": "1.0.6",
+    "yjs": "13.6.27"
   },
   "dependencies": {
     "@codemirror/language-data": "^6.5.2",

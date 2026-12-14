@@ -3,6 +3,8 @@ import { resolve } from 'node:path';
 import { EditorSelection, Prec, StateEffect } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from 'y-protocols/awareness';
+import * as Y from 'yjs';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
 import {
   applyAnswer,
@@ -47,6 +49,12 @@ function type(view: EditorView, text: string) {
     selection: { anchor: from + text.length },
     userEvent: 'input.type'
   });
+}
+
+/** happy-dom reports selection changes of a focused editor in the middle
+ *  of an update, which CodeMirror refuses, so the focus is only pretended. */
+function focus(view: EditorView, on: boolean) {
+  Object.defineProperty(view, 'hasFocus', { get: () => on, configurable: true });
 }
 
 function caret(view: EditorView, at: number) {
@@ -621,6 +629,75 @@ describe('folio in CodeMirror', () => {
     caret(right, 0);
     type(right, 'oh, ');
     expect(right.contentDOM.querySelector('.cm-folio-peer-selection')?.textContent).toBe('world');
+  });
+
+  it('shares carets through a y-protocols awareness, as y-prosemirror does', async () => {
+    const [ours, theirs] = [new Awareness(new Y.Doc()), new Awareness(new Y.Doc())];
+    for (const [from, to] of [[ours, theirs], [theirs, ours]]) {
+      from.on('update', ({ added, updated, removed }: Record<string, number[]>, origin: unknown) => {
+        if (origin !== 'wire') applyAwarenessUpdate(to, encodeAwarenessUpdate(from, [...added, ...updated, ...removed]), 'wire');
+      });
+    }
+    ours.setLocalStateField('user', { name: 'Ada', color: 'red' });
+    theirs.setLocalStateField('user', { name: 'Bo', color: 'blue' });
+    const listening = vi.spyOn(ours, 'on');
+    const leaving = vi.spyOn(ours, 'off');
+    let sent: Uint8Array | undefined;
+    const host = { presence: (selection?: Uint8Array) => (sent = selection) };
+    const one = await createFolio({ parent: document.body, markdown: 'hello world', awareness: ours, host });
+    const two = await createFolio({ parent: document.body, awareness: theirs });
+    two.applyUpdate(one.encodeUpdate());
+    one.on('update', (update) => two.applyUpdate(update, 'wire'));
+    two.on('update', (update) => one.applyUpdate(update, 'wire'));
+    const carets = (folio: typeof one) =>
+      Array.from(folio.view.contentDOM.querySelectorAll<HTMLElement>('.cm-folio-peer-name'), (name) => [
+        name.textContent,
+        name.style.background
+      ]);
+    const selected = (folio: typeof one) =>
+      folio.view.contentDOM.querySelector('.cm-folio-peer-selection')?.textContent;
+
+    focus(one.view, true);
+    one.view.dispatch({ selection: { anchor: 6, head: 11 } });
+    focus(two.view, true);
+    caret(two.view, 0);
+    expect(carets(two)).toEqual([['Ada', 'red']]);
+    expect(selected(two)).toBe('world');
+    expect(carets(one)).toEqual([['Bo', 'blue']]);
+    // Peers the host sets show beside those of the awareness.
+    two.setPeers([{ id: 'host', name: 'Cy', color: 'green', selection: sent }]);
+    expect(carets(two).sort()).toEqual([['Ada', 'red'], ['Cy', 'green']]);
+    two.setPeers([]);
+
+    // Bo types in front of Ada's selection.
+    type(two.view, 'oh, ');
+    expect(two.markdown()).toBe('oh, hello world\n');
+    expect(selected(two)).toBe('world');
+
+    // A blur takes Ada's caret away, and the focus brings it back.
+    focus(one.view, false);
+    one.view.contentDOM.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    expect(carets(two)).toEqual([]);
+    one.view.dispatch({});
+    focus(one.view, true);
+    one.view.dispatch({});
+    expect(selected(two)).toBe('world');
+
+    // Bo leaves.
+    theirs.setLocalState(null);
+    expect(carets(one)).toEqual([]);
+    theirs.setLocalState({ user: { name: 'Bo', color: 'blue' } });
+    two.view.dispatch({ selection: { anchor: 1 } });
+    expect(carets(one)).toEqual([['Bo', 'blue']]);
+
+    one.destroy();
+    expect(ours.getLocalState()).toEqual({ user: { name: 'Ada', color: 'red' }, folio: null });
+    expect(carets(two)).toEqual([]);
+    const listener = listening.mock.calls.find(([event]) => event === 'change')![1];
+    expect(leaving).toHaveBeenCalledWith('change', listener);
+    two.destroy();
+    ours.destroy();
+    theirs.destroy();
   });
 
   it('makes an editor in one call and tells local changes from remote ones', async () => {
