@@ -3,7 +3,15 @@ import { resolve } from 'node:path';
 import { EditorView } from '@codemirror/view';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
-import { applyAnswer, folioState, type Surface, type TableMenuActions, type TableMenuState } from './index';
+import {
+  applyAnswer,
+  type FolioHost,
+  folioState,
+  type Surface,
+  type TableLayout,
+  type TableMenuActions,
+  type TableMenuState
+} from './index';
 
 initSync({ module: readFileSync(resolve(__dirname, '../wasm/folio_web_bg.wasm')) });
 
@@ -19,11 +27,11 @@ class MenuRecorder implements Surface<TableMenuState, TableMenuActions> {
   }
 }
 
-function open(markdown: string) {
+function open(markdown: string, host?: FolioHost) {
   const core = new FolioEditor(markdown);
   const tableMenu = new MenuRecorder();
   const view = new EditorView({
-    state: folioState(core, { check: true, surfaces: { tableMenu } }),
+    state: folioState(core, { check: true, host, surfaces: { tableMenu } }),
     parent: document.body
   });
   views.push(view);
@@ -161,5 +169,21 @@ describe('tables', () => {
     expect(view.state.doc.toString()).toBe(core.text());
     expect(core.markdown()).toBe('| **x** | a**b** |\n| --- | ---: |\n| c | d |\n');
     expect(cellEditor(view)?.state.doc.toString()).toBe('a**b**');
+  });
+
+  it('keep whether a table fits the text width with the host, by its place among the tables', async () => {
+    const saved: [number, TableLayout | undefined][] = [];
+    const { view } = open(`${table}\n\n${table}`, {
+      loadTable: (index) => (index === 1 ? { widths: [], shares: [], fit: true } : undefined),
+      saveTable: (index, layout) => saved.push([index, layout])
+    });
+    await settled();
+    const buttons = Array.from(view.dom.querySelectorAll<HTMLButtonElement>('.cm-folio-table-fit'));
+    expect(buttons.map((button) => button.title)).toEqual(['Fit to the text width', 'Size columns by their content']);
+    buttons[0].click();
+    expect(saved).toEqual([[0, { widths: [null, null], shares: [null, null], fit: true }]]);
+    expect(buttons[0].title).toBe('Size columns by their content');
+    buttons[1].click();
+    expect(saved.at(-1)).toEqual([1, { widths: [null, null], shares: [null, null], fit: false }]);
   });
 });

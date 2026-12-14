@@ -35,6 +35,8 @@ Every member of `FolioHost` is optional.
 | `highlight(info, code, ready)` | Tokens of a code block | CodeMirror's parsers from `@codemirror/language-data` |
 | `openLink(href)` | Follow a link the user Ctrl- or Cmd-clicked | A new tab |
 | `presence(selection)` | The user's selection changed, as bytes for peers | Nothing |
+| `loadTable(index)` | How the user laid out the note's table at `index`, counted from 0, the last time the note was open | Tables start with the editor's sizing |
+| `saveTable(index, layout)` | Keep a table's column widths and whether it fits the text width, or forget them with `undefined` | Layouts last as long as the editor |
 
 ## Menus and bars
 
@@ -43,6 +45,8 @@ The completion menu, the selection toolbar, the link popover, the find bar, the 
 A host draws its own toolbars, such as a bar above the note or one above a phone's keyboard, through the `commands` surface. The package draws none. Its state has an entry for each `FolioCommand` with `enabled` and `active`, and `actions.run(command)` presses one: `undo`, `redo`, the marks `strong`, `em`, `strike` and `code`, `link`, `paragraph`, `heading_1` to `heading_6`, `bullet_list`, `numbered_list`, `task_list`, `code_block`, `math_block`, `diagram`, `table` and `image`. A block button on a block of its kind turns it back into a paragraph. A code block, math block, diagram or table follows a block with text instead of changing it. `image` asks for a picture file and needs `storeFile`. Buttons should keep the editor's focus, for example with `preventDefault` on `mousedown`, so a phone keeps its keyboard. `demo/toolbar.ts` has an example.
 
 `selectionToolbar: false` turns off the toolbar over selected text. On a phone the system then shows its own menu there to copy and paste.
+
+`tableSizing` sets how a table sizes its columns: `content` by default, or `sheet`, `document` or `auto`. `tableWidth` sets what a table wider than the text column does until the user switches it with its button: `grow` into the margins by default, or `fit` the column. `src/sizing.ts` describes each. A table is found again by its place among the note's tables, so a table added above another one takes over the layout the other one had.
 
 ## Collaborators
 

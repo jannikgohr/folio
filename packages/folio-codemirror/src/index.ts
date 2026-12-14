@@ -18,7 +18,7 @@ import { handles } from './handles';
 import { looks, theme } from './looks';
 import { menus, menuTheme, passKey } from './menus';
 import { presence } from './presence';
-import { sizingTheme, tableSettings, type TableRoom, type TableSizing } from './sizing';
+import { sizingTheme, tableSettings, type TableSizing, type TableWidth } from './sizing';
 import { tableTheme } from './tables';
 import { widgets } from './widgets';
 import type { FolioSurfaces } from './surface';
@@ -31,7 +31,7 @@ export { redraw } from './looks';
 export { openFind, openLink } from './menus';
 export { type Peer, setPeers } from './presence';
 export type * from './surface';
-export type { TableRoom, TableSizing } from './sizing';
+export type { TableLayout, TableSizing, TableWidth } from './sizing';
 
 function run(core: FolioCore, name: string) {
   return (view: EditorView) => {
@@ -147,11 +147,12 @@ export interface FolioOptions {
   /** After every change, check that the view holds the core's text. For
    *  development and tests: it reads the whole document. */
   check?: boolean;
-  /** How tables size their columns. A prototype: see `sizing.ts`. */
-  tableSizing?: TableSizing;
-  /** How a table gets more room than the text column. A prototype: see
+  /** How tables size their columns: `content` unless set. See
    *  `sizing.ts`. */
-  tableRoom?: TableRoom;
+  tableSizing?: TableSizing;
+  /** Whether a table wider than the text column grows into the margins or
+   *  fits the column, until the user switches it: `grow` unless set. */
+  tableWidth?: TableWidth;
 }
 
 /** The extensions that make a CodeMirror editor show and edit `core`. */
@@ -171,8 +172,13 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
     lineSelection(),
     looks(core, host, undefined, code.tools),
     code.picker,
-    widgets(core, host, { core, host, surfaces, passKey, sizing: options.tableSizing ?? 'auto',
-      room: options.tableRoom ?? 'none'
+    widgets(core, host, {
+      core,
+      host,
+      surfaces,
+      passKey,
+      sizing: options.tableSizing ?? 'content',
+      width: options.tableWidth ?? 'grow'
     }),
     tableSettings,
     EditorView.lineWrapping,

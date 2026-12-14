@@ -4,6 +4,7 @@
  * with an empty host.
  */
 
+import type { TableLayout } from './sizing';
 import type { CompletionItem, CompletionKind } from './surface';
 
 /** A stretch of code and the classes that color it. */
@@ -45,6 +46,12 @@ export interface FolioHost {
    *  stops keeping the drawing up to date, called once the diagram leaves
    *  the view. */
   renderDiagram?(source: string, element: HTMLElement): Drawn | Promise<Drawn>;
+  /** How the user laid out the table at `index`, counted from 0 among the
+   *  note's tables, kept from an earlier time the note was open. */
+  loadTable?(index: number): TableLayout | undefined;
+  /** Keep how the user laid out the table at `index`, or forget it with
+   *  `undefined`. */
+  saveTable?(index: number, layout: TableLayout | undefined): void;
 }
 
 /** The host with the package's defaults where it has nothing: KaTeX for
@@ -59,7 +66,9 @@ export function withDefaults(host: FolioHost): Required<FolioHost> {
     presence: host.presence ?? (() => {}),
     highlight: host.highlight ?? lezerHighlight,
     renderMath: host.renderMath ?? katexMath,
-    renderDiagram: host.renderDiagram ?? peleDiagram
+    renderDiagram: host.renderDiagram ?? peleDiagram,
+    loadTable: host.loadTable ?? (() => undefined),
+    saveTable: host.saveTable ?? (() => {})
   };
 }
 
