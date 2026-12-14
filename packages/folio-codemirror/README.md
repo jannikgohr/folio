@@ -21,6 +21,14 @@ const folio = await createFolio({
 
 `folio(core, options)` and `folioState` give the same editor as CodeMirror extensions, for a host that builds its own `EditorView`.
 
+`folio.replaceMarkdown(markdown)` makes the note hold new Markdown by the smallest change, for a restore from history, a recovered draft or a reset. Blocks that stay keep their identity, so what a peer is typing in one of them survives. Undo passes the replace by, and it works while read-only, like `applyUpdate`. It calls `onChange(true)`, so the host saves it and sends it to others. `folio.insertMarkdown(markdown)` inserts at the caret the way a paste does, in one undo step, and does nothing while read-only.
+
+`folio.run(name)` runs a command by name and answers whether the note or the selection changed, so it answers false while read-only and when there is nothing to undo. It takes the names of the `commands` surface below and these: `enter`, `backspace`, `delete`, `indent`, `outdent`, `exit` (leave the block), `open_above` (a paragraph in front of the block), `move_up`, `move_down` (the block among its siblings) and `select_all`. A name the core doesn't know throws.
+
+`hostKeys: true` leaves Mod-Z, Mod-Y, Mod-Shift-Z, Mod-B, Mod-I, Mod-E and Mod-Shift-X to the host, in the note and in a table cell, so the user's own bindings can run `folio.run`. A host binds them in a CodeMirror keymap in `extensions`, or on a listener outside the editor. Folio still calls `preventDefault` on those keys when nothing handled them first, so the browser's own undo or bold doesn't change the text behind the core. A listener outside the editor sees them with `defaultPrevented` set and should not skip them for that. In a table cell only such a listener sees them, since the cell has an editor of its own.
+
+`folio.focus('start')` and `folio.focus('end')` put the caret at either end of the note. A click in the space below the last block puts it at the end too. `placeholder` is text the note shows while it is one empty paragraph. Like CodeMirror's `placeholder`, it is drawn as `.cm-placeholder` and reaches screen readers as `aria-placeholder`.
+
 `readOnly: true` opens a note the user can't change, such as one in the trash or a view-only share. `folio.setReadOnly(on)`, or `setReadOnly(view, on)` for a host's own view, switches it while the note is open, and `folio.readOnly()` tells which it is. The core refuses every local edit: typing, keys, paste, drops, commands, table cells and the find bar's replace. The user can still move the caret, select, copy and find, and `applyUpdate` still takes changes from others. Block handles, the selection toolbar, the link popover, the completion menu and the table buttons stay away, task boxes are disabled, a code block names its language without opening the picker, and the `commands` surface gets every button disabled. `FindState.readOnly` tells a host's find bar to hide its replace field.
 
 ## Host
