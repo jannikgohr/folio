@@ -273,13 +273,14 @@ export class TableWidget extends WidgetType {
 
   openMenu(view: EditorView, axis: 'row' | 'column', button: HTMLElement) {
     const { core, surfaces } = this.context;
-    const wrap = button.closest<HTMLElement>('.cm-folio-table-wrap');
     const actions: TableMenuActions = {
       run: (action) => {
         surfaces.tableMenu.update(null, actions, view);
         wantsFocus.add(view);
         // The core runs the action at the active cell, which may have moved
-        // since the menu opened.
+        // since the menu opened, and its table may have been drawn anew.
+        const active = view.contentDOM.querySelector('.cm-folio-cell-active');
+        const wrap = active?.closest<HTMLElement>('.cm-folio-table-wrap');
         const column = wrap && mounted.get(wrap)?.widget.cells.find((cell) => cell.active)?.column;
         if (axis === 'column' && wrap && column != null) reshape(wrap, action, column);
         applyAnswer(view, core.tableRun(action));
