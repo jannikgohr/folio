@@ -23,9 +23,20 @@ const folio = await createFolio({
 
 `folio.replaceMarkdown(markdown)` makes the note hold new Markdown by the smallest change, for a restore from history, a recovered draft or a reset. Blocks that stay keep their identity, so what a peer is typing in one of them survives. Undo passes the replace by, and it works while read-only, like `applyUpdate`. An empty text leaves one empty paragraph, as an empty note opens with. It calls `onChange(true)`, so the host saves it and sends it to others. `folio.insertMarkdown(markdown)` inserts at the caret the way a paste does, in one undo step, and does nothing while read-only.
 
-`folio.run(name)` runs a command by name and answers whether the note or the selection changed, so it answers false while read-only and when there is nothing to undo. It takes the names of the `commands` surface below and these: `enter`, `backspace`, `delete`, `indent`, `outdent`, `exit` (leave the block), `open_above` (a paragraph in front of the block), `move_up`, `move_down` (the block among its siblings) and `select_all`. A name the core doesn't know throws.
+`folio.run(name)` runs a command by name and answers whether the note or the selection changed, so it answers false while read-only and when there is nothing to undo. It takes the names of the `commands` surface below, except `image`, and these: `enter`, `backspace`, `delete`, `indent`, `outdent`, `exit` (leave the block), `open_above` (a paragraph in front of the block), `move_up`, `move_down` (the block among its siblings), `select_all` and `find`. `link` opens the link popover and `find` the find bar, where the caret is, in a table cell too. They answer whether the surface opened, and `find` opens while read-only too. A name the core doesn't know throws.
 
-`hostKeys: true` leaves Mod-Z, Mod-Y, Mod-Shift-Z, Mod-B, Mod-I, Mod-E and Mod-Shift-X to the host, in the note and in a table cell, so the user's own bindings can run `folio.run`. A host binds them in a CodeMirror keymap in `extensions`, or on a listener outside the editor. Folio still calls `preventDefault` on those keys when nothing handled them first, so the browser's own undo or bold doesn't change the text behind the core. A listener outside the editor sees them with `defaultPrevented` set and should not skip them for that. In a table cell only such a listener sees them, since the cell has an editor of its own.
+`hostKeys: true` leaves every key Folio binds outside a menu to the host, in the note and in a table cell, so the user's own bindings can run `folio.run`:
+
+| Key | `folio.run` |
+| --- | --- |
+| Mod-Z | `undo` |
+| Mod-Y, Mod-Shift-Z | `redo` |
+| Mod-B, Mod-I, Mod-E, Mod-Shift-X | `strong`, `em`, `code`, `strike` |
+| Mod-Enter, Mod-Shift-Enter | `exit`, `open_above` |
+| Mod-ArrowUp, Mod-ArrowDown | `move_up`, `move_down` |
+| Mod-K, Mod-F | `link`, `find` |
+
+Folio keeps Enter, Backspace, Delete, Tab, Shift-Tab and the arrows, and Escape, Enter, Tab and the arrows in an open menu. A host binds its keys in a CodeMirror keymap in `extensions`, or on a listener outside the editor. Folio still calls `preventDefault` on them when nothing handled them first, so the browser's own undo, bold, line break, caret jump, find or address bar doesn't act behind the core or outside the note. A listener outside the editor sees them with `defaultPrevented` set and should not skip them for that. In a table cell only such a listener sees them, since the cell has an editor of its own.
 
 `folio.focus('start')` and `folio.focus('end')` put the caret at either end of the note. A click in the space below the last block puts it at the end too. `placeholder` is text the note shows while it is one empty paragraph. Like CodeMirror's `placeholder`, it is drawn as `.cm-placeholder` and reaches screen readers as `aria-placeholder`.
 

@@ -6,9 +6,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
 import {
   applyAnswer,
+  createFolio,
+  type FindState,
   type FolioHost,
   type FolioOptions,
   folioState,
+  type LinkState,
   setReadOnly,
   type Surface,
   type TableLayout,
@@ -21,10 +24,10 @@ initSync({ module: readFileSync(resolve(__dirname, '../wasm/folio_web_bg.wasm'))
 const views: EditorView[] = [];
 afterEach(() => views.splice(0).forEach((view) => view.destroy()));
 
-class MenuRecorder implements Surface<TableMenuState, TableMenuActions> {
-  state: TableMenuState | null = null;
-  actions!: TableMenuActions;
-  update(state: TableMenuState | null, actions: TableMenuActions) {
+class Recorder<State, Actions = unknown> implements Surface<State, Actions> {
+  state: State | null = null;
+  actions!: Actions;
+  update(state: State | null, actions: Actions) {
     this.state = state;
     this.actions = actions;
   }
@@ -32,7 +35,7 @@ class MenuRecorder implements Surface<TableMenuState, TableMenuActions> {
 
 function open(markdown: string, host?: FolioHost, options: FolioOptions = {}) {
   const core = new FolioEditor(markdown);
-  const tableMenu = new MenuRecorder();
+  const tableMenu = new Recorder<TableMenuState, TableMenuActions>();
   const view = new EditorView({
     state: folioState(core, { check: true, host, surfaces: { tableMenu }, ...options }),
     parent: document.body
@@ -133,16 +136,56 @@ describe('tables', () => {
     expect(view.dom.querySelector('.cm-folio-table-row')).not.toBeNull();
   });
 
-  it('leave the keys of undo and the marks to the host and keep them from the browser', async () => {
-    const { core, view } = open(`${table}\n\nend`, undefined, { hostKeys: true });
+  it('leave their keys to the host and keep them from the browser', async () => {
+    const link = new Recorder<LinkState>();
+    const find = new Recorder<FindState>();
+    const surfaces = { tableMenu: new Recorder<TableMenuState, TableMenuActions>(), link, find };
+    const { core, view } = open(`${table}\n\nend`, undefined, { hostKeys: true, surfaces });
     applyAnswer(view, core.select(0, 1));
     await settled();
     const cell = cellEditor(view)!;
-    const event = new KeyboardEvent('keydown', { key: 'b', ctrlKey: true, bubbles: true, cancelable: true });
-    cell.contentDOM.dispatchEvent(event);
+    cell.dispatch({ selection: { anchor: 0, head: 1 } });
+    for (const [key, shiftKey] of [
+      ['b'],
+      ['z'],
+      ['y'],
+      ['z', true],
+      ['i'],
+      ['e'],
+      ['x', true],
+      ['Enter'],
+      ['Enter', true],
+      ['ArrowUp'],
+      ['ArrowDown'],
+      ['k'],
+      ['f']
+    ] as const) {
+      const event = new KeyboardEvent('keydown', { key, ctrlKey: true, shiftKey, bubbles: true, cancelable: true });
+      cell.contentDOM.dispatchEvent(event);
+      expect(event.defaultPrevented, `Mod-${shiftKey ? 'Shift-' : ''}${key}`).toBe(true);
+    }
     await settled();
-    expect(event.defaultPrevented).toBe(true);
+    await new Promise<void>((resolve) => view.requestMeasure({ read() {}, write: resolve }));
     expect(core.markdown()).toBe('| a | **b** |\n| --- | ---: |\n| c | d |\n\nend\n');
+    expect(link.state).toBeNull();
+    expect(find.state).toBeNull();
+  });
+
+  it('open the find bar and the link popover by name where the caret is in a cell', async () => {
+    const link = new Recorder<LinkState>();
+    const find = new Recorder<FindState>();
+    const folio = await createFolio({ parent: document.body, markdown: `${table}\n\nend`, surfaces: { link, find } });
+    folio.view.dispatch({ selection: { anchor: 0 } });
+    await settled();
+    const cell = cellEditor(folio.view)!;
+    cell.dispatch({ selection: { anchor: 0, head: 1 } });
+    expect(folio.run('find')).toBe(true);
+    expect(find.state).toMatchObject({ query: 'a', matches: 1 });
+    find.state = null;
+    expect(folio.run('link')).toBe(true);
+    await new Promise<void>((resolve) => folio.view.requestMeasure({ read() {}, write: resolve }));
+    expect(link.state).toMatchObject({ existing: false });
+    folio.destroy();
   });
 
   it('hand a cell edit to the main view at once', async () => {

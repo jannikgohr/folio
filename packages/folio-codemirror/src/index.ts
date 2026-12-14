@@ -9,7 +9,7 @@
 import { Compartment, EditorSelection, EditorState, Facet, Prec, type Extension } from '@codemirror/state';
 import { Decoration, EditorView, keymap, ViewPlugin, WidgetType } from '@codemirror/view';
 import { codeTheme, codeTools } from './code';
-import { commands, editKeys } from './commands';
+import { commands, editKeys, fixedKeys, runCore } from './commands';
 import { applyAnswer, type FolioCore, type FolioFeatures, handOver, reconfigured, switched } from './core';
 import { type FolioHost, withDefaults } from './host';
 import { defaultSurfaces, surfaceTheme } from './defaults';
@@ -52,20 +52,26 @@ function keys(core: FolioCore, hostKeys: boolean) {
       { key: 'Tab', run: run(core, 'indent') },
       { key: 'Shift-Tab', run: run(core, 'outdent') },
       ...(hostKeys ? [] : editKeys.map(([key, name]) => ({ key, run: run(core, name) }))),
-      { key: 'Mod-Enter', run: run(core, 'exit') },
-      { key: 'Mod-Shift-Enter', run: run(core, 'open_above') },
-      { key: 'Mod-ArrowUp', run: run(core, 'move_up') },
-      { key: 'Mod-ArrowDown', run: run(core, 'move_down') },
+      ...(hostKeys ? [] : fixedKeys.map(([key, name]) => ({ key, run: runFixed(core, name) }))),
       { key: 'ArrowDown', run: (view) => leave(core, view, true) },
       { key: 'ArrowUp', run: (view) => leave(core, view, false) }
     ])
   );
 }
 
-/** With `hostKeys` the host binds undo, redo and the marks. Folio still
- *  takes those keys below every other binding, so the browser's own undo
- *  or bold never changes the DOM behind the core. */
-const keptFromBrowser = Prec.lowest(keymap.of(editKeys.map(([key]) => ({ key, run: () => true }))));
+function runFixed(core: FolioCore, name: string) {
+  if (name === 'link' || name === 'find') return (view: EditorView) => runCore(view, core, name);
+  return run(core, name);
+}
+
+/** With `hostKeys` the host binds Folio's keys. Folio still takes them
+ *  below every other binding, as the browser's own act behind the core
+ *  or outside the note: undo and bold change the DOM, Mod-Enter can insert
+ *  a line break, Mod-ArrowUp moves the caret to the start on a Mac, Mod-F
+ *  opens the page's find and Mod-K the address bar. */
+const keptFromBrowser = Prec.lowest(
+  keymap.of([...editKeys, ...fixedKeys].map(([key]) => ({ key, run: () => true })))
+);
 
 /** Blocks that Enter does not leave. */
 const closed = new Set(['code_block', 'math', 'table_cell']);
@@ -247,8 +253,10 @@ export interface FolioOptions extends FolioFeatures {
   /** Whether a table wider than the text column grows into the margins or
    *  fits the column, until the user switches it: `grow` unless set. */
   tableWidth?: TableWidth;
-  /** Leave Mod-Z, Mod-Y, Mod-Shift-Z, Mod-B, Mod-I, Mod-E and Mod-Shift-X
-   *  to the host, which binds them to `Folio.run` or its own commands. */
+  /** Leave every key Folio binds outside a menu, other than Enter,
+   *  Backspace, Delete, Tab, Shift-Tab and the arrows, to the host, which
+   *  binds them to `Folio.run` or its own commands. See `editKeys` and
+   *  `fixedKeys` in `commands.ts`. */
   hostKeys?: boolean;
   /** Text shown while the note is empty. */
   placeholder?: string;

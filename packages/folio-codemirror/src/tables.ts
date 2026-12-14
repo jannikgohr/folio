@@ -7,7 +7,7 @@
  */
 import { Annotation, Compartment, EditorState, Prec, type Transaction, type TransactionSpec } from '@codemirror/state';
 import { EditorView, keymap, WidgetType } from '@codemirror/view';
-import { editKeys } from './commands';
+import { editKeys, fixedKeys } from './commands';
 import {
   applyAnswer,
   type CoreCallout,
@@ -645,11 +645,15 @@ class CellEditor {
       { key: 'Backspace', run: this.run('backspace') },
       { key: 'Delete', run: this.run('delete') },
       // The host's keys reach it through the DOM and do nothing here.
-      ...editKeys.map(([key, name]) => ({ key, run: this.context.hostKeys ? () => true : this.run(name) })),
-      { key: 'Mod-Enter', run: this.run('exit') },
-      { key: 'Mod-Shift-Enter', run: this.run('open_above') },
-      { key: 'Mod-k', run: pass('Mod-k') },
-      { key: 'Mod-f', run: pass('Mod-f') }
+      ...(this.context.hostKeys
+        ? [...editKeys, ...fixedKeys].map(([key]) => ({ key, run: () => true }))
+        : [
+            ...editKeys.map(([key, name]) => ({ key, run: this.run(name) })),
+            { key: 'Mod-Enter', run: this.run('exit') },
+            { key: 'Mod-Shift-Enter', run: this.run('open_above') },
+            { key: 'Mod-k', run: pass('Mod-k') },
+            { key: 'Mod-f', run: pass('Mod-f') }
+          ])
     ];
   }
 
