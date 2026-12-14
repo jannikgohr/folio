@@ -7,6 +7,7 @@ use folio_model::{
 };
 
 use crate::buffer::{BlockBuffer, EditorError};
+use crate::callout;
 use crate::editor::{Editor, Selection};
 
 type Result<T> = std::result::Result<T, EditorError>;
@@ -242,13 +243,20 @@ impl Editor {
         if self.has_range() && self.far_anchor.is_some() {
             self.delete_selection()?;
         }
+        // The blank and the text behind it are one undo step.
+        let spaced = self.ends_callout(text);
+        if spaced {
+            self.end_typing();
+            self.insert(" ")?;
+        }
         if self.pair_input(text)? {
             return Ok(());
         }
         // A word and the blanks behind it are one undo group.
         let buffer = self.buffer.as_ref().ok_or(EditorError::NoFocus)?;
         let before = buffer.text()[..buffer.selection().range().start].chars().next_back();
-        let starts_word = before.is_none_or(char::is_whitespace) && !text.starts_with(char::is_whitespace);
+        let starts_word =
+            !spaced && before.is_none_or(char::is_whitespace) && !text.starts_with(char::is_whitespace);
         if starts_word {
             self.end_typing();
         }
@@ -280,6 +288,25 @@ impl Editor {
                 && at < construct.range.end
         });
         self.is_rich(buffer.block()) && !in_code
+    }
+
+    /// Whether `text` typed at a caret would stand right behind the marker
+    /// of a callout, which ends it. A fold sign may go there once.
+    fn ends_callout(&self, text: &str) -> bool {
+        let Some(buffer) = self.buffer.as_ref() else { return false };
+        let Some(callout) = callout::header(buffer.text(), buffer.parsed()) else { return false };
+        let selection = buffer.selection();
+        let at = selection.head;
+        let fold = matches!(text, "+" | "-") && buffer.text()[..at].ends_with(']');
+        let blank = text.chars().next().is_none_or(char::is_whitespace);
+        if selection.anchor != at || at != callout.marker.end || blank || fold {
+            return false;
+        }
+        let outline = Outline::of(&self.doc);
+        let Ok(index) = outline.find(buffer.block()) else { return false };
+        let row = &outline.rows[index];
+        let parent = row.parent.as_ref().and_then(|parent| outline.find(parent).ok());
+        row.is(kind::PARAGRAPH) && row.index == 0 && parent.is_some_and(|at| outline.rows[at].is(kind::QUOTE))
     }
 
     /// Handle a typed bracket. An opening one brings its partner or wraps

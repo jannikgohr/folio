@@ -367,6 +367,22 @@ fn brackets_come_in_pairs() {
     ]);
 }
 
+#[test]
+fn text_typed_behind_a_callout_marker_starts_its_title() {
+    check(&[
+        ("> [!warning]|", &[Type("Mind")], "> [!warning] Mind|"),
+        ("> [!warning]|", &[Type("M"), Undo], "> [!warning]|"),
+        ("> [!warning]| Title", &[Type("x")], "> [!warning] x| Title"),
+        // A fold sign, a blank and a line break go in as typed.
+        ("> [!warning]|", &[Type("-")], "> [!warning]-|"),
+        ("> [!warning]-|", &[Type("x")], "> [!warning]- x|"),
+        ("> [!warning]|", &[Type(" ")], "> [!warning] |"),
+        // Outside a quote's first paragraph the marker is only text.
+        ("[!warning]|", &[Type("x")], "[!warning]x|"),
+        ("> a\n>\n> [!warning]|", &[Type("x")], "> a\n>\n> [!warning]x|"),
+    ]);
+}
+
 /// In a document with a table the caret is `‸`, since the pipe is taken.
 #[test]
 fn keys_move_through_a_table() {
