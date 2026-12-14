@@ -838,12 +838,20 @@ impl Editor {
 
     /// Start a new paragraph in front of the block that has the caret. This
     /// is how text gets above a code block or a table that opens the
-    /// document.
+    /// document. On the first line of a quote it goes in front of the
+    /// quote, and of every quote around it that starts there, so a callout
+    /// keeps its marker.
     pub fn open_above(&mut self) -> Result<()> {
         self.change(false, |editor| {
             let (id, _) = editor.caret()?;
             let outline = Outline::of(&editor.doc);
-            let row = outline.outer(outline.row(&id)?);
+            let mut row = outline.outer(outline.row(&id)?);
+            while let Some(quote) = row.parent.as_ref().and_then(|parent| outline.row(parent).ok())
+                && quote.is(kind::QUOTE)
+                && row.index == 0
+            {
+                row = quote;
+            }
             let new = editor.doc.edit(Origin::Local, |edit| {
                 edit.insert_block(row.parent(), row.index, NewBlock::new(kind::PARAGRAPH))
             })?;
