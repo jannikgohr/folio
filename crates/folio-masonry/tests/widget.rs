@@ -442,6 +442,7 @@ fn the_hosts_checker_runs_on_what_is_on_the_screen() {
                     severity: Severity::Warning,
                     message: "Did you mean the?".to_owned(),
                     fixes: vec!["the".to_owned()],
+                    source: "speller".to_owned(),
                 })
                 .collect()
         }
