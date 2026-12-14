@@ -109,10 +109,9 @@ interface Sizer {
   buttons: HTMLElement;
   fitButton: HTMLButtonElement;
   openButton: HTMLButtonElement;
-  /** Where the block handle stands: left of the frame at the header, or
-   *  in the corner above the row controls when the margin is narrow. */
+  /** Where the block handle stands: left of the table at its header row,
+   *  or above it while the header row shows its own control there. */
   anchor: HTMLElement;
-  corner: boolean;
   edges(): Edges | undefined;
   /** Whether the columns share the table's room, as last laid out. */
   share: boolean;
@@ -185,7 +184,6 @@ export function prepare(
     handles: [],
     buttons,
     anchor,
-    corner: false,
     fitButton: button('fit', () => store(sizer, (settings) => (settings.fit = !(settings.fit ?? sizer.fit)))),
     openButton: button('open', () => store(sizer, (settings) => (settings.open = !settings.open))),
     edges,
@@ -304,20 +302,16 @@ function extend(sizer: Sizer, by: number, inside: boolean) {
     right: Math.max(0, end - (text.right - parseFloat(style.paddingRight)) - 4)
   };
   const gutter = inside ? 0 : 24;
-  // The block handle stands left of the row controls where the margin has
-  // room for both.
-  sizer.corner = inside || room.left < gutter + 20;
-  const aside = sizer.corner ? 0 : 20;
   let [left, right] = [0, 0];
   if (by > 0) {
-    const reach = { left: Math.max(0, room.left - gutter - aside), right: Math.max(0, room.right - gutter) };
+    const reach = { left: Math.max(0, room.left - gutter), right: Math.max(0, room.right - gutter) };
     left = Math.min(by / 2, reach.left);
     right = Math.min(by - left, reach.right);
     left = Math.min(by - right, reach.left);
   }
   wrap.style.marginLeft = left ? `${-left}px` : '';
   wrap.style.marginRight = right ? `${-right}px` : '';
-  const hang = { left: Math.min(gutter, Math.max(0, room.left - aside)), right: Math.min(gutter, room.right) };
+  const hang = { left: Math.min(gutter, room.left), right: Math.min(gutter, room.right) };
   frame.style.marginLeft = hang.left ? `${-hang.left}px` : '';
   frame.style.marginRight = hang.right ? `${-hang.right}px` : '';
   wrap.classList.toggle('cm-folio-table-wide', left + right > 0);
@@ -472,16 +466,18 @@ function apply(sizer: Sizer, widths: number[], width = room(sizer)) {
 
 /** Put the handles on the columns' right borders. A spreadsheet has them
  *  only in its header. */
-function place({ sizing, wrap, frame, scroller, table, layer, handles, buttons, anchor, corner }: Sizer) {
+function place({ sizing, wrap, frame, scroller, table, layer, handles, buttons, anchor }: Sizer) {
   const header = table.rows[0];
   if (!header) return;
   const outer = frame.getBoundingClientRect();
   const inner = table.getBoundingClientRect();
   const above = inner.top - outer.top - frame.clientTop;
   const row = `${above}px`;
+  const edge = scroller.getBoundingClientRect().left + scroller.clientLeft + parseFloat(getComputedStyle(scroller).paddingLeft);
+  const corner = header.querySelector('.cm-folio-table-row') !== null;
   anchor.style.top = corner ? '0' : row;
   anchor.style.height = `${corner ? above : header.getBoundingClientRect().height}px`;
-  anchor.style.left = corner ? `${inner.left - outer.left - frame.clientLeft + scroller.scrollLeft}px` : '0';
+  anchor.style.left = `${Math.max(inner.left, edge) - outer.left - frame.clientLeft}px`;
   // The buttons stand right of the table, and at the frame's edge when
   // the table is wider. An open table has them in its corner.
   const open = wrap.classList.contains('cm-folio-table-open');
