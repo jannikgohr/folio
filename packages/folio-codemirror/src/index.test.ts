@@ -545,6 +545,67 @@ describe('folio in CodeMirror', () => {
     two.destroy();
   });
 
+  it('reports every change as one update, with the origin it came in with, as a Yjs document does', async () => {
+    const folio = await createFolio({ parent: document.body, markdown: 'one two\n\nthree' });
+    const peer = await createFolio({ parent: document.body });
+    peer.applyUpdate(folio.encodeUpdate());
+    const sent: [Uint8Array, unknown][] = [];
+    folio.on('update', (update, origin) => sent.push([update, origin]));
+    const heard: unknown[] = [];
+    const listen = (_: Uint8Array, origin: unknown) => heard.push(origin);
+    peer.on('update', listen);
+    const once = (write: () => void) => {
+      const before = sent.length;
+      write();
+      expect(sent.length - before).toBe(1);
+    };
+
+    // A deletion leaves the state vector as it was.
+    const vector = folio.stateVector();
+    once(() => folio.view.dispatch({ changes: { from: 3, to: 7 }, userEvent: 'delete' }));
+    expect(folio.stateVector()).toEqual(vector);
+    caret(folio.view, 3);
+    once(() => type(folio.view, '!'));
+    once(() => folio.run('undo'));
+    once(() => folio.run('redo'));
+    once(() => folio.insertMarkdown('**two**\n\n- four'));
+    folio.view.dispatch({ selection: { anchor: 0, head: 3 } });
+    once(() => folio.run('strong'));
+    once(() => folio.replaceMarkdown('# one\n\nthree'));
+    expect(sent.map(([, origin]) => origin)).toEqual(sent.map(() => null));
+
+    for (const [update] of sent) peer.applyUpdate(update, 'wire');
+    expect(peer.markdown()).toBe(folio.markdown());
+    expect(heard).toEqual(sent.map(() => 'wire'));
+    // What the peer already holds is no change.
+    peer.applyUpdate(folio.encodeUpdate(), 'again');
+    expect(heard).not.toContain('again');
+    peer.off('update', listen);
+    caret(peer.view, 0);
+    type(peer.view, 'x');
+    expect(heard).toHaveLength(sent.length);
+    folio.destroy();
+    peer.destroy();
+  });
+
+  it('reports no update for an edit refused while read-only', async () => {
+    const folio = await createFolio({ parent: document.body, markdown: 'one\n\n- [ ] two' });
+    const sent: Uint8Array[] = [];
+    folio.on('update', (update) => sent.push(update));
+    folio.setReadOnly(true);
+    caret(folio.view, 3);
+    folio.view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    type(folio.view, '!');
+    folio.insertMarkdown('four');
+    for (const command of ['backspace', 'strong', 'undo', 'heading_1']) folio.run(command);
+    expect(folio.markdown()).toBe('one\n\n- [ ] two\n');
+    expect(sent).toEqual([]);
+    // The host's replace still goes through.
+    folio.replaceMarkdown('five');
+    expect(sent).toHaveLength(1);
+    folio.destroy();
+  });
+
   it('turns read-only while open, refuses every edit and still takes updates from others', async () => {
     const changes: boolean[] = [];
     const stored: string[] = [];
@@ -860,6 +921,32 @@ describe('checks', () => {
     expect(plain.defaultPrevented).toBe(false);
     applyAnswer(view, core.command('undo'));
     expect(core.markdown()).toBe('a **teh** b\n');
+  });
+
+  it('reports a fix from the host menu as one update', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const checker = fakeChecker();
+    const menu = vi.fn();
+    const folio = await createFolio({
+      parent: document.body,
+      markdown: 'a **teh** b',
+      host: { check: checker.check, diagnosticMenu: menu }
+    });
+    const sent: Uint8Array[] = [];
+    folio.on('update', (update) => sent.push(update));
+    await vi.advanceTimersByTimeAsync(0);
+    const [call] = checker.calls;
+    call.done([checkFinding(call.segments[0], 'teh', 'spelling')]);
+    await vi.advanceTimersByTimeAsync(0);
+    folio.view.posAtCoords = () => 5;
+    folio.view.contentDOM
+      .querySelector('.cm-folio-diagnostic')!
+      .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    expect(sent).toEqual([]);
+    menu.mock.calls[0][2].apply('the');
+    expect(folio.markdown()).toBe('a **the** b\n');
+    expect(sent).toHaveLength(1);
+    folio.destroy();
   });
 
   it('leaves links to unchecked addresses out of what a note made in one call checks', async () => {

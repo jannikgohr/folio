@@ -236,6 +236,20 @@ impl SyntaxOptions {
     }
 }
 
+/// A change of the document as a Yjs update.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SharedUpdate {
+    #[serde(serialize_with = "as_bytes")]
+    pub update: Vec<u8>,
+    /// It came from another replica.
+    pub remote: bool,
+}
+
+/// Bytes cross into JavaScript as a `Uint8Array`, not as an array.
+fn as_bytes<S: serde::Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bytes(bytes)
+}
+
 /// What an editor is made with, fixed for its life.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -494,6 +508,20 @@ impl Session {
     pub fn apply_update(&mut self, update: &[u8]) -> Result<ViewUpdate, String> {
         let done = self.editor.apply_update(update).map(|_| ());
         self.finish(done)
+    }
+
+    /// Start keeping an update of every change for
+    /// [`Session::take_updates`]. Whoever calls it has to take them.
+    pub fn share_updates(&self) {
+        self.editor.doc().share_updates();
+    }
+
+    /// What changed since the last call, as a Yjs document reports it: one
+    /// update for the local changes of a call, one for what an update from
+    /// another replica brought.
+    pub fn take_updates(&self) -> Vec<SharedUpdate> {
+        let updates = self.editor.doc().take_all_updates().into_iter();
+        updates.map(|(update, remote)| SharedUpdate { update, remote }).collect()
     }
 
     /// The selection as places in the text, for a view that starts out.
@@ -1382,6 +1410,16 @@ impl FolioEditor {
     #[wasm_bindgen(js_name = applyUpdate)]
     pub fn apply_update(&mut self, update: &[u8]) -> Result<JsValue, JsError> {
         js(self.0.apply_update(update))
+    }
+
+    #[wasm_bindgen(js_name = shareUpdates)]
+    pub fn share_updates(&self) {
+        self.0.share_updates();
+    }
+
+    #[wasm_bindgen(js_name = takeUpdates, unchecked_return_type = "{ update: Uint8Array; remote: boolean }[]")]
+    pub fn take_updates(&self) -> Result<JsValue, JsError> {
+        js(Ok(self.0.take_updates()))
     }
 
     /// Whether the view's text is the projection's. The view checks this

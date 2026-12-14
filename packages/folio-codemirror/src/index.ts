@@ -36,7 +36,7 @@ import type { FolioSurfaces } from './surface';
 export * from './core';
 export { defaultSurfaces } from './defaults';
 export { recheck } from './checks';
-export { type CreateOptions, createFolio, type Folio, loadFolio } from './editor';
+export { type CreateOptions, createFolio, type Folio, loadFolio, type UpdateListener } from './editor';
 export { seedUpdate } from '../wasm/folio_web.js';
 export type {
   CheckFinding,

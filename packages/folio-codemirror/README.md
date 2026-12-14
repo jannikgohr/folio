@@ -98,6 +98,8 @@ Ctrl or Cmd and a click on a link or a wikilink calls `openLink(address, kind)`:
 
 ## Collaborators
 
+A Folio syncs the way a `Y.Doc` does, so a Yjs provider can carry it. `folio.on('update', (update, origin) => ...)` hears every change as a Yjs update. Each local change gives one, undo, `replaceMarkdown`, `insertMarkdown` and a checker's fix too, with origin `null`. `folio.applyUpdate(update, origin)` gives one for what the update brought, with that origin, so a provider passes over what it applied itself. A deletion gives one too, though the state vector stays as it was. An update that brings nothing new and an edit refused while read-only give none. `stateVector()` and `encodeUpdate(remoteState)` answer a provider's sync steps, and `off` stops listening. `onChange(local)` still tells the host when to save.
+
 `presence` gives the user's selection as bytes that stick to the text. Send them to the others, for example as a field of the y-protocols awareness state, and give each editor the others' bytes with `setPeers` or `folio.setPeers`:
 
 ```ts

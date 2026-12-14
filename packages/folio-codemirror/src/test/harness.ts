@@ -9,7 +9,8 @@ import { EditorSelection, type Text } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import fc from 'fast-check';
 import { FolioEditor, initSync } from '../../wasm/folio_web.js';
-import { applyAnswer, type CoreBlock, folioState } from '../index';
+import { type Folio, folioFor } from '../editor';
+import { applyAnswer, type CoreBlock } from '../index';
 
 initSync({ module: readFileSync(resolve(__dirname, '../../wasm/folio_web_bg.wasm')) });
 
@@ -47,12 +48,13 @@ export const documents = fc
 export interface Side {
   core: FolioEditor;
   view: EditorView;
+  folio: Folio;
 }
 
 /** A view on `core` that checks itself after every change. */
 export function mount(core: FolioEditor): Side {
-  const view = new EditorView({ state: folioState(core, { check: true }), parent: document.body });
-  return { core, view };
+  const folio = folioFor(core, { parent: document.body, check: true });
+  return { core, view: folio.view, folio };
 }
 
 /** A second replica with what `side` holds. */
@@ -64,8 +66,7 @@ export function replicaOf(side: Side): Side {
 }
 
 export function unmount(side: Side) {
-  side.view.destroy();
-  side.core.free();
+  side.folio.destroy();
 }
 
 /** Cancel the frames and timers the views left behind. They hold the
@@ -82,7 +83,7 @@ export function cellEditor(view: EditorView) {
   return dom ? EditorView.findFromDOM(dom as HTMLElement) : null;
 }
 
-function activeCell({ core, view }: Side): CoreBlock | undefined {
+function activeCell({ core, view }: Pick<Side, 'core' | 'view'>): CoreBlock | undefined {
   return core.view(0, view.state.doc.length).blocks.find((block: CoreBlock) => block.active && block.row !== undefined);
 }
 
@@ -195,7 +196,7 @@ export function arrow(view: EditorView, forward: boolean) {
 }
 
 /** Put the caret into a table cell the way a press on it does. */
-async function enterCell({ core, view }: Side, fraction: number) {
+async function enterCell({ core, view }: Pick<Side, 'core' | 'view'>, fraction: number) {
   const cells = core.view(0, view.state.doc.length).blocks.filter((block: CoreBlock) => block.row !== undefined);
   if (cells.length === 0) return;
   const cell = cells[Math.floor(fraction * (cells.length - 1))];
@@ -288,6 +289,27 @@ export class Outbox {
     if (this.pending.length === 0) return;
     const [update] = this.pending.splice(index % this.pending.length, 1);
     applyAnswer(to.view, to.core.applyUpdate(update), false);
+    await settled();
+  }
+}
+
+/** The updates a replica's `update` event reported and the other has
+ *  not yet taken, kept to arrive in any order. */
+export class Wire {
+  pending: Uint8Array[] = [];
+
+  constructor(from: Side) {
+    from.folio.on('update', (update, origin) => {
+      if (origin !== Wire) this.pending.push(update);
+    });
+  }
+
+  collect() {}
+
+  async deliver(to: Side, index: number) {
+    if (this.pending.length === 0) return;
+    const [update] = this.pending.splice(index % this.pending.length, 1);
+    to.folio.applyUpdate(update, Wire);
     await settled();
   }
 }

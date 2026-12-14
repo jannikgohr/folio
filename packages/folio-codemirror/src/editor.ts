@@ -29,9 +29,11 @@ export interface CreateOptions extends FolioOptions {
   extensions?: Extension;
   /** The document changed: `local` for a change made here, by the user
    *  or `replaceMarkdown`, not for one from `applyUpdate`. A host saves
-   *  here and sends updates to others. */
+   *  here. What others need comes from `on('update')`. */
   onChange?(local: boolean): void;
 }
+
+export type UpdateListener = (update: Uint8Array, origin: unknown) => void;
 
 export interface Folio {
   view: EditorView;
@@ -41,8 +43,14 @@ export interface Folio {
    *  Yjs updates. */
   encodeUpdate(remoteState?: Uint8Array): Uint8Array;
   stateVector(): Uint8Array;
-  /** Take in an update from another replica. */
-  applyUpdate(update: Uint8Array): void;
+  /** Take in an update from another replica. `update` listeners hear
+   *  what it brought with `origin`, so a provider can pass over its own. */
+  applyUpdate(update: Uint8Array, origin?: unknown): void;
+  /** Hear every change as a Yjs update, as from a `Y.Doc`'s `update`
+   *  event: one for each local change, with origin `null`, and one for
+   *  what each `applyUpdate` brought, with its origin. */
+  on(event: 'update', listener: UpdateListener): void;
+  off(event: 'update', listener: UpdateListener): void;
   setPeers(peers: Peer[]): void;
   /** Whether the user can change the note. Updates from other replicas
    *  come in either way. */
@@ -92,7 +100,20 @@ export async function createFolio(options: CreateOptions): Promise<Folio> {
   const syntax = { mentions: options.mentions, uncheckedLinks: options.uncheckedLinks };
   const core =
     options.markdown === undefined ? FolioEditor.replica(syntax) : new FolioEditor(options.markdown, syntax);
+  return folioFor(core, options);
+}
+
+/** A `Folio` on a core that is open already. */
+export function folioFor(core: FolioEditor, options: Omit<CreateOptions, 'markdown' | 'mentions' | 'uncheckedLinks'>): Folio {
   let remote = false;
+  let origin: unknown = null;
+  const listeners = new Set<UpdateListener>();
+  core.shareUpdates();
+  const report = () => {
+    for (const shared of core.takeUpdates()) {
+      for (const listener of [...listeners]) listener(shared.update, shared.remote ? origin : null);
+    }
+  };
   // Some changes leave the view's text as it was, such as ticking a task,
   // so a change is when the document's version moves.
   let version = core.version();
@@ -104,6 +125,7 @@ export async function createFolio(options: CreateOptions): Promise<Folio> {
         const now = core.version();
         if (now === version) return;
         version = now;
+        report();
         options.onChange?.(!remote);
       })
     ])
@@ -113,14 +135,19 @@ export async function createFolio(options: CreateOptions): Promise<Folio> {
     markdown: () => core.markdown(),
     encodeUpdate: (remoteState) => core.encodeUpdate(remoteState),
     stateVector: () => core.stateVector(),
-    applyUpdate(update) {
+    applyUpdate(update, from = null) {
       remote = true;
+      origin = from;
       try {
         applyAnswer(view, core.applyUpdate(update), false);
       } finally {
+        report();
         remote = false;
+        origin = null;
       }
     },
+    on: (_, listener) => void listeners.add(listener),
+    off: (_, listener) => void listeners.delete(listener),
     setPeers: (peers) => setPeers(view, peers),
     readOnly: () => view.state.readOnly,
     setReadOnly: (on) => setReadOnly(view, on),

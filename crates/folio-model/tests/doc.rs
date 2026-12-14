@@ -355,6 +355,28 @@ fn an_insert_keeps_marks_that_rely_on_formatting_a_remote_delete_left_behind() {
 }
 
 #[test]
+fn all_updates_come_one_per_side_and_a_deletion_is_one() {
+    let (mut a, mut b) = (doc(1), doc(2));
+    a.share_updates();
+    b.share_updates();
+    let id = a.edit(Origin::Local, |edit| edit.insert_block(Parent::Root, 0, paragraph("one two"))).unwrap();
+    a.edit(Origin::System, |edit| edit.insert_block(Parent::Root, 1, paragraph("three"))).unwrap();
+    let [(update, false)] = &a.take_all_updates()[..] else { panic!("one local update") };
+    b.apply_update(update).unwrap();
+    assert_eq!(texts(&b), ["one two", "three"]);
+    assert!(matches!(&b.take_all_updates()[..], [(_, true)]));
+    b.apply_update(update).unwrap();
+    assert_eq!(b.take_all_updates(), []);
+
+    let vector = a.state_vector();
+    a.edit(Origin::Local, |edit| edit.set_inline(&id, &Inline::plain("one"))).unwrap();
+    assert_eq!(a.state_vector(), vector);
+    let [(update, false)] = &a.take_all_updates()[..] else { panic!("one local update") };
+    b.apply_update(update).unwrap();
+    assert_eq!(texts(&b), ["one", "three"]);
+}
+
+#[test]
 fn updates_that_are_not_updates_are_rejected() {
     assert!(matches!(doc(1).apply_update(&[0xff, 0xff, 0xff]), Err(ModelError::InvalidUpdate(_))));
 }

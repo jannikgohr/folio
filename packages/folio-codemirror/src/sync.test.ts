@@ -17,7 +17,8 @@ import {
   steps,
   take,
   type,
-  unmount
+  unmount,
+  Wire
 } from './test/harness';
 
 const sides: Side[] = [];
@@ -78,7 +79,10 @@ describe('the view and the core', { timeout: 30 * 60_000 }, () => {
     );
   });
 
-  it('stay in step on two replicas that exchange updates in any order, and agree once synced', async () => {
+  it.each([
+    ['diffs of state vectors', Outbox],
+    ['update events', Wire]
+  ])('stay in step on two replicas that exchange %s in any order, and agree once synced', async (_, Kind) => {
     await fc.assert(
       fc.asyncProperty(documents, fc.array(actions, { maxLength: 30 }), async (markdown, taken) => {
         const left = open(new FolioEditor(markdown));
@@ -86,7 +90,7 @@ describe('the view and the core', { timeout: 30 * 60_000 }, () => {
         sides.push(right);
         try {
           const pair = [left, right];
-          const outboxes = [new Outbox(left), new Outbox(right)];
+          const outboxes = [new Kind(left), new Kind(right)];
           for (const action of taken) {
             const side = pair[action.side];
             if ('step' in action) {

@@ -128,9 +128,9 @@ struct Outbox {
     version: u64,
     /// Whether updates are kept for the host to send on.
     sharing: bool,
-    /// The updates of the transactions that did not come from another
-    /// replica, oldest first.
-    updates: Vec<Vec<u8>>,
+    /// The update of every transaction that changed something, oldest
+    /// first, and whether it came from another replica.
+    updates: Vec<(Vec<u8>, bool)>,
 }
 
 #[derive(Default)]
@@ -342,11 +342,12 @@ impl Doc {
         self.outbox.lock().expect("no reader panics while it holds the lock").version
     }
 
-    /// Start keeping what the document gains for [`take_updates`]. A
-    /// replica that joins later gets the whole document from
-    /// [`encode_update`].
+    /// Start keeping what the document gains for [`take_updates`] and
+    /// [`take_all_updates`]. A replica that joins later gets the whole
+    /// document from [`encode_update`].
     ///
     /// [`take_updates`]: Self::take_updates
+    /// [`take_all_updates`]: Self::take_all_updates
     /// [`encode_update`]: Self::encode_update
     pub fn share_updates(&self) {
         let mut outbox = self.outbox.lock().expect("no reader panics while it holds the lock");
@@ -358,10 +359,8 @@ impl Doc {
         let out = self.outbox.clone();
         let remote = yrs::Origin::from(Origin::Remote.as_str());
         let observed = self.ydoc.observe_update_v1("folio-outbox", move |txn, event| {
-            if txn.origin() != Some(&remote) {
-                let mut out = out.lock().expect("no reader panics while it holds the lock");
-                out.updates.push(event.update.clone());
-            }
+            let mut out = out.lock().expect("no reader panics while it holds the lock");
+            out.updates.push((event.update.clone(), txn.origin() == Some(&remote)));
         });
         outbox.sharing = observed.is_ok();
     }
@@ -370,7 +369,32 @@ impl Doc {
     /// change that was made here, undo included. What came from another
     /// replica is not among them.
     pub fn take_updates(&self) -> Vec<Vec<u8>> {
-        std::mem::take(&mut self.outbox.lock().expect("no reader panics while it holds the lock").updates)
+        let updates = self.take_all_updates().into_iter();
+        updates.filter(|(_, remote)| !*remote).map(|(update, _)| update).collect()
+    }
+
+    /// The updates since the last call, those from other replicas too, as
+    /// a Yjs document reports them, and whether each came from another
+    /// replica. Of a run of transactions from one side it gives one
+    /// update. An update that brought nothing new is not among them.
+    pub fn take_all_updates(&self) -> Vec<(Vec<u8>, bool)> {
+        let updates = std::mem::take(
+            &mut self.outbox.lock().expect("no reader panics while it holds the lock").updates,
+        );
+        let mut merged: Vec<(Vec<Vec<u8>>, bool)> = Vec::new();
+        for (update, remote) in updates {
+            match merged.last_mut() {
+                Some((run, side)) if *side == remote => run.push(update),
+                _ => merged.push((vec![update], remote)),
+            }
+        }
+        merged
+            .into_iter()
+            .map(|(mut run, remote)| match run.len() {
+                1 => (run.remove(0), remote),
+                _ => (yrs::merge_updates_v1(&run).expect("Yrs reads the updates it wrote"), remote),
+            })
+            .collect()
     }
 
     pub fn state_vector(&self) -> Vec<u8> {
