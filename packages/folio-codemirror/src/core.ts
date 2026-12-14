@@ -167,6 +167,7 @@ export interface FolioCore {
   moveBlock(at: number, target: number, after: boolean): CoreUpdate;
   selectBlock(at: number): CoreUpdate;
   insertImage(src: string, alt: string): CoreUpdate;
+  insertLink(href: string, text: string): CoreUpdate;
   presence(): Uint8Array | undefined;
   remoteSelection(bytes: Uint8Array): { anchor: number; head: number } | undefined;
   tableActions(axis: 'row' | 'column'): { action: string; label: string }[];

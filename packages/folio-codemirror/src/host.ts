@@ -99,9 +99,10 @@ export interface FolioHost {
    *  settles. The editor asks once per `src` until `Folio.redraw`. By
    *  default a `src` with a scheme or a leading slash is its own URL. */
   imageUrl?(src: string): ImageUrl;
-  /** Keep a file the user pasted or dropped, such as a picture, and say
-   *  what an image's `src` is to show it. `undefined` when the host does
-   *  not keep it. Without this the editor takes no files. */
+  /** Keep a file the user pasted, dropped or picked, and say where it is:
+   *  a picture's `src`, or the address of a link to any other file.
+   *  `undefined` turns the file down. Without this the editor takes no
+   *  files. */
   storeFile?(file: File): Promise<string | undefined>;
   /** The user's selection changed. `selection` is what peers hand to
    *  `setPeers` to show it, `undefined` without a selection. */

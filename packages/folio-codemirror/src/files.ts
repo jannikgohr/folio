@@ -1,6 +1,6 @@
 /**
- * Files and drags: a pasted or dropped picture goes to the host and comes
- * back as an image, a picture or selected text dragged in the editor moves
+ * Files and drags: a pasted or dropped file goes to the host and comes
+ * back as an image or a link, a picture or selected text dragged in the editor moves
  * as one step, and text dropped from elsewhere is pasted as Markdown.
  */
 import { Facet } from '@codemirror/state';
@@ -9,8 +9,17 @@ import { applyAnswer, type FolioCore } from './core';
 import type { FolioHost } from './host';
 import { draggedPicture, dropPicture, pictureType } from './looks';
 
-/** Keep the files with the host and put an image for each where the
- *  caret was when they came, even if it moved while the host kept them. */
+const pictureName = /\.(apng|avif|bmp|gif|ico|jpe?g|png|svg|webp)$/i;
+
+/** A picture by its type, or by its name where a native drag left the
+ *  type empty. */
+function isPicture(file: File) {
+  return file.type ? file.type.startsWith('image/') : pictureName.test(file.name);
+}
+
+/** Keep the files with the host and put an image for each picture and a
+ *  link for any other file where the caret was when they came, even if it
+ *  moved while the host kept them. */
 export async function insertFiles(view: EditorView, core: FolioCore, host: Required<FolioHost>, files: File[]) {
   let place = core.presence();
   for (const file of files) {
@@ -21,7 +30,7 @@ export async function insertFiles(view: EditorView, core: FolioCore, host: Requi
     // The place went with its block, so there is nowhere to put it.
     if (place && !selection) return;
     if (selection) applyAnswer(view, core.select(selection.anchor, selection.head));
-    applyAnswer(view, core.insertImage(src, ''));
+    applyAnswer(view, isPicture(file) ? core.insertImage(src, '') : core.insertLink(src, file.name || src));
     place = core.presence();
   }
 }
@@ -50,18 +59,18 @@ export function askForImages(view: EditorView, core: FolioCore) {
   return true;
 }
 
-function imagesOf(data: DataTransfer | null): File[] {
-  return Array.from(data?.files ?? []).filter((file) => file.type.startsWith('image/'));
+function filesOf(data: DataTransfer | null): File[] {
+  return Array.from(data?.files ?? []);
 }
 
 export function files(core: FolioCore, host: Required<FolioHost>) {
   let dragged: { from: number; to: number } | undefined;
   return EditorView.domEventHandlers({
     paste(event, view) {
-      const images = imagesOf(event.clipboardData);
-      if (images.length === 0) return false;
+      const given = filesOf(event.clipboardData);
+      if (given.length === 0) return false;
       event.preventDefault();
-      void insertFiles(view, core, host, images);
+      void insertFiles(view, core, host, given);
       return true;
     },
     dragstart(_event, view) {
@@ -88,9 +97,9 @@ export function files(core: FolioCore, host: Required<FolioHost>) {
         return true;
       }
       applyAnswer(view, core.select(at, at));
-      const images = imagesOf(event.dataTransfer);
-      if (images.length > 0) {
-        void insertFiles(view, core, host, images);
+      const given = filesOf(event.dataTransfer);
+      if (given.length > 0) {
+        void insertFiles(view, core, host, given);
         return true;
       }
       const text = event.dataTransfer?.getData('text/plain');
