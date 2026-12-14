@@ -761,6 +761,20 @@ describe('folio in CodeMirror', () => {
     for (const command of ['em', 'heading_1', 'undo', 'enter']) expect(folio.run(command)).toBe(false);
     expect(folio.markdown()).toBe('## **one**\n');
     folio.destroy();
+
+    // `image` asks for a picture, only with `storeFile` and not while read-only.
+    const picker = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+    const plain = await createFolio({ parent: document.body, markdown: 'one' });
+    expect(plain.run('image')).toBe(false);
+    const keeper = await createFolio({ parent: document.body, markdown: 'one', host: { storeFile: async () => undefined } });
+    expect(keeper.run('image')).toBe(true);
+    expect(picker).toHaveBeenCalledTimes(1);
+    keeper.setReadOnly(true);
+    expect(keeper.run('image')).toBe(false);
+    expect(picker).toHaveBeenCalledTimes(1);
+    picker.mockRestore();
+    plain.destroy();
+    keeper.destroy();
   });
 
   it('leaves its keys to the host, and keeps them from the browser', async () => {
