@@ -128,7 +128,7 @@ pub fn decorate(parsed: &ParsedInline, selection: Option<Range<usize>>) -> Vec<D
 }
 
 /// What an atom shows while its source is hidden.
-fn label(atom: &Atom) -> String {
+pub(crate) fn label(atom: &Atom) -> String {
     if let (atom::MENTION, Some(user)) = (atom.kind.as_str(), atom.attrs.get("user")) {
         return format!("@{user}");
     }
