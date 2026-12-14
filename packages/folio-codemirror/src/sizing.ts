@@ -106,8 +106,13 @@ interface Sizer {
   cols: HTMLTableColElement[];
   layer: HTMLElement;
   handles: HTMLElement[];
+  buttons: HTMLElement;
   fitButton: HTMLButtonElement;
   openButton: HTMLButtonElement;
+  /** Where the block handle stands: left of the frame at the header, or
+   *  in the corner above the row controls when the margin is narrow. */
+  anchor: HTMLElement;
+  corner: boolean;
   edges(): Edges | undefined;
   /** Whether the columns share the table's room, as last laid out. */
   share: boolean;
@@ -147,7 +152,9 @@ export function prepare(
   scroller.append(table, layer);
   const buttons = document.createElement('div');
   buttons.className = 'cm-folio-table-buttons';
-  frame.append(scroller, buttons);
+  const anchor = document.createElement('div');
+  anchor.className = 'cm-folio-handle-place';
+  frame.append(scroller, buttons, anchor);
   wrap.appendChild(frame);
   const button = (name: string, action: () => void) => {
     const element = buttons.appendChild(document.createElement('button'));
@@ -176,6 +183,9 @@ export function prepare(
     cols,
     layer,
     handles: [],
+    buttons,
+    anchor,
+    corner: false,
     fitButton: button('fit', () => store(sizer, (settings) => (settings.fit = !(settings.fit ?? sizer.fit)))),
     openButton: button('open', () => store(sizer, (settings) => (settings.open = !settings.open))),
     edges,
@@ -294,16 +304,20 @@ function extend(sizer: Sizer, by: number, inside: boolean) {
     right: Math.max(0, end - (text.right - parseFloat(style.paddingRight)) - 4)
   };
   const gutter = inside ? 0 : 24;
+  // The block handle stands left of the row controls where the margin has
+  // room for both.
+  sizer.corner = inside || room.left < gutter + 20;
+  const aside = sizer.corner ? 0 : 20;
   let [left, right] = [0, 0];
   if (by > 0) {
-    const reach = { left: Math.max(0, room.left - gutter), right: Math.max(0, room.right - gutter) };
+    const reach = { left: Math.max(0, room.left - gutter - aside), right: Math.max(0, room.right - gutter) };
     left = Math.min(by / 2, reach.left);
     right = Math.min(by - left, reach.right);
     left = Math.min(by - right, reach.left);
   }
   wrap.style.marginLeft = left ? `${-left}px` : '';
   wrap.style.marginRight = right ? `${-right}px` : '';
-  const hang = { left: Math.min(gutter, room.left), right: Math.min(gutter, room.right) };
+  const hang = { left: Math.min(gutter, Math.max(0, room.left - aside)), right: Math.min(gutter, room.right) };
   frame.style.marginLeft = hang.left ? `${-hang.left}px` : '';
   frame.style.marginRight = hang.right ? `${-hang.right}px` : '';
   wrap.classList.toggle('cm-folio-table-wide', left + right > 0);
@@ -458,9 +472,23 @@ function apply(sizer: Sizer, widths: number[], width = room(sizer)) {
 
 /** Put the handles on the columns' right borders. A spreadsheet has them
  *  only in its header. */
-function place({ sizing, scroller, table, layer, handles }: Sizer) {
+function place({ sizing, wrap, frame, scroller, table, layer, handles, buttons, anchor, corner }: Sizer) {
   const header = table.rows[0];
   if (!header) return;
+  const outer = frame.getBoundingClientRect();
+  const inner = table.getBoundingClientRect();
+  const above = inner.top - outer.top - frame.clientTop;
+  const row = `${above}px`;
+  anchor.style.top = corner ? '0' : row;
+  anchor.style.height = `${corner ? above : header.getBoundingClientRect().height}px`;
+  anchor.style.left = corner ? `${inner.left - outer.left - frame.clientLeft + scroller.scrollLeft}px` : '0';
+  // The buttons stand right of the table, and at the frame's edge when
+  // the table is wider. An open table has them in its corner.
+  const open = wrap.classList.contains('cm-folio-table-open');
+  const at = Math.min(inner.right - outer.left + 6, frame.clientWidth - buttons.offsetWidth);
+  buttons.style.top = open ? '' : row;
+  buttons.style.left = open ? '' : `${at}px`;
+  buttons.style.right = open ? '' : 'auto';
   const box = scroller.getBoundingClientRect();
   const left = box.left + scroller.clientLeft - scroller.scrollLeft;
   const top = table.getBoundingClientRect().top;
@@ -655,6 +683,7 @@ export const sizingTheme = EditorView.baseTheme({
   // table's controls.
   '.cm-folio-table-open .cm-folio-table-buttons': { top: '3px', right: '3px' },
   '.cm-folio-table-open .cm-folio-table-fit': { display: 'none' },
+  '.cm-folio-handle-place': { position: 'absolute', left: '0', width: '0', pointerEvents: 'none' },
   '.cm-folio-table-open .cm-folio-table-room': {
     width: '22px',
     height: '22px',

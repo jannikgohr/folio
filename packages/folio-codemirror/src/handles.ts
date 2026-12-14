@@ -7,6 +7,15 @@
 import { BlockType, EditorView, ViewPlugin } from '@codemirror/view';
 import { applyAnswer, type CoreRange, type FolioCore } from './core';
 
+/** The place a block drawn as a widget marks for its handle, if any. */
+function anchorOf(view: EditorView, from: number) {
+  for (const child of Array.from(view.contentDOM.children)) {
+    const place = child.querySelector('.cm-folio-handle-place');
+    if (place && view.posAtDOM(child) === from) return place;
+  }
+  return undefined;
+}
+
 /** Where the lines start, inside the padding of the content. */
 function textLeft(view: EditorView) {
   const padding = parseFloat(getComputedStyle(view.contentDOM).paddingLeft) || 0;
@@ -64,9 +73,14 @@ class Handles {
         const start = view.coordsAtPos(block.from, 1) ?? view.coordsAtPos(block.from, -1);
         const frame = view.dom.getBoundingClientRect();
         const line = view.lineBlockAt(block.from);
-        // A block that reaches left of the text, like a widened table,
-        // takes its handle with it. The handle stands at a block's first
-        // line, where a table leaves room above its first row.
+        const anchor = line.type === BlockType.WidgetRange ? anchorOf(view, block.from) : undefined;
+        if (anchor) {
+          const place = anchor.getBoundingClientRect();
+          const left = Math.min(textLeft(view), place.left);
+          return { top: place.top - frame.top, height: place.height, left: left - frame.left };
+        }
+        // A block that reaches left of the text takes its handle with it.
+        // The handle stands at a block's first line.
         const left = Math.min(textLeft(view), start?.left ?? Infinity);
         // A block drawn as a widget may answer where a place inside it is,
         // like a table its first cell, so its top is that of its box.
