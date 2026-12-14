@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { EditorView, keymap } from '@codemirror/view';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
 import {
   applyAnswer,
@@ -552,6 +552,31 @@ describe('folio in CodeMirror', () => {
     expect(folio.view.state.selection.main.head).toBe(7);
     type(folio.view, '!');
     expect(folio.markdown()).toBe('one\n\ntwo!\n');
+    folio.destroy();
+  });
+
+  it('lists the headings as the note changes and reveals one', async () => {
+    const folio = await createFolio({ parent: document.body, markdown: '# One\n\ntext\n\n## Two' });
+    expect(folio.headings()).toEqual([
+      { level: 1, text: 'One', from: 0 },
+      { level: 2, text: 'Two', from: 11 }
+    ]);
+    caret(folio.view, 5);
+    type(folio.view, '!');
+    expect(folio.headings()).toEqual([
+      { level: 1, text: 'One!', from: 0 },
+      { level: 2, text: 'Two', from: 12 }
+    ]);
+    const scroll = vi.spyOn(EditorView, 'scrollIntoView');
+    try {
+      // The caret goes past the heading's marker, to its text.
+      folio.reveal(12);
+      expect(folio.view.state.selection.main.head).toBe(15);
+      expect(folio.view.hasFocus).toBe(true);
+      expect(scroll).toHaveBeenCalledWith(15, { y: 'start' });
+    } finally {
+      scroll.mockRestore();
+    }
     folio.destroy();
   });
 
