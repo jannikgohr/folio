@@ -19,13 +19,23 @@ function isPicture(file: File) {
 
 /** Keep the files with the host and put an image for each picture and a
  *  link for any other file where the caret was when they came, even if it
- *  moved while the host kept them. */
-export async function insertFiles(view: EditorView, core: FolioCore, host: Required<FolioHost>, files: File[]) {
+ *  moved while the host kept them. When the host turns all of them down,
+ *  paste `text` at the caret instead, as a spreadsheet hands over a
+ *  picture of its cells along with their text. */
+export async function insertFiles(
+  view: EditorView,
+  core: FolioCore,
+  host: Required<FolioHost>,
+  files: File[],
+  text = ''
+) {
   let place = core.presence();
+  let kept = false;
   for (const file of files) {
     if (view.state.readOnly) return;
     const src = await host.storeFile(file);
     if (src === undefined || !view.dom.isConnected) continue;
+    kept = true;
     const selection = place && core.remoteSelection(place);
     // The place went with its block, so there is nowhere to put it.
     if (place && !selection) return;
@@ -33,6 +43,7 @@ export async function insertFiles(view: EditorView, core: FolioCore, host: Requi
     applyAnswer(view, isPicture(file) ? core.insertImage(src, '') : core.insertLink(src, file.name || src));
     place = core.presence();
   }
+  if (!kept && text && !view.state.readOnly && view.dom.isConnected) applyAnswer(view, core.paste(text));
 }
 
 /** Ask the user for pictures and put them in like `insertFiles`. */
@@ -70,7 +81,7 @@ export function files(core: FolioCore, host: Required<FolioHost>) {
       const given = filesOf(event.clipboardData);
       if (given.length === 0) return false;
       event.preventDefault();
-      void insertFiles(view, core, host, given);
+      void insertFiles(view, core, host, given, event.clipboardData?.getData('text/plain'));
       return true;
     },
     dragstart(_event, view) {
