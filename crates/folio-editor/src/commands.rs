@@ -29,6 +29,8 @@ struct Markers {
     caret: usize,
     empty_pair: bool,
     inside: bool,
+    /// How many marker characters stand on both sides of the caret.
+    pair: usize,
 }
 
 /// One block and where it sits.
@@ -242,6 +244,24 @@ impl Editor {
     pub fn insert(&mut self, text: &str) -> Result<()> {
         if self.has_range() && self.far_anchor.is_some() {
             self.delete_selection()?;
+        }
+        // A blank behind an opening marker keeps it from opening, so blanks
+        // typed into an empty pair go in front of it.
+        let blanks = text.len() - text.trim_start().len();
+        if blanks > 0
+            && !self.has_range()
+            && let Some(opening) = self.empty_pair_opening()?
+        {
+            self.change(true, |editor| {
+                let buffer = editor.buffer.as_mut().ok_or(EditorError::NoFocus)?;
+                let caret = buffer.selection().head;
+                buffer.replace(&mut editor.doc, caret - opening..caret - opening, &text[..blanks])?;
+                buffer.set_selection(&editor.doc, crate::BufferSelection::caret(caret + blanks))
+            })?;
+            return match &text[blanks..] {
+                "" => Ok(()),
+                rest => self.insert(rest),
+            };
         }
         // The blank and the text behind it are one undo step.
         let spaced = self.ends_callout(text);
@@ -1194,7 +1214,7 @@ impl Editor {
     /// and what is typed next has the mark. The same key again takes an
     /// empty pair away.
     fn toggle_markers(&mut self, name: &str) -> Result<bool> {
-        let Some(Markers { marker, caret, empty_pair, inside }) = self.markers(name)? else {
+        let Some(Markers { marker, caret, empty_pair, inside, .. }) = self.markers(name)? else {
             return Ok(false);
         };
         // Inside text that has the mark already, more markers would only
@@ -1213,6 +1233,17 @@ impl Editor {
             }
             Ok(true)
         })
+    }
+
+    /// The length of the opening markers when the caret stands in an empty
+    /// pair of them, as in `*|*` or `***|***`.
+    fn empty_pair_opening(&self) -> Result<Option<usize>> {
+        for name in [folio_model::mark::EM, folio_model::mark::STRONG, folio_model::mark::STRIKE] {
+            if let Some(Markers { empty_pair: true, pair, .. }) = self.markers(name)? {
+                return Ok(Some(pair));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether the mark's key does something at the caret, and whether the
@@ -1258,7 +1289,7 @@ impl Editor {
         }) && buffer.parsed().map.sources().zip(&units).any(|(source, unit)| {
             source.start >= caret && unit.marks.contains_key(name) && source.start - caret <= marker.len()
         });
-        Ok(Some(Markers { marker, caret, empty_pair, inside }))
+        Ok(Some(Markers { marker, caret, empty_pair, inside, pair }))
     }
 
     pub(crate) fn is_rich(&self, id: &BlockId) -> bool {
