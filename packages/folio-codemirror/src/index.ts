@@ -27,6 +27,7 @@ import { linksOnClick } from './links';
 import { looks, redraw, spellcheck, spellchecked, theme } from './looks';
 import { checks } from './checks';
 import { menus, menuTheme, passKey } from './menus';
+import { Pictures, pictures } from './pictures';
 import { presence } from './presence';
 import { liftOpen, sizingTheme, tableSettings, type TableSizing, type TableWidth } from './sizing';
 import { revealOpen, tableTheme } from './tables';
@@ -46,11 +47,13 @@ export type {
   FolioHost,
   FoundDiagnostic,
   HighlightSpan,
+  ImageUrl,
   LinkKind,
   LinkLook,
   LookedLink
 } from './host';
 export { redraw } from './looks';
+export { redrawView } from './pictures';
 export { openFind, openLink } from './menus';
 export { type Peer, setPeers } from './presence';
 export type * from './surface';
@@ -305,6 +308,8 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
   const { math, mermaid, autoPair, callouts } = options;
   core.configure({ math, mermaid, autoPair, callouts });
   const host = withDefaults(options.host ?? {});
+  const shown = new Pictures(host.imageUrl);
+  host.imageUrl = (src) => shown.url(src);
   const plain = defaultSurfaces();
   const surfaces = { ...plain, ...options.surfaces };
   const code = codeTools(core, surfaces);
@@ -313,6 +318,7 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
     readOnlyMode.of(EditorState.readOnly.of(options.readOnly ?? false)),
     readOnlySync(core),
     coreOf.of(core),
+    pictures(shown),
     handOver(core),
     menus(core, host, surfaces, plain.completion, options.selectionToolbar ?? true, takesFiles),
     commands(core, takesFiles, surfaces.commands),

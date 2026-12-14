@@ -80,6 +80,9 @@ export interface LinkLook {
  *  target. */
 export type LinkKind = 'link' | 'wikilink';
 
+/** What `imageUrl` answers: a URL, nothing, or a promise of either. */
+export type ImageUrl = string | undefined | Promise<string | undefined>;
+
 /** What drawing a diagram answers: nothing, or a function to stop it. */
 export type Drawn = void | (() => void);
 
@@ -92,9 +95,10 @@ export interface FolioHost {
    *  wikilink does nothing. */
   openLink?(address: string, kind: LinkKind): void;
   /** The URL that shows the picture of an image's `src`, or `undefined`
-   *  to show the image as text. By default a `src` with a scheme or a
-   *  leading slash is its own URL. */
-  imageUrl?(src: string): string | undefined;
+   *  to show the image as text. A promise shows a placeholder until it
+   *  settles. The editor asks once per `src` until `Folio.redraw`. By
+   *  default a `src` with a scheme or a leading slash is its own URL. */
+  imageUrl?(src: string): ImageUrl;
   /** Keep a file the user pasted or dropped, such as a picture, and say
    *  what an image's `src` is to show it. `undefined` when the host does
    *  not keep it. Without this the editor takes no files. */
@@ -133,7 +137,7 @@ export interface FolioHost {
   diagnosticMenu?(diagnostic: FoundDiagnostic, event: MouseEvent, context: DiagnosticMenuContext): void;
   /** How a link, a wikilink or a mention in view looks. The editor asks
    *  on every draw, as often as the caret moves, so answer from memory.
-   *  When an answer changes, dispatch `redraw` to ask again. */
+   *  When an answer changes, call `Folio.redraw` to ask again. */
   linkLook?(link: LookedLink): LinkLook | undefined;
 }
 

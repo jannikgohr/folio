@@ -128,11 +128,28 @@ export function dropPicture() {
   draggedPicture = undefined;
 }
 
+/** A picture, or a placeholder while its URL is on its way. */
+export function drawPicture(url: string | undefined, alt: string): HTMLElement {
+  if (url === undefined) {
+    const loading = document.createElement('span');
+    loading.className = 'cm-folio-image-loading';
+    loading.setAttribute('role', 'img');
+    loading.setAttribute('aria-label', alt);
+    return loading;
+  }
+  const image = document.createElement('img');
+  image.className = 'cm-folio-image';
+  image.src = url;
+  image.alt = alt;
+  return image;
+}
+
 /** The picture of an image, away from the caret. It can be dragged to
  *  another place. `length` is how long its source is in the text. */
 export class Picture extends WidgetType {
   constructor(
-    readonly url: string,
+    /** Nothing while the URL is on its way. */
+    readonly url: string | undefined,
     readonly alt: string,
     readonly length: number
   ) {
@@ -142,10 +159,7 @@ export class Picture extends WidgetType {
     return other.url === this.url && other.alt === this.alt && other.length === this.length;
   }
   toDOM(view: EditorView) {
-    const image = document.createElement('img');
-    image.className = 'cm-folio-image';
-    image.src = this.url;
-    image.alt = this.alt;
+    const image = drawPicture(this.url, this.alt);
     image.draggable = true;
     image.addEventListener('dragstart', (event) => {
       const from = view.posAtDOM(image);
@@ -539,7 +553,7 @@ function atomWidget(atom: CoreDecoration, label: string, host: Required<FolioHos
   }
   if (atom.value === 'image' && attrs.src !== undefined) {
     const url = host.imageUrl(attrs.src);
-    if (url) return new Picture(url, attrs.alt ?? '', atom.to - atom.from);
+    if (url) return new Picture(typeof url === 'string' ? url : undefined, attrs.alt ?? '', atom.to - atom.from);
   }
   return new Replaced(label, true, look);
 }
@@ -867,6 +881,14 @@ export const theme = EditorView.baseTheme({
   },
   '.cm-folio-formula.cm-folio-render-error': { display: 'inline', whiteSpace: 'normal' },
   '.cm-folio-image': { maxWidth: '100%', verticalAlign: 'bottom' },
+  '.cm-folio-image-loading': {
+    display: 'inline-block',
+    width: '1.5em',
+    height: '1.5em',
+    verticalAlign: 'bottom',
+    borderRadius: '4px',
+    background: 'var(--folio-image-loading, rgba(127, 127, 127, 0.2))'
+  },
   '.cm-folio-divider': {
     backgroundImage: rule,
     backgroundSize: '100% 1px',

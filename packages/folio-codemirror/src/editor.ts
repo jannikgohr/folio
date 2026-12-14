@@ -11,6 +11,7 @@ import { applyAnswer, type CoreHeading, type FolioFeatures } from './core';
 import { configure, type FolioOptions, focusAt, folioState, setReadOnly } from './index';
 import { type Peer, setPeers } from './presence';
 import { recheck } from './checks';
+import { redrawView } from './pictures';
 
 export interface CreateOptions extends FolioOptions {
   parent: HTMLElement;
@@ -79,6 +80,9 @@ export interface Folio {
    *  languages or the dictionary changed. To turn checking off, have it
    *  answer nothing and call this. */
   recheck(): void;
+  /** Ask the host again for what it draws: `imageUrl` for every picture,
+   *  showing the old one until the new URL comes, and `linkLook`. */
+  redraw(): void;
   /** Focus the editor, with the caret where it was or at the start or
    *  end of the note. */
   focus(at?: 'start' | 'end'): void;
@@ -179,6 +183,7 @@ export function folioFor(
     insertMarkdown: (markdown) => applyAnswer(view, core.paste(markdown)),
     run: (command) => runCore(view, core, command),
     recheck: () => recheck(view),
+    redraw: () => redrawView(view),
     focus(at) {
       if (at === undefined) view.focus();
       else focusAt(view, core, at === 'start' ? 0 : view.state.doc.length);
