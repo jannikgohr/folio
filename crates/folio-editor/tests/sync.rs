@@ -1,9 +1,12 @@
 //! A document that changed somewhere else is taken in with as few
 //! changes as possible.
 
+use std::sync::Arc;
+
 use folio_editor::scenario::{load, show};
+use folio_editor::{Editor, Syntax, seed_update};
 use folio_markdown::{canonical, export, import};
-use folio_model::BlockId;
+use folio_model::{BlockId, Doc, Schema};
 use proptest::prelude::*;
 
 /// The id of the block with this text.
@@ -98,6 +101,51 @@ fn a_long_document_keeps_what_stayed() {
         (id(&editor, "line 10"), id(&editor, "line 1500"), id(&editor, "line 2990")),
         (early, middle, late)
     );
+}
+
+/// Nested lists, a table, block attributes, links with titles, marks on
+/// marks and atoms: everything that has more than one key in a Yrs map.
+const SEEDED: &str = "# Title\n\nSome ***bold italic*** and ~~**struck**~~ text, [a link](https://example.com \"its title\"), \
+![alt](img.png \"pic\") and $x^2$.\n\n1. one\n   - [x] done\n   - [ ] open\n     3. deep *[em link](a.md \"t\")*\n2. two\n\n\
+| a | b |\n|:--|--:|\n| *c* | `d` |\n\n```rust\nfn main() {}\n```\n\n> quote\n";
+
+/// An empty replica, as a host opens one before it takes in a seed.
+fn replica() -> Editor {
+    Editor::with_syntax(Doc::new(Arc::new(Schema::core())), Syntax::standard())
+}
+
+fn markdown(editor: &Editor) -> String {
+    editor.syntax().export(&editor.doc().tree().to_blocks())
+}
+
+#[test]
+fn a_body_seeds_the_same_bytes_every_time() {
+    let seed = seed_update(SEEDED, &Syntax::standard());
+    // Yrs keeps marks and map entries in hash maps with a random order per
+    // map, so a few rounds would catch any of them.
+    for _ in 0..8 {
+        assert_eq!(seed_update(SEEDED, &Syntax::standard()), seed);
+    }
+    assert_ne!(seed_update("other", &Syntax::standard()), seed);
+}
+
+#[test]
+fn a_replica_seeded_twice_holds_one_copy_of_the_body() {
+    let open = Editor::open(SEEDED, Syntax::standard());
+    let mut editor = replica();
+    editor.apply_update(&seed_update(SEEDED, &Syntax::standard())).unwrap();
+    assert_eq!(markdown(&editor), markdown(&open));
+    editor.apply_update(&seed_update(SEEDED, &Syntax::standard())).unwrap();
+    assert_eq!(markdown(&editor), markdown(&open));
+    assert!(editor.doc().tree().is_valid(editor.doc().schema()));
+}
+
+#[test]
+fn an_empty_body_seeds_one_empty_paragraph() {
+    let mut editor = replica();
+    editor.apply_update(&seed_update("", &Syntax::standard())).unwrap();
+    assert_eq!(markdown(&editor), markdown(&Editor::open("", Syntax::standard())));
+    assert_eq!(editor.doc().tree().blocks.len(), 1);
 }
 
 const FILE: &str = "((a|b|c|d|a b|\\*\\*a\\*\\*|# h|- i|  - j|1\\. k|> q|```\nx\n```|---|\\| t \\| u \\|\n\\| - \\| - \\||\\$\\$\nm\n\\$\\$|- \\[ \\] l)\n\n?){0,10}";

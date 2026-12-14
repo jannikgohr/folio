@@ -26,6 +26,7 @@ import type { FolioSurfaces } from './surface';
 export * from './core';
 export { defaultSurfaces } from './defaults';
 export { type CreateOptions, createFolio, type Folio, loadFolio } from './editor';
+export { seedUpdate } from '../wasm/folio_web.js';
 export type { FolioHost, HighlightSpan } from './host';
 export { redraw } from './looks';
 export { openFind, openLink } from './menus';

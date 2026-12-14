@@ -8,6 +8,7 @@ mod doc;
 mod inline;
 mod position;
 mod schema;
+mod seed;
 mod tree;
 
 pub use block::Block;
