@@ -502,6 +502,10 @@ describe('folio in CodeMirror', () => {
     folio.replaceMarkdown('- [ ] ');
     expect(folio.view.state.doc.toString()).toBe('');
     expect(shown(folio)).toBeUndefined();
+    // An empty text is one empty paragraph, as when a note opens.
+    folio.replaceMarkdown('');
+    expect(folio.markdown()).toBe('<br>\n');
+    expect(shown(folio)).toBe('Write');
     folio.destroy();
     const replica = await createFolio({ parent: document.body, placeholder: 'Write' });
     expect(shown(replica)).toBe('Write');

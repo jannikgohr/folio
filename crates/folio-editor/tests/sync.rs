@@ -65,10 +65,13 @@ fn the_caret_stays_in_its_text() {
     let mut editor = load("a tit|le\n\ntext");
     assert!(editor.sync_markdown("a title!\n\ntext").unwrap());
     assert_eq!(show(&editor), "a tit|le!\n\ntext\n");
-    // Everything goes, down to an empty file.
+    // Everything goes, down to an empty file, which is one empty
+    // paragraph as when it opens.
     let mut editor = load("a|\n\nb");
     assert!(editor.sync_markdown("").unwrap());
-    assert_eq!(editor.doc().tree().blocks.len(), 0);
+    assert_eq!(editor.doc().tree().blocks.len(), 1);
+    assert_eq!(markdown(&editor), markdown(&Editor::open("", Syntax::standard())));
+    assert!(!editor.sync_markdown("").unwrap());
 }
 
 #[test]
@@ -188,7 +191,8 @@ proptest! {
     fn any_file_can_follow_any_other(before in FILE, after in FILE, again in FILE) {
         let mut editor = load(&format!("|{before}"));
         for file in [&after, &again, &before] {
-            let target = canonical(&import(file));
+            // An empty file is one empty paragraph.
+            let target = canonical(&import(if file.is_empty() { "<br>" } else { file }));
             let differs = export(&editor.doc().tree().to_blocks()) != export(&target);
             let changed = editor.sync_markdown(file).unwrap();
             prop_assert!(changed || !differs);

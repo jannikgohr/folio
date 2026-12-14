@@ -452,7 +452,7 @@ fn places<'a>(doc: &Doc, tree: &'a Tree) -> impl Iterator<Item = &'a Node> {
 }
 
 /// The blocks of a Markdown file. An empty file is one empty paragraph.
-fn import(markdown: &str, syntax: &Syntax) -> Vec<folio_model::Block> {
+pub(crate) fn import(markdown: &str, syntax: &Syntax) -> Vec<folio_model::Block> {
     let blocks = syntax.import(markdown);
     if blocks.is_empty() { syntax.import("<br>") } else { blocks }
 }

@@ -21,7 +21,7 @@ const folio = await createFolio({
 
 `folio(core, options)` and `folioState` give the same editor as CodeMirror extensions, for a host that builds its own `EditorView`.
 
-`folio.replaceMarkdown(markdown)` makes the note hold new Markdown by the smallest change, for a restore from history, a recovered draft or a reset. Blocks that stay keep their identity, so what a peer is typing in one of them survives. Undo passes the replace by, and it works while read-only, like `applyUpdate`. It calls `onChange(true)`, so the host saves it and sends it to others. `folio.insertMarkdown(markdown)` inserts at the caret the way a paste does, in one undo step, and does nothing while read-only.
+`folio.replaceMarkdown(markdown)` makes the note hold new Markdown by the smallest change, for a restore from history, a recovered draft or a reset. Blocks that stay keep their identity, so what a peer is typing in one of them survives. Undo passes the replace by, and it works while read-only, like `applyUpdate`. An empty text leaves one empty paragraph, as an empty note opens with. It calls `onChange(true)`, so the host saves it and sends it to others. `folio.insertMarkdown(markdown)` inserts at the caret the way a paste does, in one undo step, and does nothing while read-only.
 
 `folio.run(name)` runs a command by name and answers whether the note or the selection changed, so it answers false while read-only and when there is nothing to undo. It takes the names of the `commands` surface below and these: `enter`, `backspace`, `delete`, `indent`, `outdent`, `exit` (leave the block), `open_above` (a paragraph in front of the block), `move_up`, `move_down` (the block among its siblings) and `select_all`. A name the core doesn't know throws.
 
