@@ -8,7 +8,7 @@ import { type EditorState, type Range, StateField } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
 import { type FolioCore, reconfigured } from './core';
 import type { FolioHost } from './host';
-import { Diagram, Formula, inner, spellchecked } from './looks';
+import { Diagram, Formula, inner, quotedOf, spellchecked } from './looks';
 import { cellsOf, holdPresses, redrawTables, type TableContext, TableWidget } from './tables';
 
 function blockWidgets(
@@ -21,6 +21,7 @@ function blockWidgets(
   let index = 0;
   for (const widget of core.widgets()) {
     const { callout } = widget;
+    const quoted = quotedOf(widget);
     if (widget.kind === 'table') {
       const cells = cellsOf(core, state, widget.from, widget.to);
       const table = new TableWidget(
@@ -30,7 +31,8 @@ function blockWidgets(
         index++,
         state.readOnly,
         callout,
-        state.facet(spellchecked)
+        state.facet(spellchecked),
+        quoted
       );
       ranges.push(Decoration.replace({ widget: table, block: true }).range(widget.from, widget.to));
       continue;
@@ -39,8 +41,8 @@ function blockWidgets(
     const source = state.doc.sliceString(from, to);
     const make = (preview: boolean) =>
       widget.kind === 'math'
-        ? new Formula(source, true, host, preview, callout)
-        : new Diagram(source, host, preview, callout);
+        ? new Formula(source, true, host, preview, callout, quoted)
+        : new Diagram(source, host, preview, callout, quoted);
     if (widget.active) {
       // Below the closing fence.
       ranges.push(Decoration.widget({ widget: make(true), block: true, side: 2 }).range(widget.to));

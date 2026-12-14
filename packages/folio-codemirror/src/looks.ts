@@ -9,11 +9,21 @@ import {
   Decoration,
   type DecorationSet,
   EditorView,
+  type LayerMarker,
+  layer,
   ViewPlugin,
   type ViewUpdate,
   WidgetType
 } from '@codemirror/view';
-import { applyAnswer, type CoreBlock, type CoreCallout, type CoreDecoration, type FolioCore, switched } from './core';
+import {
+  applyAnswer,
+  type CoreBlock,
+  type CoreCallout,
+  type CoreDecoration,
+  type CoreWidget,
+  type FolioCore,
+  switched
+} from './core';
 import type { Drawn, FolioHost, LinkLook, LookedLink } from './host';
 import { icon } from './icons';
 
@@ -191,7 +201,8 @@ export class Formula extends WidgetType {
     readonly display: boolean,
     readonly host: Required<FolioHost>,
     readonly preview = false,
-    readonly callout?: CoreCallout
+    readonly callout?: CoreCallout,
+    readonly quoted?: Quoted
   ) {
     super();
   }
@@ -200,7 +211,8 @@ export class Formula extends WidgetType {
       other.source === this.source &&
       other.display === this.display &&
       other.preview === this.preview &&
-      sameCallout(other.callout, this.callout)
+      sameCallout(other.callout, this.callout) &&
+      sameQuoted(other.quoted, this.quoted)
     );
   }
   toDOM(view: EditorView) {
@@ -212,6 +224,7 @@ export class Formula extends WidgetType {
     else element.textContent = this.display ? 'Empty formula' : '';
     if (this.display && !this.preview) enter(view, element);
     paintCallout(element, this.callout);
+    paintQuoted(element, this.quoted);
     if (this.display) return element;
     // LanguageTool reads nothing in place of the skipped formula, and a
     // sentence that ends in one then reads as "a line: ." to it.
@@ -240,13 +253,17 @@ export class Diagram extends WidgetType {
     readonly source: string,
     readonly host: Required<FolioHost>,
     readonly preview = false,
-    readonly callout?: CoreCallout
+    readonly callout?: CoreCallout,
+    readonly quoted?: Quoted
   ) {
     super();
   }
   eq(other: Diagram) {
     return (
-      other.source === this.source && other.preview === this.preview && sameCallout(other.callout, this.callout)
+      other.source === this.source &&
+      other.preview === this.preview &&
+      sameCallout(other.callout, this.callout) &&
+      sameQuoted(other.quoted, this.quoted)
     );
   }
   toDOM(view: EditorView) {
@@ -258,6 +275,7 @@ export class Diagram extends WidgetType {
     else element.textContent = 'Empty diagram';
     if (!this.preview) enter(view, element);
     paintCallout(element, this.callout);
+    paintQuoted(element, this.quoted);
     return element;
   }
   destroy(dom: HTMLElement) {
@@ -348,6 +366,27 @@ export function paintCallout(element: HTMLElement, callout: CoreCallout | undefi
     delete element.dataset.callout;
     delete element.dataset.calloutTone;
   }
+}
+
+/** The list items and quotes around a block widget in a quote that draws
+ *  a bar. */
+export type Quoted = { depth: number; quotes: number };
+
+/** What indents a widget: the quotes around it, unless the only one is
+ *  the callout's, which draws a box instead of a bar. */
+export function quotedOf(widget: CoreWidget): Quoted | undefined {
+  return widget.quotes > (widget.callout ? 1 : 0) ? { depth: widget.depth, quotes: widget.quotes } : undefined;
+}
+
+/** Indent a block widget past the bars of the quotes around it. */
+export function paintQuoted(element: HTMLElement, quoted: Quoted | undefined) {
+  element.classList.toggle('cm-folio-quoted', quoted !== undefined);
+  element.style.setProperty('--folio-depth', String(quoted?.depth ?? 0));
+  element.style.setProperty('--folio-quotes', String(quoted?.quotes ?? 0));
+}
+
+export function sameQuoted(a: Quoted | undefined, b: Quoted | undefined) {
+  return a?.depth === b?.depth && a?.quotes === b?.quotes;
 }
 
 export function sameCallout(a: CoreCallout | undefined, b: CoreCallout | undefined) {
@@ -569,7 +608,8 @@ function viewAt(core: FolioCore, from: number, to: number, base: number) {
       ...block,
       from: block.from - base,
       to: block.to - base,
-      callout: undefined
+      callout: undefined,
+      quoted: undefined
     })),
     decorations: model.decorations.map((decoration) => ({
       ...decoration,
@@ -586,7 +626,8 @@ function decorations(
   host: Required<FolioHost>,
   view: EditorView,
   base: number,
-  tools: CodeTools | undefined
+  tools: CodeTools | undefined,
+  bars: QuotedLine[]
 ): DecorationSet {
   const ranges: Range<Decoration>[] = [];
   const seen = new Set<number>();
@@ -598,6 +639,10 @@ function decorations(
       if (seen.has(block.from)) continue;
       seen.add(block.from);
       lines(view, block, ranges);
+      const levels = (block.quoted ?? [])
+        .map((quote, level) => ({ ...quote, level }))
+        .filter(({ level }) => level !== (block.callout?.quotes ?? 0) - 1);
+      if (levels.length > 0) bars.push({ from: block.from, to: block.to, levels });
       highlight(view, block, host, ranges);
       if (tools && block.kind === 'code_block') {
         const widget = tools(block.info?.trim().split(/\s/)[0] ?? '', view.state.readOnly);
@@ -689,23 +734,129 @@ export function looks(
   base: () => number = () => 0,
   tools?: CodeTools
 ) {
-  return ViewPlugin.fromClass(
+  const plugin = ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
+      bars: QuotedLine[] = [];
       constructor(view: EditorView) {
-        this.decorations = decorations(core, host, view, base(), tools);
+        this.decorations = decorations(core, host, view, base(), tools, this.bars);
       }
       update(update: ViewUpdate) {
         const asked = update.transactions.some((tr) => tr.effects.some((effect) => effect.is(redraw)));
         if (update.docChanged || update.selectionSet || update.viewportChanged || asked || switched(update)) {
-          this.decorations = decorations(core, host, update.view, base(), tools);
+          this.bars = [];
+          this.decorations = decorations(core, host, update.view, base(), tools, this.bars);
         }
       }
     },
     { decorations: (plugin) => plugin.decorations }
   );
+  const bars = layer({
+    above: false,
+    class: 'cm-folio-quote-bars',
+    update: (update) =>
+      update.docChanged ||
+      update.selectionSet ||
+      update.viewportChanged ||
+      update.geometryChanged ||
+      switched(update),
+    markers: (view) => quoteBars(view, view.plugin(plugin)?.bars ?? [])
+  });
+  return [plugin, bars];
 }
 
+/** A line in a quote that draws a bar, with each such quote: `level`
+ *  counts the quotes around it, `depth` the list items. */
+type QuotedLine = {
+  from: number;
+  to: number;
+  levels: { level: number; depth: number; first: boolean; last: boolean }[];
+};
+
+/** One quote's bar over its lines, from where it starts to where it ends.
+ *  `left` is where the lines start and `font` their font size, which the
+ *  bar's `em` follow. */
+class QuoteBar implements LayerMarker {
+  constructor(
+    readonly left: number,
+    readonly top: number,
+    readonly height: number,
+    readonly font: string,
+    readonly level: number,
+    readonly depth: number,
+    readonly first: boolean,
+    readonly last: boolean
+  ) {}
+  eq(other: QuoteBar) {
+    return (
+      other.left === this.left &&
+      other.top === this.top &&
+      other.height === this.height &&
+      other.font === this.font &&
+      other.level === this.level &&
+      other.depth === this.depth &&
+      other.first === this.first &&
+      other.last === this.last
+    );
+  }
+  draw() {
+    const element = document.createElement('div');
+    this.update(element);
+    return element;
+  }
+  update(element: HTMLElement) {
+    element.className = 'cm-folio-quote-bar';
+    element.classList.toggle('cm-folio-quote-bar-first', this.first);
+    element.classList.toggle('cm-folio-quote-bar-last', this.last);
+    const ends = Number(this.first) + Number(this.last);
+    element.style.fontSize = this.font;
+    element.style.left = `calc(${this.left}px + ${this.depth} * 1.5em + ${this.level} * ${quoteIndent})`;
+    element.style.top = this.first ? `calc(${this.top}px + ${barInset})` : `${this.top}px`;
+    element.style.height = `calc(${this.height}px - ${ends} * ${barInset})`;
+    return true;
+  }
+}
+
+/** The bars of the quotes over the visible lines. A quote's lines join in
+ *  one bar, so it reads as one over wrapped lines and widgets. */
+function quoteBars(view: EditorView, lines: QuotedLine[]) {
+  if (lines.length === 0) return [];
+  const scroller = view.scrollDOM.getBoundingClientRect();
+  const content = view.contentDOM.getBoundingClientRect();
+  const style = getComputedStyle(view.contentDOM);
+  const left = content.left + parseFloat(style.paddingLeft) - scroller.left + view.scrollDOM.scrollLeft;
+  const top = view.documentTop - scroller.top + view.scrollDOM.scrollTop;
+  const markers: QuoteBar[] = [];
+  const open = new Map<number, { top: number; bottom: number; depth: number; first: boolean }>();
+  const close = (level: number, last: boolean) => {
+    const bar = open.get(level);
+    if (!bar) return;
+    open.delete(level);
+    markers.push(
+      new QuoteBar(left, top + bar.top, bar.bottom - bar.top, style.fontSize, level, bar.depth, bar.first, last)
+    );
+  };
+  const length = view.state.doc.length;
+  for (const line of lines) {
+    const start = view.lineBlockAt(line.from).top;
+    // The next line's top, below a widget the line shows under it.
+    const end = line.to < length ? view.lineBlockAt(line.to + 1).top : view.lineBlockAt(line.to).bottom;
+    for (const { level, depth, first, last } of line.levels) {
+      if (first) close(level, false);
+      const bar = open.get(level) ?? { top: start, bottom: end, depth, first };
+      bar.bottom = Math.max(bar.bottom, end);
+      open.set(level, bar);
+      if (last) close(level, true);
+    }
+  }
+  for (const level of [...open.keys()]) close(level, false);
+  return markers;
+}
+
+const quoteIndent = 'var(--folio-quote-indent, 1em)';
+const barInset = 'var(--folio-quote-bar-inset, 0.25em)';
+/** How far list items and quotes indent a block. */
+export const indent = `calc(var(--folio-depth) * 1.5em + var(--folio-quotes) * ${quoteIndent})`;
 const calloutBox =
   'linear-gradient(to right, transparent var(--folio-callout-x), var(--folio-callout-color) var(--folio-callout-x), var(--folio-callout-color) calc(var(--folio-callout-x) + 3px), color-mix(in srgb, var(--folio-callout-color) 10%, transparent) calc(var(--folio-callout-x) + 3px))';
 const boxed = '.cm-folio-code_block, .cm-folio-block.cm-folio-math';
@@ -749,12 +900,18 @@ export const theme = EditorView.baseTheme({
   '.cm-folio-h2': { fontSize: '1.55em' },
   '.cm-folio-h3': { fontSize: '1.3em' },
   '.cm-folio-h4': { fontSize: '1.12em' },
-  '.cm-folio-block': {
-    paddingLeft: 'calc(var(--folio-depth) * 1.5em + var(--folio-quotes) * 1em)'
+  '.cm-folio-block': { paddingLeft: indent },
+  '.cm-folio-list_item': { paddingLeft: `calc(${indent} + 1.5em)` },
+  // A quote's bar stands where its indentation starts. Over a stretch of
+  // the quote that goes on out of view, it has no rounded end.
+  '.cm-folio-quote-bar': {
+    width: 'var(--folio-quote-bar-width, 3px)',
+    borderRadius: 'var(--folio-quote-bar-radius, calc(var(--folio-quote-bar-width, 3px) / 2))',
+    background: 'var(--folio-quote-bar-color, color-mix(in srgb, currentColor 30%, transparent))'
   },
-  '.cm-folio-list_item': {
-    paddingLeft: 'calc(var(--folio-depth) * 1.5em + var(--folio-quotes) * 1em + 1.5em)'
-  },
+  '.cm-folio-quote-bar:not(.cm-folio-quote-bar-first)': { borderTopLeftRadius: '0', borderTopRightRadius: '0' },
+  '.cm-folio-quote-bar:not(.cm-folio-quote-bar-last)': { borderBottomLeftRadius: '0', borderBottomRightRadius: '0' },
+  '.cm-folio-math-block.cm-folio-quoted, .cm-folio-diagram.cm-folio-quoted': { paddingLeft: indent },
   '.cm-folio-bullet, .cm-folio-task': {
     display: 'inline-block',
     width: '1.5em',
@@ -769,7 +926,7 @@ export const theme = EditorView.baseTheme({
   [boxed]: {
     fontFamily: 'var(--folio-mono, ui-monospace, monospace)',
     fontSize: '0.9em',
-    paddingLeft: 'calc(var(--folio-depth) * 1.5em + var(--folio-quotes) * 1em + 0.75em)',
+    paddingLeft: `calc(${indent} + 0.75em)`,
     paddingRight: '0.75em',
     position: 'relative',
     isolation: 'isolate'
@@ -781,7 +938,7 @@ export const theme = EditorView.baseTheme({
     pointerEvents: 'none',
     top: '0',
     bottom: '0',
-    left: 'calc(var(--folio-depth) * 1.5em + var(--folio-quotes) * 1em)',
+    left: indent,
     right: '0',
     background: 'var(--folio-code-background, rgba(127, 127, 127, 0.1))',
     borderLeft: codeBorder,
@@ -806,7 +963,7 @@ export const theme = EditorView.baseTheme({
   '.cm-folio-callout': {
     '--folio-callout-color': 'var(--folio-callout-info, #2563eb)',
     '--folio-callout-x':
-      'calc(var(--folio-callout-depth) * 1.5em + (var(--folio-callout-quotes) - 1) * 1em)',
+      `calc(var(--folio-callout-depth) * 1.5em + (var(--folio-callout-quotes) - 1) * ${quoteIndent})`,
     backgroundImage: calloutBox
   },
   // A divider in a callout keeps its rule over the box, from the text on.
