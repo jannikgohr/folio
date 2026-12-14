@@ -8,7 +8,7 @@
 use folio_editor::{
     Action, BlockCommand, Callout, Change, CompletionItem, Editor, EditorError, Look, Match, Projection,
     SearchOptions, Selection, Syntax, TableAction, TableAxis, Tool, TriggerKind, Unit, Update, decorate,
-    note_syntax, slash_items,
+    note_syntax, slash_items, slash_matches,
 };
 use folio_markdown::atom;
 use folio_model::{Affinity, BlockId, Position, StickyPosition, kind};
@@ -16,6 +16,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
+
+/// The slash item that asks the host for a picture.
+const IMAGE_ITEM: &str = "Image";
 
 mod checks;
 
@@ -697,17 +700,27 @@ impl Session {
         })
     }
 
-    /// The labels of the built-in slash commands that match a query.
+    /// The labels of the built-in slash commands that match a query, and
+    /// `Image`, which the view runs with the host's file picker.
     pub fn slash_items(&self, query: &str) -> Vec<String> {
-        self.slash_commands(query).into_iter().map(|item| item.label).collect()
+        let mut labels: Vec<_> = self.slash_commands(query).into_iter().map(|item| item.label).collect();
+        if slash_matches(IMAGE_ITEM, &["picture", "photo", "img"], query) {
+            labels.push(IMAGE_ITEM.to_owned());
+        }
+        labels
     }
 
     /// The built-in slash items that the features that are on offer.
     fn slash_commands(&self, query: &str) -> Vec<CompletionItem> {
         let mut items = slash_items(query);
-        items.retain(|item| {
-            self.math
-                || !matches!(&item.action, Action::Command(BlockCommand::TurnInto { kind, .. }) if kind == kind::MATH)
+        items.retain(|item| match &item.action {
+            Action::Command(BlockCommand::TurnInto { kind, .. }) if kind == kind::MATH => self.math,
+            Action::Command(BlockCommand::Insert { attrs, .. })
+                if attrs.get(folio_markdown::attr::INFO) == Some(&"mermaid".into()) =>
+            {
+                self.mermaid
+            }
+            _ => true,
         });
         items
     }
@@ -726,6 +739,10 @@ impl Session {
     pub fn commit_slash(&mut self, label: &str) -> Result<ViewUpdate, String> {
         if self.read_only {
             return Ok(self.unchanged());
+        }
+        if label == IMAGE_ITEM {
+            let done = self.editor.commit_trigger("").map(drop);
+            return self.finish(done);
         }
         let command =
             self.slash_commands("").into_iter().find(|item| item.label == label).and_then(|item| match item
@@ -1518,6 +1535,7 @@ mod tests {
         assert_eq!(atoms.count(), 0);
         assert!(session.widgets().is_empty());
         assert!(session.slash_items("math").is_empty());
+        assert!(session.slash_items("mermaid").is_empty());
         let tools = session.tools();
         assert!(!tools["math_block"].enabled && !tools["diagram"].enabled);
         assert!(session.run_tool("math_block").is_err());
@@ -1527,6 +1545,8 @@ mod tests {
         session.configure(&Features { math: Some(true), ..Features::default() });
         assert_eq!(session.widgets().len(), 1);
         assert_eq!(session.slash_items("math"), ["Math block"]);
+        session.configure(&Features { mermaid: Some(true), ..Features::default() });
+        assert_eq!(session.slash_items("mermaid"), ["Mermaid diagram"]);
     }
 
     #[test]
@@ -1538,6 +1558,15 @@ mod tests {
         assert!(session.slash_items("h").contains(&"Heading 2".to_owned()));
         session.commit_slash("Heading 2").unwrap();
         assert_eq!(session.markdown(), "a\n\n##\n");
+
+        // The host picks the picture: the core only takes the trigger away.
+        let mut session = Session::open("a\n\n/pic");
+        session.select(6, 6).unwrap();
+        assert_eq!(session.slash_items("pic"), ["Image"]);
+        assert!(session.slash_items("").contains(&"Image".to_owned()));
+        session.commit_slash("Image").unwrap();
+        session.insert_image("p.png", "").unwrap();
+        assert_eq!(session.markdown(), "a\n\n![](p.png)\n");
 
         let mut session = Session::open("see [[No");
         session.select(8, 8).unwrap();

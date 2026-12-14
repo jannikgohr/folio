@@ -169,12 +169,16 @@ fn a_slash_at_the_start_of_a_block_opens_the_menu() {
             "Heading 1",
             "Heading 2",
             "Heading 3",
+            "Heading 4",
+            "Heading 5",
+            "Heading 6",
             "Bullet list",
             "Numbered list",
             "Task list",
             "Quote",
             "Code block",
             "Math block",
+            "Mermaid diagram",
             "Divider",
             "Table",
             // What the host adds comes last.
@@ -183,14 +187,27 @@ fn a_slash_at_the_start_of_a_block_opens_the_menu() {
     );
     typed(&mut editor, &mut menu, "h");
     // `hr` is another name for the divider.
-    assert_eq!(labels(&menu), ["Heading 1", "Heading 2", "Heading 3", "Divider"]);
+    assert_eq!(
+        labels(&menu),
+        ["Heading 1", "Heading 2", "Heading 3", "Heading 4", "Heading 5", "Heading 6", "Divider"]
+    );
     typed(&mut editor, &mut menu, "2");
     assert_eq!(labels(&menu), ["Heading 2"]);
     // Nothing matches: the menu has no items and takes no keys.
     typed(&mut editor, &mut menu, "x");
     assert!(menu.items().is_empty());
 
-    for (query, found) in [("list", 3), ("todo", 1), ("hr", 1), ("code", 1), ("numbered", 1), ("g", 2)] {
+    for (query, found) in [
+        ("list", 3),
+        ("todo", 1),
+        ("hr", 1),
+        ("code", 1),
+        ("numbered", 1),
+        ("g", 2),
+        ("h5", 1),
+        ("mermaid", 1),
+        ("diagram", 1),
+    ] {
         let mut editor = load("|");
         typed(&mut editor, &mut menu, &format!("/{query}"));
         assert_eq!(menu.items().len(), found, "/{query}");
@@ -211,6 +228,9 @@ fn a_slash_at_the_start_of_a_block_opens_the_menu() {
 fn a_command_changes_the_block() {
     assert_eq!(slash("|", "h2"), "## |");
     assert_eq!(slash("|some text", "h1"), "# |some text");
+    assert_eq!(slash("|a", "h4"), "#### |a");
+    assert_eq!(slash("|a", "h5"), "##### |a");
+    assert_eq!(slash("|a", "h6"), "###### |a");
     assert_eq!(slash("|a", "bullet"), "- |a");
     assert_eq!(slash("|a", "numbered"), "1. |a");
     assert_eq!(slash("|a", "todo"), "- [ ] |a");
@@ -233,6 +253,9 @@ fn a_command_puts_a_block_in() {
     assert_eq!(slash("|a", "divider"), "a\n\n---\n\n|");
     assert_eq!(slash("|a\n\nb", "divider"), "a\n\n---\n\n|b");
     assert_eq!(slash("|a", "table"), "a\n\n| ‸ |  |\n| --- | --- |\n|  |  |");
+    // A diagram is a new Mermaid code block, as the `diagram` tool puts in.
+    assert_eq!(slash("|", "mermaid"), "```mermaid\n|\n```");
+    assert_eq!(slash("|a", "diagram"), "a\n\n```mermaid\n|\n```");
     assert_eq!(slash("- |a\n- b", "divider"), "- a\n\n---\n\n- |b");
     // The host's own item is Markdown, as for the other triggers.
     assert_eq!(slash("|", "garden"), "[[Garden note]]|");

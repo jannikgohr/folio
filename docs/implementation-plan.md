@@ -217,7 +217,7 @@ The editor's API, in `folio-codemirror`:
 - Options to turn off math, Mermaid, auto-pairing and callouts: done. They are on `FolioOptions` and switch while a note is open through `Folio.configure`. Each changes only drawing and typing, never the note's Markdown. Block handles on a phone have no option yet. The browser's spell check is on or off by a setting in the browser build (`spellcheck`, which `Folio.configure` switches). In the apps it is always off, along with autocorrect, since mindstream's own checkers do that work
 - `imageUrl` is synchronous, but mindstream resolves `asset:mindstream/<id>` to a blob URL asynchronously and again after a sync brought the file. A cache in the host and the `redraw` effect cover the main view. Cells of a table that do not have the caret keep what they drew and do not redraw yet
 - Files: mindstream tells pictures by their extension where the type is missing, and takes files dropped on the pane around the text. Folio looks at the type only and takes drops on its own view
-- A slash item for a picture, with the file picker the toolbar's `image` has. A Mermaid item can be Markdown from the host
+- Slash items for a picture, a Mermaid diagram and headings 4 to 6 (done: Image asks for a file with the picker of the toolbar's `image` and shows only with `storeFile`. Mermaid diagram puts in a block as the `diagram` tool does and shows only with `mermaid` on. `folio-web` adds Image, since the native view has no picker yet)
 
 Links, mentions and checkers:
 

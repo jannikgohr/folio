@@ -34,7 +34,7 @@ pub use look::{Decoration, Look, decorate};
 pub use outline::{Heading, headings};
 pub use projection::{Cell, Change, Line, LineInfo, Projection, Unit, Update};
 pub use search::{FindBar, Match, SearchOptions};
-pub use slash::{BlockCommand, slash_items};
+pub use slash::{BlockCommand, slash_items, slash_matches};
 pub use table::{TableAction, TableAxis, TableMenu, TablePosition};
 pub use toolbar::{LinkPopover, ToolbarItem};
 pub use tools::{Tool, ToolState};

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { StateEffect } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
@@ -97,6 +98,41 @@ describe('menus', () => {
     key(view, 'Enter');
     expect(core.markdown()).toBe('a\n\n##\n');
     expect(surfaces.completion.state).toBeNull();
+  });
+
+  it('offer an image in the slash menu only to a host that keeps files, and ask for a picture', async () => {
+    const slash = async (host: FolioHost) => {
+      const opened = open('a', host);
+      opened.view.dispatch({ selection: { anchor: 1 } });
+      applyAnswer(opened.view, opened.core.command('enter'));
+      const shown = opened.surfaces.completion.shown();
+      type(opened.view, '/ima');
+      return { ...opened, state: await shown };
+    };
+    expect((await slash({})).state.items).toEqual([]);
+    let kept: (src: string) => void = () => {};
+    const storeFile = vi.fn(() => new Promise<string>((resolve) => (kept = resolve)));
+    const { core, view, surfaces, state } = await slash({ storeFile });
+    expect(state.items).toEqual([{ label: 'Image', icon: 'image' }]);
+    let input: HTMLInputElement | undefined;
+    const click = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(function (this: HTMLInputElement) {
+      input = this;
+    });
+    surfaces.completion.actions.pick(0);
+    click.mockRestore();
+    expect(core.markdown()).toBe('a\n\n<br>\n');
+    expect([input?.type, input?.accept]).toEqual(['file', 'image/*']);
+    const file = new File(['x'], 'p.png', { type: 'image/png' });
+    Object.defineProperty(input, 'files', { value: [file] });
+    input!.dispatchEvent(new Event('change'));
+    expect(storeFile).toHaveBeenCalledWith(file);
+    const changed = new Promise<void>((resolve) => {
+      const listener = EditorView.updateListener.of((update) => update.docChanged && resolve());
+      view.dispatch({ effects: StateEffect.appendConfig.of(listener) });
+    });
+    kept('p.png');
+    await changed;
+    expect(core.markdown()).toBe('a\n\n![](p.png)\n');
   });
 
   it('ask the host for notes and put the picked one in', async () => {
