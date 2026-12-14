@@ -200,11 +200,13 @@ describe('tables', () => {
     applyAnswer(view, core.select(0, 0));
     await settled();
     (view.dom.querySelector('.cm-folio-table-column') as HTMLElement).click();
-    // The caret goes to the second column while the menu is open.
+    // While the menu is open, a row is added, which draws the table anew,
+    // and the caret goes to the second column.
+    applyAnswer(view, core.tableRun('InsertRowBelow'));
     applyAnswer(view, core.select(2, 2));
     await settled();
     tableMenu.actions.run('MoveColumnLeft');
-    expect(core.markdown()).toBe('| **b** | a |\n| ---: | --- |\n| d | c |\n');
+    expect(core.markdown()).toBe('| **b** | a |\n| ---: | --- |\n|  |  |\n| d | c |\n');
     expect(saved.at(-1)?.widths).toEqual([150, null]);
   });
 

@@ -489,11 +489,13 @@ function drag(sizer: Sizer, column: number, event: PointerEvent) {
   const move = (event: PointerEvent) => {
     const by = event.clientX - x;
     widths = [...start];
+    // Columns fitted narrower than the usual least width keep room to move.
     if (sizer.share) {
       const pair = start[column] + start[column + 1];
-      widths[column] = Math.min(Math.max(start[column] + by, narrowest), pair - narrowest);
+      const least = Math.min(narrowest, pair / 4);
+      widths[column] = Math.min(Math.max(start[column] + by, least), pair - least);
       widths[column + 1] = pair - widths[column];
-    } else widths[column] = Math.max(narrowest, start[column] + by);
+    } else widths[column] = Math.max(Math.min(narrowest, start[column]), start[column] + by);
     apply(sizer, widths, width);
     place(sizer);
   };
