@@ -206,7 +206,7 @@ Storage and sync:
 
 The editor's API, in `folio-codemirror`:
 
-- Read-only, for notes in the trash, view-only shares and the history view. It changes while a note is open, when a note goes to the trash or comes back, or a share's rights change. Commands, table cells, dropped files and replacing in the find bar all have to respect it, while updates from peers still come in
+- Read-only, for notes in the trash, view-only shares and the history view (done: `readOnly` in the options and `Folio.setReadOnly` while a note is open. The core's `Session` refuses every local edit, so commands, table cells, dropped files and replacing in the find bar respect it, while updates from peers still come in)
 - Replacing the note with new Markdown by the smallest change, so text a peer is editing elsewhere survives. History restore, browser recovery and the onboarding editor need it, outside undo: the history has an undo of its own for a restore. The core has it as `Editor::sync_markdown`; `folio-web` and `Folio` do not offer it yet
 - `insertMarkdown` on `Folio`, for templates and the plugin effect `insertMarkdown`. The core has it as `paste`
 - `run(command)` on `Folio`, for mindstream's command bus. The `commands` surface's `run` already does this for a toolbar. Also an option that leaves Mod-B, Mod-I, Mod-Z and the other keys to the host, whose bindings the user can change, in the main view and in the editor of a table cell. The native menu's Undo asks the bus for `editor.markdown.undo`, which the catalogue no longer has, and falls back to `execCommand('undo')`. That has to reach `run('undo')`

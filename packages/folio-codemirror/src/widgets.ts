@@ -23,7 +23,7 @@ function blockWidgets(
     const { callout } = widget;
     if (widget.kind === 'table') {
       const cells = cellsOf(core, state, widget.from, widget.to);
-      const table = new TableWidget(cells, widget.to - widget.from, tables, index++, callout);
+      const table = new TableWidget(cells, widget.to - widget.from, tables, index++, state.readOnly, callout);
       ranges.push(Decoration.replace({ widget: table, block: true }).range(widget.from, widget.to));
       continue;
     }
@@ -47,7 +47,8 @@ export function widgets(core: FolioCore, host: Required<FolioHost>, tables: Tabl
   return StateField.define<DecorationSet>({
     create: (state) => blockWidgets(core, host, tables, state),
     update(value, tr) {
-      if (tr.docChanged || tr.selection) return blockWidgets(core, host, tables, tr.state);
+      const switched = tr.state.readOnly !== tr.startState.readOnly;
+      if (tr.docChanged || tr.selection || switched) return blockWidgets(core, host, tables, tr.state);
       return value;
     },
     provide: (field) => EditorView.decorations.from(field)

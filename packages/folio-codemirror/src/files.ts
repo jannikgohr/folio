@@ -13,6 +13,7 @@ import { draggedPicture, dropPicture, pictureType } from './looks';
 export async function insertFiles(view: EditorView, core: FolioCore, host: Required<FolioHost>, files: File[]) {
   let place = core.presence();
   for (const file of files) {
+    if (view.state.readOnly) return;
     const src = await host.storeFile(file);
     if (src === undefined || !view.dom.isConnected) continue;
     const selection = place && core.remoteSelection(place);

@@ -96,6 +96,8 @@ export interface FindState {
   matches: number;
   /** The index of the current match, if any. */
   current?: number;
+  /** The note can't be changed, so there is nothing to replace. */
+  readOnly: boolean;
 }
 
 export interface FindActions {

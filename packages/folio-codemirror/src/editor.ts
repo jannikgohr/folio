@@ -7,7 +7,7 @@ import type { Extension } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import init, { FolioEditor } from '../wasm/folio_web.js';
 import { applyAnswer } from './core';
-import { type FolioOptions, folioState } from './index';
+import { type FolioOptions, folioState, setReadOnly } from './index';
 import { type Peer, setPeers } from './presence';
 
 export interface CreateOptions extends FolioOptions {
@@ -33,6 +33,10 @@ export interface Folio {
   /** Take in an update from another replica. */
   applyUpdate(update: Uint8Array): void;
   setPeers(peers: Peer[]): void;
+  /** Whether the user can change the note. Updates from other replicas
+   *  come in either way. */
+  readOnly(): boolean;
+  setReadOnly(on: boolean): void;
   focus(): void;
   destroy(): void;
 }
@@ -79,6 +83,8 @@ export async function createFolio(options: CreateOptions): Promise<Folio> {
       }
     },
     setPeers: (peers) => setPeers(view, peers),
+    readOnly: () => view.state.readOnly,
+    setReadOnly: (on) => setReadOnly(view, on),
     focus: () => view.focus(),
     destroy() {
       view.destroy();
