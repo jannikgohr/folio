@@ -143,6 +143,8 @@ export interface FolioCore {
   tableActions(axis: 'row' | 'column'): { action: string; label: string }[];
   tableRun(action: string): CoreUpdate;
   moveText(from: number, to: number, target: number): CoreUpdate;
+  readOnly(): boolean;
+  setReadOnly(on: boolean): void;
 }
 
 /** Marks a transaction that carries the core's answer, so it is not sent

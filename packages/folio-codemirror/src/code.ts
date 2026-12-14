@@ -59,6 +59,7 @@ class Picker {
   }
 
   async open(at: number, language: string, anchor: Anchor) {
+    if (this.view.state.readOnly) return;
     this.at = at;
     const offered = await languages();
     if (this.at !== at) return;

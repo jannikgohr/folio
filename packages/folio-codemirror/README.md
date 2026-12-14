@@ -21,6 +21,8 @@ const folio = await createFolio({
 
 `folio(core, options)` and `folioState` give the same editor as CodeMirror extensions, for a host that builds its own `EditorView`.
 
+`readOnly: true` opens a note the user can't change, such as one in the trash or a view-only share. `folio.setReadOnly(on)`, or `setReadOnly(view, on)` for a host's own view, switches it while the note is open, and `folio.readOnly()` tells which it is. The core refuses every local edit: typing, keys, paste, drops, commands, table cells and the find bar's replace. The user can still move the caret, select, copy and find, and `applyUpdate` still takes changes from others. Block handles, the selection toolbar, the link popover, the completion menu and the table buttons stay away, and the `commands` surface gets every button disabled. `FindState.readOnly` tells a host's find bar to hide its replace field.
+
 ## Host
 
 Every member of `FolioHost` is optional.

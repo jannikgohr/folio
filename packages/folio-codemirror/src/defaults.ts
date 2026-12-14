@@ -186,6 +186,7 @@ class FindBar implements Surface<FindState, FindActions> {
   bar = element('div', 'cm-folio-find');
   query = element('input', 'cm-folio-input');
   replacement = element('input', 'cm-folio-input');
+  replaceRow = element('div', 'cm-folio-find-row');
   count = element('span', 'cm-folio-find-count');
   options = element('span', 'cm-folio-find-options');
   open = false;
@@ -202,7 +203,7 @@ class FindBar implements Surface<FindState, FindActions> {
       if (event.key === 'Enter') {
         event.preventDefault();
         this.actions?.step(!event.shiftKey);
-      } else if (event.key === 'Tab' && !event.shiftKey) {
+      } else if (event.key === 'Tab' && !event.shiftKey && !this.replaceRow.hidden) {
         event.preventDefault();
         this.replacement.focus();
       }
@@ -239,14 +240,13 @@ class FindBar implements Surface<FindState, FindActions> {
       button('↓', 'Next match', () => this.actions?.step(true)),
       button('×', 'Close', () => this.actions?.close())
     );
-    const replace = element('div', 'cm-folio-find-row');
-    replace.append(
+    this.replaceRow.append(
       this.replacement,
       button('Replace', 'Replace this match', () => this.actions?.replace()),
       button('All', 'Replace every match', () => this.actions?.replaceAll())
     );
     this.bar.setAttribute('role', 'search');
-    this.bar.append(find, replace);
+    this.bar.append(find, this.replaceRow);
   }
 
   update(state: FindState | null, actions: FindActions, view: EditorView) {
@@ -259,6 +259,7 @@ class FindBar implements Surface<FindState, FindActions> {
     if (!this.bar.isConnected) view.dom.appendChild(this.bar);
     if (this.query.value !== state.query) this.query.value = state.query;
     if (this.replacement.value !== state.replacement) this.replacement.value = state.replacement;
+    this.replaceRow.hidden = state.readOnly;
     this.count.textContent =
       state.query === '' ? '' : `${state.current === undefined ? 0 : state.current + 1} of ${state.matches}`;
     this.options.replaceChildren(
@@ -517,6 +518,7 @@ export const surfaceTheme = EditorView.baseTheme({
     fontSize: '0.85rem'
   },
   '.cm-folio-find-row': { display: 'flex', gap: '2px', alignItems: 'center' },
+  '.cm-folio-find-row[hidden]': { display: 'none' },
   '.cm-folio-find-count': { fontSize: '0.85em', opacity: '0.6', padding: '0 4px', whiteSpace: 'nowrap' },
   '.cm-folio-find-options': { display: 'flex' }
 });

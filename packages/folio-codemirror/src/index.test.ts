@@ -309,6 +309,54 @@ describe('folio in CodeMirror', () => {
     two.destroy();
   });
 
+  it('turns read-only while open, refuses every edit and still takes updates from others', async () => {
+    const changes: boolean[] = [];
+    const stored: string[] = [];
+    const folio = await createFolio({
+      parent: document.body,
+      markdown: 'one',
+      host: {
+        storeFile: async (file) => {
+          stored.push(file.name);
+          return 'cat.png';
+        }
+      },
+      onChange: (local) => changes.push(local)
+    });
+    const peer = await createFolio({ parent: document.body });
+    peer.applyUpdate(folio.encodeUpdate());
+    expect(folio.readOnly()).toBe(false);
+    folio.setReadOnly(true);
+    expect(folio.readOnly()).toBe(true);
+    expect(folio.view.state.readOnly).toBe(true);
+
+    caret(folio.view, 3);
+    folio.view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }));
+    const paste = new Event('paste', { bubbles: true, cancelable: true });
+    const file = new File(['x'], 'cat.png', { type: 'image/png' });
+    Object.defineProperty(paste, 'clipboardData', { value: { files: [file], getData: () => '' } });
+    folio.view.contentDOM.dispatchEvent(paste);
+    // A change that reaches the view anyway is taken back.
+    type(folio.view, '!');
+    expect(stored).toEqual([]);
+    expect(folio.view.state.doc.toString()).toBe('one');
+    expect(folio.markdown()).toBe('one\n');
+    expect(changes).toEqual([]);
+
+    caret(peer.view, 3);
+    type(peer.view, '?');
+    folio.applyUpdate(peer.encodeUpdate(folio.stateVector()));
+    expect(folio.markdown()).toBe('one?\n');
+    expect(changes).toEqual([false]);
+
+    folio.setReadOnly(false);
+    caret(folio.view, 4);
+    type(folio.view, '!');
+    expect(folio.markdown()).toBe('one?!\n');
+    folio.destroy();
+    peer.destroy();
+  });
+
   it('tells the host about a change that leaves the text as it was', async () => {
     const changes: boolean[] = [];
     const folio = await createFolio({ parent: document.body, markdown: '- [ ] todo', onChange: (local) => changes.push(local) });

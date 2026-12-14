@@ -30,6 +30,11 @@ interface Entry {
   run(): CoreUpdate;
 }
 
+/** The update turned read-only on or off. */
+export function switched(update: ViewUpdate) {
+  return update.state.readOnly !== update.startState.readOnly;
+}
+
 /** Show a surface once the layout can be read, which it cannot during an
  *  update. */
 function measured(view: EditorView, from: number, to: number, show: (anchor: Anchor) => void) {
@@ -69,7 +74,7 @@ class Completion {
   }
 
   update(update: ViewUpdate) {
-    if (update.docChanged || update.selectionSet) this.refresh();
+    if (update.docChanged || update.selectionSet || switched(update)) this.refresh();
     else if (update.focusChanged && !focused(update.view)) this.close();
     else if (update.geometryChanged && this.open) this.draw();
   }
@@ -198,7 +203,12 @@ class Selection {
 
   update(update: ViewUpdate) {
     if (this.linkOpen && update.focusChanged && update.view.hasFocus) this.closeLink();
-    if (update.docChanged || update.selectionSet || update.focusChanged || update.geometryChanged) {
+    if (this.linkOpen && update.state.readOnly) {
+      // Not `closeLink`, which focuses the view in the middle of an update.
+      this.linkOpen = false;
+      this.surfaces.link.update(null, this.linkActions, this.view);
+    }
+    if (update.docChanged || update.selectionSet || update.focusChanged || update.geometryChanged || switched(update)) {
       this.drawToolbar();
     }
   }
@@ -221,7 +231,7 @@ class Selection {
   openLink() {
     const { from, to } = this.view.state.selection.main;
     const href = this.core.linkHref();
-    if (from === to && href === undefined) return false;
+    if (this.view.state.readOnly || (from === to && href === undefined)) return false;
     this.linkOpen = true;
     this.drawToolbar();
     measured(this.view, from, to, (anchor) => {
@@ -324,13 +334,15 @@ class Find {
           replacement: this.replacement,
           options: this.options,
           matches: this.matches.length,
-          current: this.current
+          current: this.current,
+          readOnly: this.view.state.readOnly
         }
       : null;
     this.surfaces.find.update(state, this.actions, this.view);
   }
 
   update(update: ViewUpdate) {
+    if (this.isOpen && switched(update)) this.draw();
     if (this.isOpen && update.docChanged) this.search(false);
     else if (this.isOpen && update.selectionSet) {
       const { from, to } = update.state.selection.main;

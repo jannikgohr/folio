@@ -6,8 +6,8 @@
  * text, takes input, moves the caret and applies what the core answers.
  * Nothing here changes the document on its own.
  */
-import { EditorSelection, EditorState, Prec, type Extension } from '@codemirror/state';
-import { EditorView, keymap } from '@codemirror/view';
+import { Compartment, EditorSelection, EditorState, Prec, type Extension } from '@codemirror/state';
+import { EditorView, keymap, ViewPlugin } from '@codemirror/view';
 import { codeTheme, codeTools } from './code';
 import { commands } from './commands';
 import { applyAnswer, type FolioCore, handOver } from './core';
@@ -16,7 +16,7 @@ import { defaultSurfaces, surfaceTheme } from './defaults';
 import { files } from './files';
 import { handles } from './handles';
 import { looks, theme } from './looks';
-import { menus, menuTheme, passKey } from './menus';
+import { menus, menuTheme, passKey, switched } from './menus';
 import { presence } from './presence';
 import { liftOpen, sizingTheme, tableSettings, type TableSizing, type TableWidth } from './sizing';
 import { revealOpen, tableTheme } from './tables';
@@ -135,7 +135,32 @@ function lineSelection() {
   });
 }
 
+const readOnlyMode = new Compartment();
+
+/** Turn read-only on or off. The view keeps its caret and selection, so
+ *  the user can still select, copy and find. The core refuses every local
+ *  edit, and updates from other replicas still come in. */
+export function setReadOnly(view: EditorView, on: boolean) {
+  view.dispatch({ effects: readOnlyMode.reconfigure(EditorState.readOnly.of(on)) });
+}
+
+/** Hands the view's read-only mode to the core before the surfaces ask
+ *  the core what they offer. */
+function readOnlySync(core: FolioCore) {
+  return ViewPlugin.define((view) => {
+    core.setReadOnly(view.state.readOnly);
+    return {
+      update(update) {
+        if (switched(update)) core.setReadOnly(update.state.readOnly);
+      }
+    };
+  });
+}
+
 export interface FolioOptions {
+  /** Show the note without letting the user change it, as for a note in
+   *  the trash or a view-only share. `setReadOnly` switches it later. */
+  readOnly?: boolean;
   /** What the editor asks its host for. Without it the package's defaults
    *  draw math, diagrams and code. */
   host?: FolioHost;
@@ -162,6 +187,8 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
   const surfaces = { ...defaultSurfaces(), ...options.surfaces };
   const code = codeTools(core, surfaces);
   return [
+    readOnlyMode.of(EditorState.readOnly.of(options.readOnly ?? false)),
+    readOnlySync(core),
     handOver(core),
     menus(core, host, surfaces, options.selectionToolbar ?? true),
     commands(core, host, options.host?.storeFile !== undefined, surfaces.commands),

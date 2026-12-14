@@ -8,6 +8,7 @@ import {
   applyAnswer,
   type FolioHost,
   folioState,
+  setReadOnly,
   type Surface,
   type TableLayout,
   type TableMenuActions,
@@ -105,6 +106,30 @@ describe('tables', () => {
     tableMenu.actions.run('InsertRowAbove');
     expect(core.markdown()).toBe('| a | **b** |\n| --- | ---: |\n|  |  |\n| c | d |\n');
     expect(tableMenu.state).toBeNull();
+  });
+
+  it('keep the open cell and the table read-only from the moment the mode switches', async () => {
+    const { core, view } = open(`${table}\n\nend`);
+    applyAnswer(view, core.select(0, 0));
+    await settled();
+    const cell = cellEditor(view)!;
+    expect(view.dom.querySelector('.cm-folio-table-row')).not.toBeNull();
+    setReadOnly(view, true);
+    await settled();
+    expect(cellEditor(view)).toBe(cell);
+    expect(cell.state.readOnly).toBe(true);
+    expect(view.dom.querySelector('.cm-folio-table-control')).toBeNull();
+    cell.dispatch({ changes: { from: 1, insert: 'x' }, selection: { anchor: 2 }, userEvent: 'input.type' });
+    cell.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }));
+    await settled();
+    expect(core.markdown()).toBe('| a | **b** |\n| --- | ---: |\n| c | d |\n\nend\n');
+    expect(cell.state.doc.toString()).toBe('a');
+    expect(core.holds(view.state.doc.toString())).toBe(true);
+
+    setReadOnly(view, false);
+    await settled();
+    expect(cell.state.readOnly).toBe(false);
+    expect(view.dom.querySelector('.cm-folio-table-row')).not.toBeNull();
   });
 
   it('hand a cell edit to the main view at once', async () => {

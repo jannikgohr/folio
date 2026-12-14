@@ -5,7 +5,7 @@
  * core, like the main editor does, and the main editor applies the core's
  * answer. The other cells are drawn from the core's view model.
  */
-import { Annotation, EditorState, Prec, type Transaction, type TransactionSpec } from '@codemirror/state';
+import { Annotation, Compartment, EditorState, Prec, type Transaction, type TransactionSpec } from '@codemirror/state';
 import { EditorView, keymap, WidgetType } from '@codemirror/view';
 import {
   applyAnswer,
@@ -92,10 +92,11 @@ export class TableWidget extends WidgetType {
     readonly context: TableContext,
     /** The table's place among the note's tables, from 0. */
     readonly index: number,
+    readonly readOnly: boolean,
     readonly callout?: CoreCallout
   ) {
     super();
-    this.key = JSON.stringify([cells, callout, index]) + length;
+    this.key = JSON.stringify([cells, callout, index, readOnly]) + length;
     this.rows = Math.max(0, ...cells.map((cell) => cell.row + 1));
     this.columns = Math.max(0, ...cells.map((cell) => cell.column + 1));
   }
@@ -251,7 +252,7 @@ export class TableWidget extends WidgetType {
    *  the left of the row and on top of the column. */
   controls(view: EditorView, dom: HTMLElement, state: Mounted, active: TableCell | undefined) {
     dom.querySelectorAll('.cm-folio-table-control').forEach((control) => control.remove());
-    if (!active) return;
+    if (!active || this.readOnly) return;
     const places = {
       row: state.table.rows[active.row]?.cells[0],
       column: state.table.rows[0]?.cells[active.column]
@@ -412,6 +413,9 @@ function drawAtom(replaced: CoreDecoration, atom: CoreDecoration | undefined, ho
   return label;
 }
 
+/** Whether a cell's editor is read-only, which follows the main editor. */
+const cellMode = new Compartment();
+
 /** The editor of the cell with the caret. */
 class CellEditor {
   view: EditorView;
@@ -433,6 +437,7 @@ class CellEditor {
       state: EditorState.create({
         doc: cell.text,
         extensions: [
+          cellMode.of(EditorState.readOnly.of(main.state.readOnly)),
           EditorState.transactionFilter.of((tr) => this.forward(tr)),
           Prec.high(keymap.of(this.keys())),
           EditorView.domEventHandlers({
@@ -559,7 +564,11 @@ class CellEditor {
     const changes = state.doc.toString() === text ? undefined : { from: 0, to: state.doc.length, insert: text };
     const moved =
       selection && (state.selection.main.anchor !== selection.anchor || state.selection.main.head !== selection.head);
-    if (changes || moved) this.view.dispatch({ changes, selection, annotations: fromMain.of(true) });
+    const readOnly = this.main.state.readOnly;
+    const effects = state.readOnly === readOnly ? undefined : cellMode.reconfigure(EditorState.readOnly.of(readOnly));
+    if (changes || moved || effects) {
+      this.view.dispatch({ changes, selection, effects, annotations: fromMain.of(true) });
+    }
     if (focus && !this.view.hasFocus) this.view.focus();
   }
 
