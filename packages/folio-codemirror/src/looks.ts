@@ -20,6 +20,7 @@ import {
   type CoreBlock,
   type CoreCallout,
   type CoreDecoration,
+  type CoreQuote,
   type CoreWidget,
   type FolioCore,
   switched
@@ -360,33 +361,46 @@ export function paintCallout(element: HTMLElement, callout: CoreCallout | undefi
   if (callout) {
     element.dataset.callout = callout.kind;
     element.dataset.calloutTone = callout.tone;
-    element.style.setProperty('--folio-callout-depth', String(callout.depth));
-    element.style.setProperty('--folio-callout-quotes', String(callout.quotes));
   } else {
     delete element.dataset.callout;
     delete element.dataset.calloutTone;
   }
 }
 
-/** The list items and quotes around a block widget in a quote that draws
- *  a bar. */
-export type Quoted = { depth: number; quotes: number };
+/** How far a block widget in a quote that draws a bar is indented, as
+ *  CSS. */
+export type Quoted = string;
 
 /** What indents a widget: the quotes around it, unless the only one is
- *  the callout's, which draws a box instead of a bar. */
+ *  the callout's, which keeps the widget at the box's edge. */
 export function quotedOf(widget: CoreWidget): Quoted | undefined {
-  return widget.quotes > (widget.callout ? 1 : 0) ? { depth: widget.depth, quotes: widget.quotes } : undefined;
+  const quoted = widget.quoted ?? [];
+  return quoted.length > (widget.callout ? 1 : 0) ? indentCss(indentAt(widget.depth, quoted)) : undefined;
 }
 
 /** Indent a block widget past the bars of the quotes around it. */
 export function paintQuoted(element: HTMLElement, quoted: Quoted | undefined) {
   element.classList.toggle('cm-folio-quoted', quoted !== undefined);
-  element.style.setProperty('--folio-depth', String(quoted?.depth ?? 0));
-  element.style.setProperty('--folio-quotes', String(quoted?.quotes ?? 0));
+  if (quoted) element.style.setProperty('--folio-indent', quoted);
+  else element.style.removeProperty('--folio-indent');
 }
 
 export function sameQuoted(a: Quoted | undefined, b: Quoted | undefined) {
-  return a?.depth === b?.depth && a?.quotes === b?.quotes;
+  return a === b;
+}
+
+/** What stands in front of quote `level` of `quoted`, or with no level in
+ *  front of the text inside them all: list items, plain quotes and
+ *  callouts, each of which indents by its own amount. A block's text and
+ *  the bars and boxes over it all count with this. */
+export function indentAt(depth: number, quoted: CoreQuote[] = [], level = quoted.length) {
+  const outer = quoted.slice(0, level);
+  const callouts = outer.filter((quote) => quote.callout).length;
+  return { depth: quoted[level]?.depth ?? depth, quotes: outer.length - callouts, callouts };
+}
+
+function indentCss({ depth, quotes, callouts }: ReturnType<typeof indentAt>) {
+  return `calc(${depth} * 1.5em + ${quotes} * ${quoteIndent} + ${callouts} * ${calloutIndent})`;
 }
 
 export function sameCallout(a: CoreCallout | undefined, b: CoreCallout | undefined) {
@@ -531,7 +545,7 @@ function lineDecoration(block: CoreBlock, edge: string) {
   if (block.active) classes.push('cm-folio-active');
   if (edge) classes.push(edge);
   const attributes: Record<string, string> = {
-    style: `--folio-depth: ${block.depth}; --folio-quotes: ${block.quotes}`
+    style: `--folio-indent: ${indentCss(indentAt(block.depth, block.quoted))}`
   };
   const { callout } = block;
   if (callout) {
@@ -540,7 +554,7 @@ function lineDecoration(block: CoreBlock, edge: string) {
     if (callout.last && edge.includes('cm-folio-last')) classes.push('cm-folio-callout-last');
     attributes['data-callout'] = callout.kind;
     attributes['data-callout-tone'] = callout.tone;
-    attributes.style += `; --folio-callout-depth: ${callout.depth}; --folio-callout-quotes: ${callout.quotes}`;
+    attributes.style += `; --folio-callout-x: ${indentCss(indentAt(block.depth, block.quoted, callout.quotes - 1))}`;
   }
   if (block.kind === 'code_block' || block.kind === 'math') {
     if (edge.includes('cm-folio-first')) classes.push('cm-folio-box-top');
@@ -639,9 +653,14 @@ function decorations(
       if (seen.has(block.from)) continue;
       seen.add(block.from);
       lines(view, block, ranges);
-      const levels = (block.quoted ?? [])
-        .map((quote, level) => ({ ...quote, level }))
-        .filter(({ level }) => level !== (block.callout?.quotes ?? 0) - 1);
+      const levels = (block.quoted ?? []).flatMap(({ callout, first, last }, level) => {
+        const box = level === (block.callout?.quotes ?? 0) - 1;
+        // A callout around the nearest one draws its box from its own
+        // lines.
+        if (callout && !box) return [];
+        const x = indentCss(indentAt(block.depth, block.quoted, level));
+        return [{ level, x, first, last, tone: box ? block.callout?.tone : undefined }];
+      });
       if (levels.length > 0) bars.push({ from: block.from, to: block.to, levels });
       highlight(view, block, host, ranges);
       if (tools && block.kind === 'code_block') {
@@ -765,38 +784,41 @@ export function looks(
   return [plugin, bars];
 }
 
-/** A line in a quote that draws a bar, with each such quote: `level`
- *  counts the quotes around it, `depth` the list items. */
+/** A line in a quote, with each quote over it that draws a bar, or a box
+ *  in the callout's `tone`: `level` counts the quotes around the quote,
+ *  and `x` is where it starts, in CSS. */
 type QuotedLine = {
   from: number;
   to: number;
-  levels: { level: number; depth: number; first: boolean; last: boolean }[];
+  levels: { level: number; x: string; first: boolean; last: boolean; tone?: string }[];
 };
 
-/** One quote's bar over its lines, from where it starts to where it ends.
- *  `left` is where the lines start and `font` their font size, which the
- *  bar's `em` follow. */
-class QuoteBar implements LayerMarker {
+/** One quote's bar or callout box over its lines, from where it starts to
+ *  where it ends. `left` and `width` are where the lines stand, and `font`
+ *  their font size, which the `em` of `x` follow. */
+class QuoteMark implements LayerMarker {
   constructor(
     readonly left: number,
+    readonly width: number,
     readonly top: number,
     readonly height: number,
     readonly font: string,
-    readonly level: number,
-    readonly depth: number,
+    readonly x: string,
     readonly first: boolean,
-    readonly last: boolean
+    readonly last: boolean,
+    readonly tone: string | undefined
   ) {}
-  eq(other: QuoteBar) {
+  eq(other: QuoteMark) {
     return (
       other.left === this.left &&
+      other.width === this.width &&
       other.top === this.top &&
       other.height === this.height &&
       other.font === this.font &&
-      other.level === this.level &&
-      other.depth === this.depth &&
+      other.x === this.x &&
       other.first === this.first &&
-      other.last === this.last
+      other.last === this.last &&
+      other.tone === this.tone
     );
   }
   draw() {
@@ -805,60 +827,68 @@ class QuoteBar implements LayerMarker {
     return element;
   }
   update(element: HTMLElement) {
-    element.className = 'cm-folio-quote-bar';
-    element.classList.toggle('cm-folio-quote-bar-first', this.first);
-    element.classList.toggle('cm-folio-quote-bar-last', this.last);
+    const box = this.tone !== undefined;
+    element.className = box ? 'cm-folio-callout-box cm-folio-callout' : 'cm-folio-quote-bar';
+    element.classList.toggle('cm-folio-quote-first', this.first);
+    element.classList.toggle('cm-folio-quote-last', this.last);
+    if (box) element.dataset.calloutTone = this.tone;
+    else delete element.dataset.calloutTone;
+    const inset = box ? '0.3em' : barInset;
     const ends = Number(this.first) + Number(this.last);
     element.style.fontSize = this.font;
-    element.style.left = `calc(${this.left}px + ${this.depth} * 1.5em + ${this.level} * ${quoteIndent})`;
-    element.style.top = this.first ? `calc(${this.top}px + ${barInset})` : `${this.top}px`;
-    element.style.height = `calc(${this.height}px - ${ends} * ${barInset})`;
+    element.style.left = `calc(${this.left}px + ${this.x})`;
+    element.style.width = box ? `calc(${this.width}px - ${this.x})` : '';
+    element.style.top = this.first ? `calc(${this.top}px + ${inset})` : `${this.top}px`;
+    element.style.height = `calc(${this.height}px - ${ends} * ${inset})`;
     return true;
   }
 }
 
-/** The bars of the quotes over the visible lines. A quote's lines join in
- *  one bar, so it reads as one over wrapped lines and widgets. */
+/** The bars and callout boxes of the quotes over the visible lines. A
+ *  quote's lines join in one, so it reads as one over wrapped lines and
+ *  widgets. */
 function quoteBars(view: EditorView, lines: QuotedLine[]) {
   if (lines.length === 0) return [];
   const scroller = view.scrollDOM.getBoundingClientRect();
   const content = view.contentDOM.getBoundingClientRect();
   const style = getComputedStyle(view.contentDOM);
   const left = content.left + parseFloat(style.paddingLeft) - scroller.left + view.scrollDOM.scrollLeft;
+  const width = view.contentDOM.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
   const top = view.documentTop - scroller.top + view.scrollDOM.scrollTop;
-  const markers: QuoteBar[] = [];
-  const open = new Map<number, { top: number; bottom: number; depth: number; first: boolean }>();
+  const markers: { level: number; mark: QuoteMark }[] = [];
+  type Run = { top: number; bottom: number; x: string; first: boolean; tone?: string };
+  const open = new Map<number, Run>();
   const close = (level: number, last: boolean) => {
-    const bar = open.get(level);
-    if (!bar) return;
+    const run = open.get(level);
+    if (!run) return;
     open.delete(level);
-    markers.push(
-      new QuoteBar(left, top + bar.top, bar.bottom - bar.top, style.fontSize, level, bar.depth, bar.first, last)
-    );
+    const { x, first, tone } = run;
+    const mark = new QuoteMark(left, width, top + run.top, run.bottom - run.top, style.fontSize, x, first, last, tone);
+    markers.push({ level, mark });
   };
   const length = view.state.doc.length;
   for (const line of lines) {
     const start = view.lineBlockAt(line.from).top;
     // The next line's top, below a widget the line shows under it.
     const end = line.to < length ? view.lineBlockAt(line.to + 1).top : view.lineBlockAt(line.to).bottom;
-    for (const { level, depth, first, last } of line.levels) {
+    for (const { level, x, first, last, tone } of line.levels) {
       if (first) close(level, false);
-      const bar = open.get(level) ?? { top: start, bottom: end, depth, first };
-      bar.bottom = Math.max(bar.bottom, end);
-      open.set(level, bar);
+      const run = open.get(level) ?? { top: start, bottom: end, x, first, tone };
+      run.bottom = Math.max(run.bottom, end);
+      open.set(level, run);
       if (last) close(level, true);
     }
   }
   for (const level of [...open.keys()]) close(level, false);
-  return markers;
+  // Inner quotes draw over the callout box around them.
+  return markers.sort((a, b) => a.level - b.level).map(({ mark }) => mark);
 }
 
 const quoteIndent = 'var(--folio-quote-indent, 1em)';
+const calloutIndent = `var(--folio-callout-indent, ${quoteIndent})`;
 const barInset = 'var(--folio-quote-bar-inset, 0.25em)';
-/** How far list items and quotes indent a block. */
-export const indent = `calc(var(--folio-depth) * 1.5em + var(--folio-quotes) * ${quoteIndent})`;
-const calloutBox =
-  'linear-gradient(to right, transparent var(--folio-callout-x), var(--folio-callout-color) var(--folio-callout-x), var(--folio-callout-color) calc(var(--folio-callout-x) + 3px), color-mix(in srgb, var(--folio-callout-color) 10%, transparent) calc(var(--folio-callout-x) + 3px))';
+/** How far list items and quotes indent a block, which `indentAt` sets. */
+export const indent = 'var(--folio-indent, 0px)';
 const boxed = '.cm-folio-code_block, .cm-folio-block.cm-folio-math';
 const codeBorder = '1px solid var(--folio-code-border, var(--folio-border, rgba(127, 127, 127, 0.3)))';
 const rule =
@@ -909,8 +939,21 @@ export const theme = EditorView.baseTheme({
     borderRadius: 'var(--folio-quote-bar-radius, calc(var(--folio-quote-bar-width, 3px) / 2))',
     background: 'var(--folio-quote-bar-color, color-mix(in srgb, currentColor 30%, transparent))'
   },
-  '.cm-folio-quote-bar:not(.cm-folio-quote-bar-first)': { borderTopLeftRadius: '0', borderTopRightRadius: '0' },
-  '.cm-folio-quote-bar:not(.cm-folio-quote-bar-last)': { borderBottomLeftRadius: '0', borderBottomRightRadius: '0' },
+  // A callout is a box over the lines of its quote, from where the quote's
+  // indentation starts.
+  '.cm-folio-callout-box': {
+    background: 'color-mix(in srgb, var(--folio-callout-color) 10%, transparent)',
+    borderLeft: '3px solid var(--folio-callout-color)',
+    borderRadius: 'var(--folio-callout-radius, 0)'
+  },
+  '.cm-folio-quote-bar:not(.cm-folio-quote-first), .cm-folio-callout-box:not(.cm-folio-quote-first)': {
+    borderTopLeftRadius: '0',
+    borderTopRightRadius: '0'
+  },
+  '.cm-folio-quote-bar:not(.cm-folio-quote-last), .cm-folio-callout-box:not(.cm-folio-quote-last)': {
+    borderBottomLeftRadius: '0',
+    borderBottomRightRadius: '0'
+  },
   '.cm-folio-math-block.cm-folio-quoted, .cm-folio-diagram.cm-folio-quoted': { paddingLeft: indent },
   '.cm-folio-bullet, .cm-folio-task': {
     display: 'inline-block',
@@ -958,20 +1001,11 @@ export const theme = EditorView.baseTheme({
     borderBottomLeftRadius: '6px',
     borderBottomRightRadius: '6px'
   },
-  // A callout is a box over the lines of its quote. Its left edge stands
-  // where the quote's indentation starts.
-  '.cm-folio-callout': {
-    '--folio-callout-color': 'var(--folio-callout-info, #2563eb)',
-    '--folio-callout-x':
-      `calc(var(--folio-callout-depth) * 1.5em + (var(--folio-callout-quotes) - 1) * ${quoteIndent})`,
-    backgroundImage: calloutBox
-  },
-  // A divider in a callout keeps its rule over the box, from the text on.
+  '.cm-folio-callout': { '--folio-callout-color': 'var(--folio-callout-info, #2563eb)' },
+  // A divider in a callout draws its rule in the box, from the text on.
   '.cm-folio-callout.cm-folio-divider': {
-    backgroundImage: `${rule}, ${calloutBox}`,
-    backgroundSize: 'calc(100% - var(--folio-callout-x) - 1em) 1px, 100% 100%',
-    backgroundPosition: 'right center, 0 0',
-    backgroundRepeat: 'no-repeat'
+    backgroundSize: 'calc(100% - var(--folio-callout-x) - 1em) 1px',
+    backgroundPosition: 'right center'
   },
   '.cm-folio-callout[data-callout-tone=accent]': {
     '--folio-callout-color': 'var(--folio-callout-accent, #7c3aed)'
@@ -988,12 +1022,10 @@ export const theme = EditorView.baseTheme({
   '.cm-folio-callout[data-callout-tone=neutral]': {
     '--folio-callout-color': 'var(--folio-callout-neutral, #6b7280)'
   },
-  // The background leaves a gap above and below the box, so two callouts
-  // in a row stay apart.
-  '.cm-folio-callout-first, .cm-folio-callout-last': { backgroundRepeat: 'no-repeat' },
-  '.cm-folio-callout-first': { paddingTop: '0.7em', backgroundPosition: '0 0.3em' },
-  '.cm-folio-callout-last': { paddingBottom: '0.7em', backgroundSize: '100% calc(100% - 0.3em)' },
-  '.cm-folio-callout-first.cm-folio-callout-last': { backgroundSize: '100% calc(100% - 0.6em)' },
+  // The box leaves a gap of 0.3em above and below it, so two callouts in a
+  // row stay apart.
+  '.cm-folio-callout-first': { paddingTop: '0.7em' },
+  '.cm-folio-callout-last': { paddingBottom: '0.7em' },
   '.cm-folio-callout-title': { color: 'var(--folio-callout-color)', fontWeight: '600' },
   '.cm-folio-callout-default-title': { marginLeft: '0.4em', userSelect: 'none' },
   '.cm-folio-callout-icon': {

@@ -50,6 +50,8 @@ export interface CoreBlock {
 export interface CoreQuote {
   /** How many list items hold the quote. */
   depth: number;
+  /** The quote is a callout. */
+  callout: boolean;
   first: boolean;
   last: boolean;
 }
@@ -103,9 +105,10 @@ export interface CoreWidget {
   active: boolean;
   /** The callout it is in. */
   callout?: CoreCallout;
-  /** How many list items and quotes hold it. */
+  /** How many list items hold it. */
   depth: number;
-  quotes: number;
+  /** The quotes that hold it, outermost first. */
+  quoted?: CoreQuote[];
 }
 
 /** A heading, for an outline. */

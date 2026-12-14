@@ -22,6 +22,7 @@ import {
   setPeers,
   setReadOnly
 } from './index';
+import { indentAt } from './looks';
 import { checkFinding, fakeChecker } from './test/checker';
 
 initSync({ module: readFileSync(resolve(__dirname, '../wasm/folio_web_bg.wasm')) });
@@ -161,6 +162,20 @@ describe('folio in CodeMirror', () => {
     icon.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
     expect(view.state.selection.main.head).toBe('[!tip'.length);
     expect(view.contentDOM.textContent).toContain('[!tip] Title');
+  });
+
+  it('counts a callout by its own indent in front of the quotes inside it', () => {
+    const quote = (depth: number, callout: boolean) => ({ depth, callout, first: true, last: true });
+    // `> [!warning]` holding `> > inner`: the inner bar stands at the
+    // callout's text, and the inner text one quote further.
+    const inner = [quote(0, true), quote(0, false)];
+    expect(indentAt(0, inner, 1)).toEqual({ depth: 0, quotes: 0, callouts: 1 });
+    expect(indentAt(0, inner)).toEqual({ depth: 0, quotes: 1, callouts: 1 });
+    // A quote around a callout, and a quote in a list item in the callout.
+    const deep = [quote(0, false), quote(0, true), quote(1, false)];
+    expect(indentAt(1, deep, 1)).toEqual({ depth: 0, quotes: 1, callouts: 0 });
+    expect(indentAt(1, deep, 2)).toEqual({ depth: 1, quotes: 1, callouts: 1 });
+    expect(indentAt(1, deep)).toEqual({ depth: 1, quotes: 2, callouts: 1 });
   });
 
   it('writes a callout title from the one its type gives it', () => {
