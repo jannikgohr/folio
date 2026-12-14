@@ -3,6 +3,7 @@
 //! the text. A view applies this to the text it shows. Both views read it
 //! from here, so they cannot disagree on what is hidden.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use folio_markdown::{ConstructKind, ParsedInline, atom};
@@ -101,6 +102,9 @@ pub fn decorate(parsed: &ParsedInline, selection: Option<Range<usize>>) -> Vec<D
             }
         }
     }
+    // A mark over touching units is one stretch, so a view draws its
+    // background and corners once, not around every character.
+    let mut runs: BTreeMap<&str, Range<usize>> = BTreeMap::new();
     for (unit, source) in units.iter().zip(parsed.map.sources()) {
         if source.is_empty()
             || whole.iter().any(|outer| outer.start <= source.start && source.end <= outer.end)
@@ -108,9 +112,17 @@ pub fn decorate(parsed: &ParsedInline, selection: Option<Range<usize>>) -> Vec<D
             continue;
         }
         for name in unit.marks.keys() {
-            out.push(Decoration { range: source.clone(), look: Look::Mark(name.clone()) });
+            match runs.get_mut(name.as_str()) {
+                Some(run) if run.end == source.start => run.end = source.end,
+                _ => {
+                    if let Some(run) = runs.insert(name, source.clone()) {
+                        out.push(Decoration { range: run, look: Look::Mark(name.clone()) });
+                    }
+                }
+            }
         }
     }
+    out.extend(runs.into_iter().map(|(name, range)| Decoration { range, look: Look::Mark(name.to_owned()) }));
     out.sort_by_key(|decoration| (decoration.range.start, decoration.range.end));
     out
 }
@@ -143,18 +155,18 @@ mod tests {
 
     #[test]
     fn markers_hide_away_from_the_selection_and_show_pale_at_it() {
-        let away = looks("a **b** c", None);
+        let away = looks("a **bc** c", None);
         assert_eq!(
             away,
-            [("**", Look::Hidden), ("b", Look::Mark(mark::STRONG.to_owned())), ("**", Look::Hidden)]
+            [("**", Look::Hidden), ("bc", Look::Mark(mark::STRONG.to_owned())), ("**", Look::Hidden)]
         );
-        let at = looks("a **b** c", Some(4..4));
+        let at = looks("a **bc** c", Some(4..4));
         assert_eq!(
             at,
             [
                 ("**", Look::Marker),
-                ("**b**", Look::Span(mark::STRONG.to_owned())),
-                ("b", Look::Mark(mark::STRONG.to_owned())),
+                ("**bc**", Look::Span(mark::STRONG.to_owned())),
+                ("bc", Look::Mark(mark::STRONG.to_owned())),
                 ("**", Look::Marker)
             ]
         );
