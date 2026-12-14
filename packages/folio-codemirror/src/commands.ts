@@ -7,6 +7,7 @@ import { EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { applyAnswer, type FolioCore, switched } from './core';
 import { insertFiles } from './files';
 import type { FolioHost } from './host';
+import { redraw } from './looks';
 import { openLink } from './menus';
 import { type CommandsActions, type CommandsState, focused, type Surface } from './surface';
 
@@ -28,7 +29,8 @@ class Commands {
   update(update: ViewUpdate) {
     // A bar that serves several editors takes the focused one's actions.
     if (update.focusChanged && focused(update.view)) this.shown = '';
-    if (update.docChanged || update.selectionSet || switched(update) || !this.shown) this.draw();
+    const asked = update.transactions.some((tr) => tr.effects.some((effect) => effect.is(redraw)));
+    if (update.docChanged || update.selectionSet || switched(update) || asked || !this.shown) this.draw();
   }
 
   draw() {

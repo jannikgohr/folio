@@ -3,7 +3,16 @@ import { resolve } from 'node:path';
 import { EditorView } from '@codemirror/view';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
-import { applyAnswer, createFolio, type FolioHost, folioState, setPeers, setReadOnly } from './index';
+import {
+  applyAnswer,
+  configure,
+  createFolio,
+  type FolioHost,
+  type FolioOptions,
+  folioState,
+  setPeers,
+  setReadOnly
+} from './index';
 
 initSync({ module: readFileSync(resolve(__dirname, '../wasm/folio_web_bg.wasm')) });
 
@@ -14,9 +23,9 @@ afterEach(() => {
   document.getSelection()?.removeAllRanges();
 });
 
-function open(markdown: string, host: FolioHost = {}) {
+function open(markdown: string, host: FolioHost = {}, options: FolioOptions = {}) {
   const core = new FolioEditor(markdown);
-  const view = new EditorView({ state: folioState(core, { check: true, host }), parent: document.body });
+  const view = new EditorView({ state: folioState(core, { check: true, host, ...options }), parent: document.body });
   views.push(view);
   return { core, view };
 }
@@ -235,6 +244,25 @@ describe('folio in CodeMirror', () => {
     const drawn = Array.from(view.dom.querySelectorAll('.cm-folio-formula, .cm-folio-diagram'));
     expect(drawn.map((element) => element.getAttribute('spellcheck'))).toEqual(['false', 'false']);
     expect(drawn.every((element) => element.classList.contains('cm-placeholder'))).toBe(true);
+  });
+
+  it('switches formulas, diagrams and callouts while the note is open', () => {
+    const host: FolioHost = {
+      renderMath: (source, _display, element) => void (element.textContent = `<${source}>`),
+      renderDiagram: (source, element) => void (element.textContent = `diagram ${source.length}`)
+    };
+    const markdown = 'see $y$\n\n> [!tip] Title\n\n```mermaid\ngraph LR\n```\n\nend\n';
+    const { core, view } = open(markdown, host, { math: false });
+    caret(view, view.state.doc.length);
+    const drawn = () => view.dom.querySelectorAll('.cm-folio-formula, .cm-folio-diagram, .cm-folio-callout-icon').length;
+    expect(view.contentDOM.textContent).toContain('see $y$');
+    expect(drawn()).toBe(2);
+    configure(view, { mermaid: false, callouts: false });
+    expect(drawn()).toBe(0);
+    expect(view.contentDOM.textContent).toContain('[!tip] Title');
+    configure(view, { math: true });
+    expect(view.contentDOM.querySelector('.cm-folio-formula')?.textContent).toBe('<y>');
+    expect(core.markdown()).toBe(markdown);
   });
 
   it('colors code with the tokens of the host', () => {

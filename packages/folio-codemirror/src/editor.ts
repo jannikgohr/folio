@@ -6,12 +6,16 @@
 import type { Extension } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import init, { FolioEditor } from '../wasm/folio_web.js';
-import { applyAnswer } from './core';
-import { type FolioOptions, folioState, setReadOnly } from './index';
+import { applyAnswer, type FolioFeatures } from './core';
+import { configure, type FolioOptions, folioState, setReadOnly } from './index';
 import { type Peer, setPeers } from './presence';
 
 export interface CreateOptions extends FolioOptions {
   parent: HTMLElement;
+  /** Whether `@name` is a mention: on unless set. It is fixed for the
+   *  life of the editor. Every reader and writer of the note has to agree
+   *  on it, `seedUpdate` too: off, `@name` is text. */
+  mentions?: boolean;
   /** The note as Markdown. Leave it out for a replica that gets its
    *  content from another one through `applyUpdate`. */
   markdown?: string;
@@ -37,6 +41,8 @@ export interface Folio {
    *  come in either way. */
   readOnly(): boolean;
   setReadOnly(on: boolean): void;
+  /** Switch features while the note is open. */
+  configure(features: FolioFeatures): void;
   focus(): void;
   destroy(): void;
 }
@@ -52,7 +58,9 @@ export function loadFolio(wasm?: string | URL): Promise<unknown> {
 
 export async function createFolio(options: CreateOptions): Promise<Folio> {
   await loadFolio();
-  const core = options.markdown === undefined ? FolioEditor.replica() : new FolioEditor(options.markdown);
+  const syntax = { mentions: options.mentions };
+  const core =
+    options.markdown === undefined ? FolioEditor.replica(syntax) : new FolioEditor(options.markdown, syntax);
   let remote = false;
   // Some changes leave the view's text as it was, such as ticking a task,
   // so a change is when the document's version moves.
@@ -85,6 +93,7 @@ export async function createFolio(options: CreateOptions): Promise<Folio> {
     setPeers: (peers) => setPeers(view, peers),
     readOnly: () => view.state.readOnly,
     setReadOnly: (on) => setReadOnly(view, on),
+    configure: (features) => configure(view, features),
     focus: () => view.focus(),
     destroy() {
       view.destroy();

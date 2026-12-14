@@ -145,11 +145,28 @@ export interface FolioCore {
   moveText(from: number, to: number, target: number): CoreUpdate;
   readOnly(): boolean;
   setReadOnly(on: boolean): void;
+  configure(features: FolioFeatures): void;
 }
 
 /** The update turned read-only on or off. */
 export function switched(update: ViewUpdate) {
   return update.state.readOnly !== update.startState.readOnly;
+}
+
+
+/** Features a host switches, at the start through `FolioOptions` and
+ *  later through `configure`. Each is on unless set. None of them change
+ *  the note or its Markdown. */
+export interface FolioFeatures {
+  /** Draw formulas and offer the math block. Off, a formula shows its
+   *  source. */
+  math?: boolean;
+  /** Draw Mermaid code blocks and offer the diagram. Off, they are code. */
+  mermaid?: boolean;
+  /** An opening bracket brings its closing one. */
+  autoPair?: boolean;
+  /** A quote that starts with `[!type]` is a callout. Off, it is a quote. */
+  callouts?: boolean;
 }
 
 /** Marks a transaction that carries the core's answer, so it is not sent
