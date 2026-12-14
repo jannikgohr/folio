@@ -79,8 +79,9 @@ pub struct LineInfo {
     pub kind: String,
     /// How many list items hold the block.
     pub depth: u32,
-    /// How many quotes hold the block.
-    pub quotes: u32,
+    /// The quotes that hold the block, outermost first, each with how
+    /// many list items hold it.
+    pub quoted: Vec<(BlockId, u32)>,
     /// The level of a heading.
     pub level: Option<u8>,
     /// The number of an item in an ordered list. `None` for a bullet.
@@ -441,7 +442,7 @@ impl Projection {
         {
             let tree = editor.doc().tree();
             let mut found = Vec::new();
-            walk(&tree.blocks, 0, 0, &[], editor.doc().schema(), &mut found);
+            walk(&tree.blocks, 0, &[], &[], editor.doc().schema(), &mut found);
             assert_eq!(found.len(), self.lines.len(), "a line for every block");
             for ((node, info), line) in found.into_iter().zip(&self.lines) {
                 let shown = self.text_of(editor, &node.id, &info, node.text.clone()).0;
@@ -457,7 +458,7 @@ impl Projection {
     fn lay_out(&mut self, editor: &Editor) -> Option<Change> {
         let tree = editor.doc().tree();
         let mut found = Vec::new();
-        walk(&tree.blocks, 0, 0, &[], editor.doc().schema(), &mut found);
+        walk(&tree.blocks, 0, &[], &[], editor.doc().schema(), &mut found);
         let active = editor.buffer().map(|buffer| buffer.block());
         // The old line each new one keeps, if any.
         let kept: Vec<Option<usize>> = found
@@ -610,7 +611,7 @@ fn locate(starts: &[usize], offset: usize) -> (usize, usize) {
 fn walk<'a>(
     nodes: &'a [Node],
     depth: u32,
-    quotes: u32,
+    quoted: &[(BlockId, u32)],
     heads: &[BlockId],
     schema: &Schema,
     out: &mut Vec<(&'a Node, LineInfo)>,
@@ -640,7 +641,7 @@ fn walk<'a>(
         let line = LineInfo {
             kind: node.kind.clone(),
             depth,
-            quotes,
+            quoted: quoted.to_vec(),
             level,
             number,
             checked,
@@ -655,10 +656,14 @@ fn walk<'a>(
         if text_kind(schema, &node.kind) != TextKind::None || node.children.is_empty() {
             out.push((node, line));
         }
-        let (depth, quotes) = match node.kind.as_str() {
-            kind::LIST_ITEM => (depth + 1, quotes),
-            kind::QUOTE => (depth, quotes + 1),
-            _ => (depth, quotes),
+        let inner;
+        let (depth, quoted) = match node.kind.as_str() {
+            kind::LIST_ITEM => (depth + 1, quoted),
+            kind::QUOTE => {
+                inner = [quoted, &[(node.id.clone(), depth)]].concat();
+                (depth, &inner[..])
+            }
+            _ => (depth, quoted),
         };
         let head =
             node.children.first().filter(|first| node.kind == kind::QUOTE && first.kind == kind::PARAGRAPH);
@@ -666,9 +671,9 @@ fn walk<'a>(
             Some(head) => {
                 let heads: Vec<BlockId> =
                     std::iter::once(head.id.clone()).chain(heads.iter().cloned()).collect();
-                walk(&node.children, depth, quotes, &heads, schema, out);
+                walk(&node.children, depth, quoted, &heads, schema, out);
             }
-            None => walk(&node.children, depth, quotes, heads, schema, out),
+            None => walk(&node.children, depth, quoted, heads, schema, out),
         }
     }
 }
@@ -827,7 +832,7 @@ mod tests {
         assert_eq!(infos[0].level, Some(1));
         assert_eq!((infos[1].depth, infos[2].depth), (0, 1));
         assert_eq!((infos[3].number, infos[4].number), (Some(1), Some(2)));
-        assert_eq!((infos[5].quotes, infos[5].checked), (1, Some(true)));
+        assert_eq!((infos[5].quoted.len(), infos[5].checked), (1, Some(true)));
     }
 
     #[test]
