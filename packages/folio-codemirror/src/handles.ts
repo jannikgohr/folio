@@ -68,8 +68,11 @@ class Handles {
     if (block?.from === this.block?.from && block?.to === this.block?.to) return;
     this.block = block;
     if (!block) return this.handle.remove();
+    const doc = this.view.state.doc;
     this.view.requestMeasure({
       read: (view) => {
+        // The block's place is that of the text when the mouse moved.
+        if (view.state.doc !== doc) return undefined;
         const start = view.coordsAtPos(block.from, 1) ?? view.coordsAtPos(block.from, -1);
         const frame = view.dom.getBoundingClientRect();
         const line = view.lineBlockAt(block.from);
