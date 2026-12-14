@@ -661,7 +661,13 @@ function decorations(
         const x = indentCss(indentAt(block.depth, block.quoted, level));
         return [{ level, x, first, last, tone: box ? block.callout?.tone : undefined }];
       });
-      if (levels.length > 0) bars.push({ from: block.from, to: block.to, levels });
+      // Each quote's `>` stands in its indentation, between its bar and
+      // where the next one starts, so the text stays where it is.
+      const signs = (block.quoted ?? []).slice(0, block.markers).map((_, level) => ({
+        x: indentCss(indentAt(block.depth, block.quoted, level)),
+        end: indentCss(indentAt(block.depth, block.quoted, level + 1))
+      }));
+      if (levels.length > 0) bars.push({ from: block.from, to: block.to, levels, signs });
       highlight(view, block, host, ranges);
       if (tools && block.kind === 'code_block') {
         const widget = tools(block.info?.trim().split(/\s/)[0] ?? '', view.state.readOnly);
@@ -786,11 +792,13 @@ export function looks(
 
 /** A line in a quote, with each quote over it that draws a bar, or a box
  *  in the callout's `tone`: `level` counts the quotes around the quote,
- *  and `x` is where it starts, in CSS. */
+ *  and `x` is where it starts, in CSS. `signs` are the quotes whose `>`
+ *  its lines show at the caret, from `x` to where the next level starts. */
 type QuotedLine = {
   from: number;
   to: number;
   levels: { level: number; x: string; first: boolean; last: boolean; tone?: string }[];
+  signs: { x: string; end: string }[];
 };
 
 /** One quote's bar or callout box over its lines, from where it starts to
@@ -844,6 +852,63 @@ class QuoteMark implements LayerMarker {
   }
 }
 
+/** A quote's `>` in front of a line at the caret, pale like the other
+ *  markers. It stands in the layer, not the text, so the caret skips it. */
+class QuoteSign implements LayerMarker {
+  constructor(
+    readonly left: number,
+    readonly top: number,
+    readonly height: number,
+    readonly font: string,
+    readonly x: string,
+    readonly end: string
+  ) {}
+  eq(other: QuoteSign) {
+    return (
+      other.left === this.left &&
+      other.top === this.top &&
+      other.height === this.height &&
+      other.font === this.font &&
+      other.x === this.x &&
+      other.end === this.end
+    );
+  }
+  draw() {
+    const element = document.createElement('div');
+    element.className = 'cm-folio-quote-sign cm-folio-marker';
+    element.textContent = '>';
+    this.update(element);
+    return element;
+  }
+  update(element: HTMLElement) {
+    element.style.fontSize = this.font;
+    element.style.left = `calc(${this.left}px + (${this.x} + ${barWidth} + ${this.end}) / 2)`;
+    element.style.top = `${this.top}px`;
+    element.style.height = element.style.lineHeight = `${this.height}px`;
+    return true;
+  }
+}
+
+/** The `>` of each quote in front of every line of a block at the caret,
+ *  centered on the line's first row of text. */
+function quoteSigns(view: EditorView, lines: QuotedLine[], left: number, font: string) {
+  const scroller = view.scrollDOM.getBoundingClientRect();
+  const { doc } = view.state;
+  const signs: QuoteSign[] = [];
+  for (const line of lines) {
+    if (line.signs.length === 0) continue;
+    for (let number = doc.lineAt(line.from).number; number <= doc.lineAt(line.to).number; number++) {
+      const coords = view.coordsAtPos(doc.line(number).from, 1);
+      if (!coords) continue;
+      const top = coords.top - scroller.top + view.scrollDOM.scrollTop;
+      for (const { x, end } of line.signs) {
+        signs.push(new QuoteSign(left, top, coords.bottom - coords.top, font, x, end));
+      }
+    }
+  }
+  return signs;
+}
+
 /** The bars and callout boxes of the quotes over the visible lines. A
  *  quote's lines join in one, so it reads as one over wrapped lines and
  *  widgets. */
@@ -880,13 +945,16 @@ function quoteBars(view: EditorView, lines: QuotedLine[]) {
     }
   }
   for (const level of [...open.keys()]) close(level, false);
-  // Inner quotes draw over the callout box around them.
-  return markers.sort((a, b) => a.level - b.level).map(({ mark }) => mark);
+  // Inner quotes draw over the callout box around them, and the signs over
+  // them all.
+  const sorted: LayerMarker[] = markers.sort((a, b) => a.level - b.level).map(({ mark }) => mark);
+  return sorted.concat(quoteSigns(view, lines, left, style.fontSize));
 }
 
 const quoteIndent = 'var(--folio-quote-indent, 1em)';
 const calloutIndent = `var(--folio-callout-indent, ${quoteIndent})`;
 const barInset = 'var(--folio-quote-bar-inset, 0.25em)';
+const barWidth = 'var(--folio-quote-bar-width, 3px)';
 /** How far list items and quotes indent a block, which `indentAt` sets. */
 export const indent = 'var(--folio-indent, 0px)';
 const boxed = '.cm-folio-code_block, .cm-folio-block.cm-folio-math';
@@ -935,10 +1003,11 @@ export const theme = EditorView.baseTheme({
   // A quote's bar stands where its indentation starts. Over a stretch of
   // the quote that goes on out of view, it has no rounded end.
   '.cm-folio-quote-bar': {
-    width: 'var(--folio-quote-bar-width, 3px)',
+    width: barWidth,
     borderRadius: 'var(--folio-quote-bar-radius, calc(var(--folio-quote-bar-width, 3px) / 2))',
     background: 'var(--folio-quote-bar-color, color-mix(in srgb, currentColor 30%, transparent))'
   },
+  '.cm-folio-quote-sign': { transform: 'translateX(-50%) scale(0.8)', pointerEvents: 'none' },
   // A callout is a box over the lines of its quote, from where the quote's
   // indentation starts.
   '.cm-folio-callout-box': {
