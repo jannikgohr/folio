@@ -466,8 +466,6 @@ export function menus(
       ])
     ),
     keymap.of([
-      { key: 'Mod-k', run: openLink },
-      { key: 'Mod-f', run: openFind },
       {
         key: 'Escape',
         run: (view) => {

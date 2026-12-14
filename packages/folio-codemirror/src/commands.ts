@@ -8,11 +8,11 @@ import { applyAnswer, type FolioCore, switched } from './core';
 import { insertFiles } from './files';
 import type { FolioHost } from './host';
 import { redraw } from './looks';
-import { openLink } from './menus';
+import { openFind, openLink } from './menus';
 import { type CommandsActions, type CommandsState, focused, type Surface } from './surface';
 
-/** The keys of undo, redo and the marks, which `hostKeys` leaves to the
- *  host, and the core commands they run. */
+/** The keys of undo, redo and the marks, and the core commands they run.
+ *  They work in a table cell's editor too. */
 export const editKeys = [
   ['Mod-z', 'undo'],
   ['Mod-y', 'redo'],
@@ -23,9 +23,24 @@ export const editKeys = [
   ['Mod-Shift-x', 'strike']
 ] as const;
 
+/** The other keys Folio binds outside a menu, and the names `runCore`
+ *  takes for what they do. With `hostKeys` Folio leaves these and
+ *  `editKeys` to the host. */
+export const fixedKeys = [
+  ['Mod-Enter', 'exit'],
+  ['Mod-Shift-Enter', 'open_above'],
+  ['Mod-ArrowUp', 'move_up'],
+  ['Mod-ArrowDown', 'move_down'],
+  ['Mod-k', 'link'],
+  ['Mod-f', 'find']
+] as const;
+
 /** Run a command or a toolbar button of the core by its name and show
- *  the answer. Answers whether the note or the selection changed. */
+ *  the answer, or open the link popover or the find bar. Answers whether
+ *  the note or the selection changed, or the surface opened. */
 export function runCore(view: EditorView, core: FolioCore, name: string): boolean {
+  if (name === 'link') return openLink(view);
+  if (name === 'find') return openFind(view);
   const version = core.version();
   const { anchor, head } = view.state.selection.main;
   const update = core.run(name);

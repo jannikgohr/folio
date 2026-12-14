@@ -9,7 +9,9 @@ import {
   createFolio,
   type FolioHost,
   type FolioOptions,
+  type FindState,
   folioState,
+  type LinkState,
   setPeers,
   setReadOnly
 } from './index';
@@ -46,11 +48,42 @@ function caret(view: EditorView, at: number) {
 }
 
 /** Press a key with Ctrl, which is Mod off a Mac. */
-function pressMod(view: EditorView, key: string) {
-  const event = new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true });
+function pressMod(view: EditorView, key: string, shiftKey = false) {
+  const event = new KeyboardEvent('keydown', { key, ctrlKey: true, shiftKey, bubbles: true, cancelable: true });
   view.contentDOM.dispatchEvent(event);
   return event;
 }
+
+/** The keys Folio binds that `hostKeys` leaves to the host, as `pressMod`
+ *  takes them. */
+const leftToHost = [
+  ['z'],
+  ['y'],
+  ['z', true],
+  ['b'],
+  ['i'],
+  ['e'],
+  ['x', true],
+  ['Enter'],
+  ['Enter', true],
+  ['ArrowUp'],
+  ['ArrowDown'],
+  ['k'],
+  ['f']
+] as const;
+
+/** A surface that keeps what it was last shown. */
+function recorder<State>() {
+  return {
+    state: null as State | null,
+    update(state: State | null) {
+      this.state = state;
+    }
+  };
+}
+
+/** Wait until the view drew what it measured, such as an opened popover. */
+const measured = (view: EditorView) => new Promise<void>((resolve) => view.requestMeasure({ read() {}, write: resolve }));
 
 describe('folio in CodeMirror', () => {
   it('passes plain typing through and adds what the core adds', () => {
@@ -451,24 +484,57 @@ describe('folio in CodeMirror', () => {
     folio.destroy();
   });
 
-  it('leaves the keys of undo and the marks to the host, and keeps them from the browser', async () => {
-    const plain = await createFolio({ parent: document.body, markdown: 'one' });
+  it('leaves its keys to the host, and keeps them from the browser', async () => {
+    const link = recorder<LinkState>();
+    const find = recorder<FindState>();
+    const plain = await createFolio({ parent: document.body, markdown: 'one\n\ntwo', surfaces: { find } });
     plain.view.dispatch({ selection: { anchor: 0, head: 3 } });
     pressMod(plain.view, 'b');
-    expect(plain.markdown()).toBe('**one**\n');
+    pressMod(plain.view, 'ArrowDown');
+    expect(plain.markdown()).toBe('two\n\n**one**\n');
+    pressMod(plain.view, 'f');
+    expect(find.state).not.toBeNull();
     plain.destroy();
+    find.state = null;
 
     const host: string[] = [];
     const folio = await createFolio({
       parent: document.body,
-      markdown: 'one',
+      markdown: 'one\n\ntwo',
       hostKeys: true,
+      surfaces: { link, find },
       extensions: keymap.of([{ key: 'Mod-i', run: () => host.push('em') > 0 }])
     });
-    folio.view.dispatch({ selection: { anchor: 0, head: 3 } });
-    for (const key of ['b', 'z', 'y', 'e', 'i']) expect(pressMod(folio.view, key).defaultPrevented).toBe(true);
-    expect(folio.markdown()).toBe('one\n');
+    const two = folio.view.state.doc.toString().indexOf('two');
+    folio.view.dispatch({ selection: { anchor: two, head: two + 3 } });
+    for (const [key, shift] of leftToHost) {
+      expect(pressMod(folio.view, key, shift).defaultPrevented, `Mod-${shift ? 'Shift-' : ''}${key}`).toBe(true);
+    }
+    await measured(folio.view);
+    expect(folio.markdown()).toBe('one\n\ntwo\n');
+    expect(folio.view.state.selection.main).toMatchObject({ anchor: two, head: two + 3 });
+    expect(link.state).toBeNull();
+    expect(find.state).toBeNull();
     expect(host).toEqual(['em']);
+    folio.destroy();
+  });
+
+  it('opens the link popover and the find bar by name', async () => {
+    const link = recorder<LinkState>();
+    const find = recorder<FindState>();
+    const folio = await createFolio({
+      parent: document.body,
+      markdown: 'one two',
+      hostKeys: true,
+      surfaces: { link, find }
+    });
+    folio.view.dispatch({ selection: { anchor: 4, head: 7 } });
+    expect(folio.run('link')).toBe(true);
+    await measured(folio.view);
+    expect(link.state).toMatchObject({ href: '', existing: false });
+    expect(folio.run('find')).toBe(true);
+    expect(find.state).toMatchObject({ query: 'two' });
+    expect(folio.markdown()).toBe('one two\n');
     folio.destroy();
   });
 
