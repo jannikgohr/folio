@@ -214,7 +214,7 @@ The editor's API, in `folio-codemirror`:
 - Focus at the start and at the end of the note. A click below the last block puts the caret at the end (done: `Folio.focus('start' | 'end')`)
 - A placeholder in an empty note (done: `placeholder`, shown while the note is one empty paragraph)
 - Undo that survives the webview unloading a hidden window. mindstream snapshots prosemirror-history for that. Folio's undo lives in the Wasm core and goes with it. Either the core writes and reads its undo stack, or that is dropped
-- Options to turn off math, Mermaid, auto-pairing and callouts: done. They are on `FolioOptions` and switch while a note is open through `Folio.configure`. Each changes only drawing and typing, never the note's Markdown. Block handles on a phone have no option yet. The browser's spell check is on or off by a setting in the browser build. In the apps it is always off, along with autocorrect, since mindstream's own checkers do that work
+- Options to turn off math, Mermaid, auto-pairing and callouts: done. They are on `FolioOptions` and switch while a note is open through `Folio.configure`. Each changes only drawing and typing, never the note's Markdown. Block handles on a phone have no option yet. The browser's spell check is on or off by a setting in the browser build (`spellcheck`, fixed when the editor is made). In the apps it is always off, along with autocorrect, since mindstream's own checkers do that work
 - `imageUrl` is synchronous, but mindstream resolves `asset:mindstream/<id>` to a blob URL asynchronously and again after a sync brought the file. A cache in the host and the `redraw` effect cover the main view. Cells of a table that do not have the caret keep what they drew and do not redraw yet
 - Files: mindstream tells pictures by their extension where the type is missing, and takes files dropped on the pane around the text. Folio looks at the type only and takes drops on its own view
 - A slash item for a picture, with the file picker the toolbar's `image` has. A Mermaid item can be Markdown from the host
@@ -222,7 +222,7 @@ The editor's API, in `folio-codemirror`:
 Links, mentions and checkers:
 
 - A host hook for the look of a link by its address: the text it shows, a class, an icon and attributes. mindstream shows a note link as `[[current title]]` with the note's id, a mark for a note in the trash or gone, and the user's own mentions in another style. A setting opens a note link on a plain click, where Folio asks for Ctrl or Cmd
-- Text checkers in the web view. The core has diagnostics with fixes, `folio-web` does not hand them out. mindstream gives segments of prose with U+FFFC for what is not text, takes findings late and in parts, underlines them and opens a menu with fixes on a right click. The LanguageTool plugin is one such checker
+- Text checkers in the web view (done: `host.check`, `host.diagnosticMenu`, `Folio.recheck`, `uncheckedLinks` and `spellcheck`). Segments go to the host in offsets of their own, since prose and the view's text don't line up: hidden markers, atoms shown as their source. All offset mapping is in `folio-web`, and findings follow edits through the core's sticky positions, not through mapping in TypeScript. The kinds map onto `Severity`: spelling is Error, grammar Warning, style Hint. A check covers every block with prose on open, then only blocks whose text changed since their last whole check, so the first check of a long note goes to the checkers in one piece
 
 On the mindstream side:
 

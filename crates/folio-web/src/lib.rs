@@ -17,6 +17,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
+mod checks;
+
 /// A change to the view's text, in UTF-16 code units.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TextChange {
@@ -230,6 +232,25 @@ impl SyntaxOptions {
     }
 }
 
+/// What an editor is made with, fixed for its life.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OpenOptions {
+    pub mentions: Option<bool>,
+    /// Links whose address starts with one of these hold no prose for a
+    /// checker, like a link to a note.
+    /// An `Option`, since JavaScript passes a field left unset as
+    /// `undefined`, which is no list.
+    pub unchecked_links: Option<Vec<String>>,
+}
+
+impl OpenOptions {
+    fn open(self, session: impl FnOnce(Syntax) -> Session) -> Session {
+        let unchecked = self.unchecked_links.unwrap_or_default();
+        session(note_syntax(self.mentions.unwrap_or(true))).with_unchecked_links(unchecked)
+    }
+}
+
 /// Features a host switches while a note is open. What is not set stays
 /// as it is. None of them change the document or its Markdown.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -254,6 +275,9 @@ pub struct Session {
     read_only: bool,
     math: bool,
     mermaid: bool,
+    /// Links whose address starts with one of these hold no prose.
+    unchecked_links: Vec<String>,
+    checks: checks::Checks,
 }
 
 impl Session {
@@ -273,7 +297,20 @@ impl Session {
 
     fn with_editor(editor: Editor) -> Self {
         let projection = Projection::new(&editor, Unit::Utf16);
-        Session { editor, projection, read_only: false, math: true, mermaid: true }
+        Session {
+            editor,
+            projection,
+            read_only: false,
+            math: true,
+            mermaid: true,
+            unchecked_links: Vec::new(),
+            checks: Default::default(),
+        }
+    }
+
+    pub fn with_unchecked_links(mut self, prefixes: Vec<String>) -> Self {
+        self.unchecked_links = prefixes;
+        self
     }
 
     pub fn read_only(&self) -> bool {
@@ -537,6 +574,7 @@ impl Session {
                 });
             }
         }
+        view.decorations.extend(self.diagnostic_looks(from, to));
         view.decorations.sort_by_key(|decoration| (decoration.from, decoration.to));
         view
     }
@@ -1035,16 +1073,51 @@ impl FolioEditor {
     #[wasm_bindgen(constructor)]
     pub fn new(
         markdown: &str,
-        #[wasm_bindgen(unchecked_optional_param_type = "{ mentions?: boolean }")] options: JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "{ mentions?: boolean; uncheckedLinks?: string[] }")]
+        options: JsValue,
     ) -> Result<FolioEditor, JsError> {
-        Ok(FolioEditor(Session::open_with(markdown, options_from::<SyntaxOptions>(options)?.syntax())))
+        let options = options_from::<OpenOptions>(options)?;
+        Ok(FolioEditor(options.open(|syntax| Session::open_with(markdown, syntax))))
     }
 
     /// An empty replica that takes its content from another one.
     pub fn replica(
-        #[wasm_bindgen(unchecked_optional_param_type = "{ mentions?: boolean }")] options: JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "{ mentions?: boolean; uncheckedLinks?: string[] }")]
+        options: JsValue,
     ) -> Result<FolioEditor, JsError> {
-        Ok(FolioEditor(Session::replica(options_from::<SyntaxOptions>(options)?.syntax())))
+        Ok(FolioEditor(options_from::<OpenOptions>(options)?.open(Session::replica)))
+    }
+
+    /// Start a check of the prose that changed since its last whole check,
+    /// in place of one still running. See `checks.rs`.
+    #[wasm_bindgen(js_name = checkSegments)]
+    pub fn check_segments(&mut self) -> Result<JsValue, JsError> {
+        js(Ok(self.0.check_segments()))
+    }
+
+    /// Take in what the checkers of `run` found so far, or all of it with
+    /// `done`. Answers whether `run` is still the current check.
+    #[wasm_bindgen(js_name = setDiagnostics)]
+    pub fn set_diagnostics(&mut self, run: u32, findings: JsValue, done: bool) -> Result<bool, JsError> {
+        let findings =
+            serde_wasm_bindgen::from_value(findings).map_err(|error| JsError::new(&error.to_string()))?;
+        Ok(self.0.set_diagnostics(run, findings, done))
+    }
+
+    /// Check all the prose again with the next check.
+    #[wasm_bindgen(js_name = forgetChecked)]
+    pub fn forget_checked(&mut self) {
+        self.0.forget_checked();
+    }
+
+    #[wasm_bindgen(js_name = diagnosticAt)]
+    pub fn diagnostic_at(&self, at: usize) -> Result<JsValue, JsError> {
+        js(Ok(self.0.diagnostic_at(at)))
+    }
+
+    #[wasm_bindgen(js_name = applyFix)]
+    pub fn apply_fix(&mut self, from: usize, to: usize, replacement: &str) -> Result<JsValue, JsError> {
+        js(self.0.apply_fix(from, to, replacement))
     }
 
     /// Switch features, see [`Features`]. The view draws everything again

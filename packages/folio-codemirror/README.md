@@ -60,6 +60,18 @@ Every member of `FolioHost` is optional.
 | `presence(selection)` | The user's selection changed, as bytes for peers | Nothing |
 | `loadTable(index)` | How the user laid out the note's table at `index`, counted from 0, the last time the note was open | Tables start with the editor's sizing |
 | `saveTable(index, layout)` | Keep a table's column widths and whether it fits the text width, or forget them with `undefined` | Layouts last as long as the editor |
+| `check(segments, signal, onPartial)` | Check the prose of the note, see below | Nothing is checked |
+| `diagnosticMenu(diagnostic, event, { word, apply })` | Open a menu for the finding the user right-clicked | The browser's menu |
+
+## Checkers
+
+`check` gets one segment per block of prose, table cells and headings included. Each segment's `text` has one U+FFFC for each run of what isn't prose: inline code, math, wikilinks, mentions and the text of links whose address starts with one of `uncheckedLinks` on `createFolio`, such as `['mindstream://']`. Code blocks are left out. A link's address is no part of its text. `from` and `to` are offsets in UTF-16 units that place a segment among those of one check, one unit apart. They aren't places in the note. Findings use the same offsets: `{ from, to, kind, message, replacements, source }`, where `kind` is `spelling`, `grammar` or `style`.
+
+The editor checks every block on open, then only blocks whose text changed, 400 ms after the last change, from this user or a peer. A newer check aborts `signal` and its answers are dropped. `onPartial` takes everything found so far: a segment takes those findings once some of them are in it, and the promise's answer replaces every segment's. Until a block is checked again, its findings stay on the text they are about while the user edits, and a finding whose text changed goes. `folio.recheck()` checks every block again, as when the languages or the dictionary changed. To turn checking off, answer `[]` and call it.
+
+Findings are underlined as `.cm-folio-diagnostic` with `.cm-folio-diagnostic-spelling`, `-grammar` or `-style`, colored by `--folio-diagnostic-spelling`, `--folio-diagnostic-grammar` and `--folio-diagnostic-style`. `diagnosticMenu` gets the finding with `from` and `to` in the view's text and `word`, its text without Markdown markers. `apply(replacement)` takes any text, also one not in `replacements`, as one undo step. It does nothing while read-only or once the finding has moved or gone, so close the menu on edits.
+
+`spellcheck: true` lets the browser's own spell check run on prose, for a host without checkers of its own. Code, math and the markers around the caret keep it off. It is fixed for the editor's life.
 
 ## Menus and bars
 

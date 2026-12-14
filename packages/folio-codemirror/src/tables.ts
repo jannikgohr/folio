@@ -5,7 +5,15 @@
  * core, like the main editor does, and the main editor applies the core's
  * answer. The other cells are drawn from the core's view model.
  */
-import { Annotation, Compartment, EditorState, Prec, type Transaction, type TransactionSpec } from '@codemirror/state';
+import {
+  Annotation,
+  Compartment,
+  EditorState,
+  Prec,
+  type StateEffect,
+  type Transaction,
+  type TransactionSpec
+} from '@codemirror/state';
 import { EditorView, keymap, WidgetType } from '@codemirror/view';
 import { editKeys, fixedKeys } from './commands';
 import {
@@ -18,7 +26,7 @@ import {
 } from './core';
 import type { FolioHost } from './host';
 import { icon, tableIcons } from './icons';
-import { looks, paintCallout, theme, uncheck, unchecked } from './looks';
+import { looks, paintCallout, redraw, spellcheck, theme, uncheck, unchecked } from './looks';
 import { clip, prepare, release, reshape, resize, reveal, type TableSizing, type TableWidth } from './sizing';
 import { type FolioSurfaces, subViews, type TableMenuActions } from './surface';
 
@@ -48,6 +56,8 @@ export interface TableContext {
   passKey(main: EditorView, key: string): boolean;
   /** Undo, redo and the marks are the host's. */
   hostKeys: boolean;
+  /** The browser checks the spelling of prose. */
+  spellcheck: boolean;
 }
 
 /** The cells of the table at `from..to` of the view's text. */
@@ -313,6 +323,24 @@ export class TableWidget extends WidgetType {
   }
 }
 
+/** The place in the view's text of a press inside a table, or
+ *  `undefined` outside of one. */
+export function cellPlaceAt(view: EditorView, event: MouseEvent): number | undefined {
+  const element = (event.target as Element | null)?.closest?.<HTMLTableCellElement>('.cm-folio-cell');
+  const wrap = element?.closest<HTMLElement>('.cm-folio-table-wrap');
+  const state = wrap && mounted.get(wrap);
+  if (!element || !wrap || !state) return undefined;
+  const row = (element.parentElement as HTMLTableRowElement).rowIndex;
+  const cell = state.widget.cells.find((cell) => cell.row === row && cell.column === element.cellIndex);
+  if (!cell) return undefined;
+  if (cell.active && state.editor) {
+    const at = state.editor.view.posAtCoords({ x: event.clientX, y: event.clientY });
+    return at === null ? undefined : state.editor.base() + at;
+  }
+  const offset = offsetAt(event, element);
+  return offset === undefined ? undefined : view.posAtDOM(wrap) + cell.start + Math.min(offset, cell.text.length);
+}
+
 /** The offset in a cell's text of a press, through the spans that carry
  *  where their text starts. A press on a formula or a picture lands on
  *  the side of it nearer to the press. */
@@ -358,6 +386,9 @@ function drawCell(cell: TableCell, host: Required<FolioHost>): Node[] {
     for (let at = decoration.from; at < decoration.to; at++) {
       if (decoration.look === 'hidden') hidden[at] = true;
       else if (decoration.look === 'marker') classes[at].push('cm-folio-marker');
+      else if (decoration.look === 'diagnostic') {
+        classes[at].push('cm-folio-diagnostic', `cm-folio-diagnostic-${decoration.value}`);
+      }
       else if (decoration.look !== 'replaced') classes[at].push(`cm-folio-${decoration.look}-${decoration.value}`);
     }
     if (decoration.look === 'replaced') replaced.set(decoration.from, decoration);
@@ -425,6 +456,8 @@ class CellEditor {
   /** The cell is handing a change to the main editor, which must not
    *  destroy it in the middle of that. */
   forwarding = false;
+  /** The looks of the cell when it was last brought up to date. */
+  drawn = '';
 
   constructor(
     readonly main: EditorView,
@@ -464,6 +497,7 @@ class CellEditor {
             }
           }),
           looks(core, host, () => this.base()),
+          context.spellcheck ? spellcheck : [],
           EditorView.lineWrapping,
           theme
         ]
@@ -568,8 +602,16 @@ class CellEditor {
     const moved =
       selection && (state.selection.main.anchor !== selection.anchor || state.selection.main.head !== selection.head);
     const readOnly = this.main.state.readOnly;
-    const effects = state.readOnly === readOnly ? undefined : cellMode.reconfigure(EditorState.readOnly.of(readOnly));
-    if (changes || moved || effects) {
+    const effects: StateEffect<unknown>[] = [];
+    if (state.readOnly !== readOnly) effects.push(cellMode.reconfigure(EditorState.readOnly.of(readOnly)));
+    // The looks come from the core, which may change them without an edit,
+    // as when the host's checkers find something.
+    const drawn = JSON.stringify(this.cell.decorations);
+    if (drawn !== this.drawn) {
+      this.drawn = drawn;
+      effects.push(redraw.of(null));
+    }
+    if (changes || moved || effects.length > 0) {
       this.view.dispatch({ changes, selection, effects, annotations: fromMain.of(true) });
     }
     if (focus && !this.view.hasFocus) this.view.focus();

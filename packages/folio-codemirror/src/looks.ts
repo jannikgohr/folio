@@ -340,8 +340,23 @@ export function uncheck(element: HTMLElement) {
   element.setAttribute('spellcheck', 'false');
 }
 
+/** The browser's own spellcheck on prose. Code, math and markers, which
+ *  show the address of a link, turn it off for themselves. */
+export const spellcheck = EditorView.contentAttributes.of({ spellcheck: 'true' });
+
 const hidden = Decoration.replace({});
-const marker = Decoration.mark({ class: 'cm-folio-marker' });
+const marker = Decoration.mark({ class: 'cm-folio-marker', attributes: { spellcheck: 'false' } });
+const findings = new Map<string, Decoration>();
+
+/** The underline of a finding of the host's checkers, by its kind. */
+function finding(kind: string) {
+  let decoration = findings.get(kind);
+  if (!decoration) {
+    decoration = Decoration.mark({ class: `cm-folio-diagnostic cm-folio-diagnostic-${kind}` });
+    findings.set(kind, decoration);
+  }
+  return decoration;
+}
 const codeSpan = Decoration.mark({ class: 'cm-folio-code-span' });
 
 /** Puts `replacement` over `from..to`. A plugin may not replace a line
@@ -522,6 +537,9 @@ function decorations(
         case 'marker':
           ranges.push(marker.range(decoration.from, decoration.to));
           break;
+        case 'diagnostic':
+          ranges.push(finding(decoration.value ?? '').range(decoration.from, decoration.to));
+          break;
         // Code at the caret draws its backticks inside its chip.
         case 'span':
           if (decoration.value === 'code') ranges.push(codeSpan.range(decoration.from, decoration.to));
@@ -599,6 +617,18 @@ export const theme = EditorView.baseTheme({
   '.cm-folio-mark-strong': { fontWeight: '700' },
   '.cm-folio-mark-em': { fontStyle: 'italic' },
   '.cm-folio-mark-strike': { textDecoration: 'line-through' },
+  '.cm-folio-diagnostic': {
+    textDecorationLine: 'underline',
+    textDecorationStyle: 'wavy',
+    textDecorationSkipInk: 'none',
+    textUnderlineOffset: '0.2em'
+  },
+  '.cm-folio-diagnostic-spelling': { textDecorationColor: 'var(--folio-diagnostic-spelling, #e5484d)' },
+  '.cm-folio-diagnostic-grammar': { textDecorationColor: 'var(--folio-diagnostic-grammar, #3e63dd)' },
+  '.cm-folio-diagnostic-style': {
+    textDecorationStyle: 'dotted',
+    textDecorationColor: 'var(--folio-diagnostic-style, #8d8d8d)'
+  },
   '.cm-folio-mark-code, .cm-folio-code-span, .cm-folio-atom-math': {
     fontFamily: 'var(--folio-mono, ui-monospace, monospace)',
     fontSize: '0.9em',

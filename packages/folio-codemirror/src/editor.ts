@@ -10,6 +10,7 @@ import { runCore } from './commands';
 import { applyAnswer, type CoreHeading, type FolioFeatures } from './core';
 import { configure, type FolioOptions, focusAt, folioState, setReadOnly } from './index';
 import { type Peer, setPeers } from './presence';
+import { recheck } from './checks';
 
 export interface CreateOptions extends FolioOptions {
   parent: HTMLElement;
@@ -17,6 +18,10 @@ export interface CreateOptions extends FolioOptions {
    *  life of the editor. Every reader and writer of the note has to agree
    *  on it, `seedUpdate` too: off, `@name` is text. */
   mentions?: boolean;
+  /** Links whose address starts with one of these hold no prose for
+   *  `host.check`, like links to notes or people. Fixed for the life of
+   *  the editor. */
+  uncheckedLinks?: string[];
   /** The note as Markdown. Leave it out for a replica that gets its
    *  content from another one through `applyUpdate`. */
   markdown?: string;
@@ -56,6 +61,10 @@ export interface Folio {
    *  `strong`. Answers whether the note or the selection changed, so
    *  false while read-only. */
   run(command: string): boolean;
+  /** Check all of the note again with `host.check`, as when the
+   *  languages or the dictionary changed. To turn checking off, have it
+   *  answer nothing and call this. */
+  recheck(): void;
   /** Focus the editor, with the caret where it was or at the start or
    *  end of the note. */
   focus(at?: 'start' | 'end'): void;
@@ -80,7 +89,7 @@ export function loadFolio(wasm?: string | URL): Promise<unknown> {
 
 export async function createFolio(options: CreateOptions): Promise<Folio> {
   await loadFolio();
-  const syntax = { mentions: options.mentions };
+  const syntax = { mentions: options.mentions, uncheckedLinks: options.uncheckedLinks };
   const core =
     options.markdown === undefined ? FolioEditor.replica(syntax) : new FolioEditor(options.markdown, syntax);
   let remote = false;
@@ -119,6 +128,7 @@ export async function createFolio(options: CreateOptions): Promise<Folio> {
     replaceMarkdown: (markdown) => applyAnswer(view, core.replaceMarkdown(markdown), false),
     insertMarkdown: (markdown) => applyAnswer(view, core.paste(markdown)),
     run: (command) => runCore(view, core, command),
+    recheck: () => recheck(view),
     focus(at) {
       if (at === undefined) view.focus();
       else focusAt(view, core, at === 'start' ? 0 : view.state.doc.length);

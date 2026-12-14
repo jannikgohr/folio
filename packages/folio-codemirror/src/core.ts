@@ -7,6 +7,7 @@
  */
 import { Annotation, EditorState, StateEffect, type TransactionSpec } from '@codemirror/state';
 import type { EditorView, ViewUpdate } from '@codemirror/view';
+import type { CheckFinding, CheckSegment, FoundDiagnostic } from './host';
 
 export interface CoreChange {
   from: number;
@@ -59,9 +60,19 @@ export interface CoreCallout {
 export interface CoreDecoration {
   from: number;
   to: number;
-  look: 'hidden' | 'replaced' | 'marker' | 'span' | 'mark' | 'atom' | 'icon' | 'title' | 'default-title';
+  look:
+    | 'hidden'
+    | 'replaced'
+    | 'marker'
+    | 'span'
+    | 'mark'
+    | 'atom'
+    | 'icon'
+    | 'title'
+    | 'default-title'
+    | 'diagnostic';
   /** The replacement text, the mark's name for `span` and `mark`, the
-   *  atom's kind, a callout's
+   *  atom's kind, a finding's kind, a callout's
    *  icon by its Lucide name or the title a callout without one shows. */
   value?: string;
   /** An atom's attributes, such as an image's `src` or a formula's
@@ -115,6 +126,12 @@ export interface CoreFindOptions {
   preserveCase?: boolean;
 }
 
+/** The segments of one check, see `checks.ts`. */
+export interface CoreCheckRun {
+  run: number;
+  segments: CheckSegment[];
+}
+
 /** What this package calls on `FolioEditor` from `folio-web`. */
 export interface FolioCore {
   text(): string;
@@ -159,11 +176,17 @@ export interface FolioCore {
   setReadOnly(on: boolean): void;
   configure(features: FolioFeatures): void;
   version(): number;
+  checkSegments(): CoreCheckRun;
+  setDiagnostics(run: number, findings: CheckFinding[], done: boolean): boolean;
+  forgetChecked(): void;
+  diagnosticAt(at: number): FoundDiagnostic | undefined;
+  applyFix(from: number, to: number, replacement: string): CoreUpdate;
 }
 
-/** The host switched features. Unlike `redraw`, which code highlighting
- *  sends later and which may come after the core is freed, it is sent
- *  right away, so the widgets field may ask the core for it. */
+/** The host switched features, or the findings of its checkers changed.
+ *  Unlike `redraw`, which code highlighting sends later and which may come
+ *  after the core is freed, it is sent right away, so the widgets field
+ *  may ask the core for it. */
 export const reconfigured = StateEffect.define<null>();
 
 /** The update turned read-only on or off. */
