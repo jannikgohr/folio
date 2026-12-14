@@ -93,6 +93,9 @@ export interface Folio {
    *  put the caret there and focus the editor. The core puts the caret
    *  where it may stand: behind a heading's `#` marker. */
   reveal(pos: number): void;
+  /** Close the editor and free the core. A second call does nothing.
+   *  After it, the methods that answer from the note, such as `markdown`,
+   *  throw, and the others do nothing: `run` answers false. */
   destroy(): void;
 }
 
@@ -157,12 +160,24 @@ export function folioFor(
       })
     ])
   });
+  let destroyed = false;
+  const reads =
+    <A extends unknown[], R>(read: (...args: A) => R) =>
+    (...args: A) => {
+      if (destroyed) throw new Error('[folio] this Folio is destroyed');
+      return read(...args);
+    };
+  const acts =
+    <A extends unknown[]>(act: (...args: A) => unknown) =>
+    (...args: A) => {
+      if (!destroyed) act(...args);
+    };
   return {
     view,
-    markdown: () => core.markdown(),
-    encodeUpdate: (remoteState) => core.encodeUpdate(remoteState),
-    stateVector: () => core.stateVector(),
-    applyUpdate(update, from = null) {
+    markdown: reads(() => core.markdown()),
+    encodeUpdate: reads((remoteState?: Uint8Array) => core.encodeUpdate(remoteState)),
+    stateVector: reads(() => core.stateVector()),
+    applyUpdate: acts((update: Uint8Array, from: unknown = null) => {
       remote = true;
       origin = from;
       try {
@@ -172,29 +187,31 @@ export function folioFor(
         remote = false;
         origin = null;
       }
-    },
-    on: (_, listener) => void listeners.add(listener),
+    }),
+    on: acts((_: 'update', listener: UpdateListener) => listeners.add(listener)),
     off: (_, listener) => void listeners.delete(listener),
-    setPeers: (peers) => setPeers(view, peers),
+    setPeers: acts((peers: Peer[]) => setPeers(view, peers)),
     readOnly: () => view.state.readOnly,
-    setReadOnly: (on) => setReadOnly(view, on),
-    configure: (features) => configure(view, features),
-    replaceMarkdown: (markdown) => applyAnswer(view, core.replaceMarkdown(markdown), false),
-    insertMarkdown: (markdown) => applyAnswer(view, core.paste(markdown)),
-    run: (command) => runCore(view, core, command),
-    recheck: () => recheck(view),
-    redraw: () => redrawView(view),
-    focus(at) {
+    setReadOnly: acts((on: boolean) => setReadOnly(view, on)),
+    configure: acts((features: FolioFeatures) => configure(view, features)),
+    replaceMarkdown: acts((markdown: string) => applyAnswer(view, core.replaceMarkdown(markdown), false)),
+    insertMarkdown: acts((markdown: string) => applyAnswer(view, core.paste(markdown))),
+    run: (command) => !destroyed && runCore(view, core, command),
+    recheck: acts(() => recheck(view)),
+    redraw: acts(() => redrawView(view)),
+    focus: acts((at?: 'start' | 'end') => {
       if (at === undefined) view.focus();
       else focusAt(view, core, at === 'start' ? 0 : view.state.doc.length);
-    },
-    headings: () => core.headings(),
-    reveal(pos) {
+    }),
+    headings: reads(() => core.headings()),
+    reveal: acts((pos: number) => {
       applyAnswer(view, core.select(pos, pos), false);
       view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { y: 'start' }) });
       view.focus();
-    },
+    }),
     destroy() {
+      if (destroyed) return;
+      destroyed = true;
       view.destroy();
       core.free();
     }

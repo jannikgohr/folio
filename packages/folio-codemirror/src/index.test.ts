@@ -1081,6 +1081,70 @@ describe('folio in CodeMirror', () => {
     expect(changes).toEqual([true, true]);
     folio.destroy();
   });
+
+  it('does nothing on a second destroy, refuses reads after it and drops what comes in late', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const errors = vi.spyOn(console, 'error');
+    try {
+      const checker = fakeChecker();
+      let picture: (url: string) => void = () => {};
+      const imageUrl = () => new Promise<string>((resolve) => (picture = resolve));
+      const [awareness, other] = [new Awareness(new Y.Doc()), new Awareness(new Y.Doc())];
+      const folio = await createFolio({
+        parent: document.body,
+        markdown: 'a teh\n\n![cat](cat.png)',
+        awareness,
+        host: { check: checker.check, imageUrl }
+      });
+      const peer = await createFolio({ parent: document.body, markdown: 'other' });
+      await vi.advanceTimersByTimeAsync(0);
+      const [check] = checker.calls;
+      const heard = vi.fn();
+      folio.on('update', heard);
+      // The next check waits on its timer.
+      type(folio.view, 'x');
+      heard.mockClear();
+
+      folio.destroy();
+      folio.destroy();
+
+      expect(check.signal.aborted).toBe(true);
+      check.partial([checkFinding(check.segments[0], 'teh', 'spelling')]);
+      check.done([]);
+      picture('blob:cat');
+      other.setLocalStateField('folio', { selection: 'AA==' });
+      applyAwarenessUpdate(awareness, encodeAwarenessUpdate(other, [other.clientID]), 'wire');
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(checker.calls).toHaveLength(1);
+
+      const gone = 'this Folio is destroyed';
+      expect(() => folio.markdown()).toThrow(gone);
+      expect(() => folio.encodeUpdate()).toThrow(gone);
+      expect(() => folio.stateVector()).toThrow(gone);
+      expect(() => folio.headings()).toThrow(gone);
+      expect(folio.run('strong')).toBe(false);
+      folio.applyUpdate(peer.encodeUpdate());
+      folio.replaceMarkdown('new');
+      folio.insertMarkdown('more');
+      folio.configure({ math: false, spellcheck: true });
+      folio.setReadOnly(true);
+      folio.setPeers([]);
+      folio.recheck();
+      folio.redraw();
+      folio.focus('end');
+      folio.reveal(0);
+      folio.on('update', heard);
+      folio.off('update', heard);
+      expect(heard).not.toHaveBeenCalled();
+      expect(errors).not.toHaveBeenCalled();
+      peer.destroy();
+      awareness.destroy();
+      other.destroy();
+    } finally {
+      errors.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('checks', () => {
