@@ -16,6 +16,7 @@ import {
   type LookedLink,
   recheck,
   redraw,
+  seedUpdate,
   setPeers,
   setReadOnly
 } from './index';
@@ -543,6 +544,68 @@ describe('folio in CodeMirror', () => {
     expect(two.view.state.doc.toString()).toBe('one!');
     one.destroy();
     two.destroy();
+  });
+
+  it('seeds a synced note without state the same on every device and opens one with state from it', async () => {
+    const body = '# Note\n\n- one @ada';
+    const one = await createFolio({ parent: document.body, state: new Uint8Array(), markdown: body, mentions: false });
+    // An empty `Y.Doc` gives these two bytes.
+    const two = await createFolio({ parent: document.body, state: new Uint8Array([0, 0]), markdown: body, mentions: false });
+    expect(two.encodeUpdate()).toEqual(one.encodeUpdate());
+    const seeded = FolioEditor.replica({ mentions: false });
+    seeded.applyUpdate(seedUpdate(body, { mentions: false }));
+    expect(one.encodeUpdate()).toEqual(seeded.encodeUpdate(undefined));
+    seeded.free();
+
+    caret(one.view, one.view.state.doc.line(1).to);
+    type(one.view, '!');
+    const three = await createFolio({ parent: document.body, state: one.encodeUpdate(), markdown: body, mentions: false });
+    expect(three.markdown()).toBe(one.markdown());
+    two.applyUpdate(one.encodeUpdate(two.stateVector()));
+    expect(two.markdown()).toBe('# Note!\n\n- one @ada\n');
+    // Later edits carry the editor's own client id.
+    caret(two.view, two.view.state.doc.line(1).to);
+    type(two.view, 'x');
+    caret(three.view, three.view.state.doc.line(1).to);
+    type(three.view, 'y');
+    two.applyUpdate(three.encodeUpdate(two.stateVector()));
+    three.applyUpdate(two.encodeUpdate(three.stateVector()));
+    expect(three.markdown()).toBe(two.markdown());
+    expect(two.markdown()).toMatch(/^# Note!(xy|yx)\n/);
+    for (const folio of [one, two, three]) folio.destroy();
+  });
+
+  it('opens a synced note whose blocks were all deleted as it is, without seeding it again', async () => {
+    const old = FolioEditor.replica();
+    old.applyUpdate(seedUpdate('# Old'));
+    // A Yjs update with no structs that deletes every item of the seed's
+    // one client: its state vector is [1 client, id, clock].
+    const read = (bytes: Uint8Array, at: number): [number, number] => {
+      let [value, scale] = [0, 1];
+      for (;;) {
+        const byte = bytes[at++];
+        value += (byte & 0x7f) * scale;
+        scale *= 128;
+        if (byte < 0x80) return [value, at];
+      }
+    };
+    const write = (value: number) => {
+      const out: number[] = [];
+      for (; value >= 0x80; value = Math.floor(value / 128)) out.push((value % 128) | 0x80);
+      return [...out, value];
+    };
+    const vector = old.stateVector();
+    const [client, at] = read(vector, 1);
+    const [clock] = read(vector, at);
+    old.applyUpdate(new Uint8Array([0, 1, ...write(client), 1, 0, ...write(clock)]));
+    const state = old.encodeUpdate(undefined);
+    expect(old.view(0, 0).blocks).toEqual([]);
+    old.free();
+
+    const folio = await createFolio({ parent: document.body, state, markdown: '# New' });
+    expect(folio.view.state.doc.toString()).toBe('');
+    expect(folio.stateVector()).toEqual(vector);
+    folio.destroy();
   });
 
   it('reports every change as one update, with the origin it came in with, as a Yjs document does', async () => {

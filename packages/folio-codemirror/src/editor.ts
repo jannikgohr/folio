@@ -5,7 +5,7 @@
  */
 import type { Extension } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import init, { FolioEditor } from '../wasm/folio_web.js';
+import init, { FolioEditor, seedUpdate } from '../wasm/folio_web.js';
 import { runCore } from './commands';
 import { applyAnswer, type CoreHeading, type FolioFeatures } from './core';
 import { configure, type FolioOptions, focusAt, folioState, setReadOnly } from './index';
@@ -22,8 +22,14 @@ export interface CreateOptions extends FolioOptions {
    *  `host.check`, like links to notes or people. Fixed for the life of
    *  the editor. */
   uncheckedLinks?: string[];
-  /** The note as Markdown. Leave it out for a replica that gets its
-   *  content from another one through `applyUpdate`. */
+  /** The note's Yjs state, for a note that syncs. A state that nothing
+   *  ever wrote to, such as an empty one, is seeded from `markdown` as
+   *  `seedUpdate` does, so devices that seed the same note apart hold one
+   *  copy once they merge. */
+  state?: Uint8Array;
+  /** The note as Markdown. Without `state` the editor opens it with
+   *  random ids, for a note that does not sync, and without either it is
+   *  an empty replica that gets its content through `applyUpdate`. */
   markdown?: string;
   /** More CodeMirror extensions, such as a theme. */
   extensions?: Extension;
@@ -98,13 +104,30 @@ export function loadFolio(wasm?: string | URL): Promise<unknown> {
 export async function createFolio(options: CreateOptions): Promise<Folio> {
   await loadFolio();
   const syntax = { mentions: options.mentions, uncheckedLinks: options.uncheckedLinks };
-  const core =
-    options.markdown === undefined ? FolioEditor.replica(syntax) : new FolioEditor(options.markdown, syntax);
+  const { state, markdown } = options;
+  if (state === undefined) {
+    const core = markdown === undefined ? FolioEditor.replica(syntax) : new FolioEditor(markdown, syntax);
+    return folioFor(core, options);
+  }
+  const core = FolioEditor.replica(syntax);
+  try {
+    if (state.length > 0) core.applyUpdate(state);
+    // A state vector of no clients: nothing ever wrote to the note. One
+    // whose blocks were all deleted has a history and is not seeded.
+    const unwritten = core.stateVector().every((byte) => byte === 0);
+    if (unwritten) core.applyUpdate(seedUpdate(markdown ?? '', { mentions: options.mentions }));
+  } catch (error) {
+    core.free();
+    throw error;
+  }
   return folioFor(core, options);
 }
 
 /** A `Folio` on a core that is open already. */
-export function folioFor(core: FolioEditor, options: Omit<CreateOptions, 'markdown' | 'mentions' | 'uncheckedLinks'>): Folio {
+export function folioFor(
+  core: FolioEditor,
+  options: Omit<CreateOptions, 'state' | 'markdown' | 'mentions' | 'uncheckedLinks'>
+): Folio {
   let remote = false;
   let origin: unknown = null;
   const listeners = new Set<UpdateListener>();
