@@ -1136,10 +1136,12 @@ impl Editor {
     }
 
     /// The places at the gap in front of `target` or behind it where
-    /// `block` can go, deepest first: into the block above the gap, then
-    /// behind it and behind each block it ends, up to the one next to
-    /// `target`. A block above with children takes the drop as its first
-    /// child instead. A view picks one by how far right the pointer is.
+    /// `block` can go: into each quote that starts below the gap, at its
+    /// start, unless it is a callout; then deepest first into the block
+    /// above the gap, behind it and behind each block it ends, up to the
+    /// one next to `target`. A block above with children takes the drop as
+    /// its first child instead. A view picks one by how far right the
+    /// pointer is.
     pub fn drop_places(&self, block: &BlockId, target: &BlockId, after: bool) -> Vec<DropPlace> {
         let outline = Outline::of(&self.doc);
         let (Some(row), Ok(target)) = (self.movable_row(&outline, block), outline.row(target)) else {
@@ -1147,16 +1149,25 @@ impl Editor {
         };
         let target = outline.handled(target);
         let Ok(at) = outline.find(&target.id) else { return Vec::new() };
-        // The block in reading order right above the gap.
-        let above = if after {
+        // The blocks in reading order right above the gap and right below.
+        let (above, below) = if after {
             let end = at
                 + 1
                 + outline.rows[at + 1..].iter().take_while(|row| outline.within(row, &target.id)).count();
-            Some(&outline.rows[end - 1])
+            (Some(&outline.rows[end - 1]), outline.rows.get(end))
         } else {
-            at.checked_sub(1).map(|at| &outline.rows[at])
+            (at.checked_sub(1).map(|at| &outline.rows[at]), Some(target))
         };
         let mut places = Vec::new();
+        // Into each quote that starts below the gap, innermost first. A
+        // callout's first line stays first, so the block stops outside it.
+        let mut quote = below;
+        let mut starts = Vec::new();
+        while let Some(row) = quote.filter(|row| row.is(kind::QUOTE) && !self.is_callout(&outline, row)) {
+            starts.push((Some(row.id.clone()), 0));
+            quote = row.children.first().and_then(|child| outline.row(child).ok());
+        }
+        places.extend(starts.into_iter().rev());
         match above {
             None => places.push((None, 0)),
             Some(above) if outline.outer(above).id == above.id && !above.children.is_empty() => {
@@ -1184,6 +1195,20 @@ impl Editor {
                 Some(DropPlace { parent, index, moves })
             })
             .collect()
+    }
+
+    /// Whether a quote is a callout: its first block is a paragraph that
+    /// starts with `[!type]`. This holds with callouts drawn as quotes too,
+    /// since the Markdown is the same.
+    fn is_callout(&self, outline: &Outline, quote: &Row) -> bool {
+        let Some(first) = quote.children.first().and_then(|child| outline.row(child).ok()) else {
+            return false;
+        };
+        let Some(text) = first.is(kind::PARAGRAPH).then(|| self.doc.inline(&first.id)).flatten() else {
+            return false;
+        };
+        let source = self.syntax.serialize_inline(&text);
+        callout::header(&source, &folio_markdown::parse_inline(&source)).is_some()
     }
 
     /// Move a block, the one its handle moves, to one of its

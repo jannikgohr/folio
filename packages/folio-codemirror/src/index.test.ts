@@ -198,6 +198,19 @@ describe('folio in CodeMirror', () => {
     expect(drop('Quote line one', true).map((place) => place.quoted?.length ?? 0)).toEqual([1, 0]);
     core.moveBlockInto(at('End paragraph.'), at('second'), false, nearestPlace(lefts, 40));
     expect(core.markdown()).toContain('  - child b\n\n    End paragraph.\n- second\n');
+
+    // At the top of a quote, 40px in is over its text, so it goes in.
+    const quoted = new FolioEditor('Intro paragraph.\n\n> Quote line one\n> quote line two\n\nEnd paragraph.');
+    const from = (text: string) => quoted.text().indexOf(text);
+    const places: CoreDropPlace[] = quoted.dropPlaces(from('End paragraph.'), from('Quote line one'), false);
+    // A quote indents its text by 1em, 16px here.
+    const quoteLefts = places.map((place) => {
+      const { depth, quotes, callouts } = indentAt(place.depth, place.quoted);
+      return 24 * depth + 16 * (quotes + callouts);
+    });
+    expect(quoteLefts).toEqual([16, 0]);
+    quoted.moveBlockInto(from('End paragraph.'), from('Quote line one'), false, nearestPlace(quoteLefts, 40));
+    expect(quoted.markdown()).toBe('Intro paragraph.\n\n> End paragraph.\n>\n> Quote line one\n> quote line two\n');
   });
 
   it('writes a callout title from the one its type gives it', () => {
