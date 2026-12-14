@@ -5,7 +5,7 @@
  */
 import { EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { applyAnswer, type FolioCore, switched } from './core';
-import { insertFiles } from './files';
+import { pickImages } from './files';
 import type { FolioHost } from './host';
 import { redraw } from './looks';
 import { openFind, openLink } from './menus';
@@ -84,20 +84,9 @@ class Commands {
 
   run(command: string) {
     if (command === 'link') return void openLink(this.view);
-    if (command === 'image') return this.pickImage();
+    if (command === 'image') return pickImages(this.view, this.core, this.host);
     runCore(this.view, this.core, command);
     if (!focused(this.view)) this.view.focus();
-  }
-
-  pickImage() {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = 'image/*';
-    input.multiple = true;
-    input.addEventListener('change', () => {
-      void insertFiles(this.view, this.core, this.host, Array.from(input.files ?? []));
-    });
-    input.click();
   }
 
   destroy() {

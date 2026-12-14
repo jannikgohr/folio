@@ -25,6 +25,16 @@ export async function insertFiles(view: EditorView, core: FolioCore, host: Requi
   }
 }
 
+/** Ask the user for pictures and put them in like `insertFiles`. */
+export function pickImages(view: EditorView, core: FolioCore, host: Required<FolioHost>) {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/*';
+  input.multiple = true;
+  input.addEventListener('change', () => void insertFiles(view, core, host, Array.from(input.files ?? [])));
+  input.click();
+}
+
 function imagesOf(data: DataTransfer | null): File[] {
   return Array.from(data?.files ?? []).filter((file) => file.type.startsWith('image/'));
 }

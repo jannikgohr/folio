@@ -307,13 +307,14 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
   const host = withDefaults(options.host ?? {});
   const surfaces = { ...defaultSurfaces(), ...options.surfaces };
   const code = codeTools(core, surfaces);
+  const takesFiles = options.host?.storeFile !== undefined;
   return [
     readOnlyMode.of(EditorState.readOnly.of(options.readOnly ?? false)),
     readOnlySync(core),
     coreOf.of(core),
     handOver(core),
-    menus(core, host, surfaces, options.selectionToolbar ?? true),
-    commands(core, host, options.host?.storeFile !== undefined, surfaces.commands),
+    menus(core, host, surfaces, options.selectionToolbar ?? true, takesFiles),
+    commands(core, host, takesFiles, surfaces.commands),
     handles(core),
     presence(core, host),
     keys(core, options.hostKeys ?? false),

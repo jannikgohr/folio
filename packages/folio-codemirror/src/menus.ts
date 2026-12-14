@@ -7,6 +7,7 @@ import { type Extension, Facet, Prec, type Range } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, keymap } from '@codemirror/view';
 import { applyAnswer, type CoreRange, type CoreTrigger, type CoreUpdate, type FolioCore, switched } from './core';
 import type { FolioHost } from './host';
+import { pickImages } from './files';
 import { slashIcons } from './icons';
 import { followLinks, linksOnClick } from './links';
 import {
@@ -29,6 +30,9 @@ interface Entry {
   detail?: string;
   icon?: string;
   run(): CoreUpdate;
+  /** What the view does once the core ran it, such as asking for a
+   *  picture. */
+  after?(): void;
 }
 
 /** Show a surface once the layout can be read, which it cannot during an
@@ -56,7 +60,8 @@ class Completion {
     readonly view: EditorView,
     readonly core: FolioCore,
     readonly host: Required<FolioHost>,
-    readonly surfaces: FolioSurfaces
+    readonly surfaces: FolioSurfaces,
+    readonly takesFiles: boolean
   ) {
     this.actions = {
       pick: (index) => this.pick(index),
@@ -89,11 +94,15 @@ class Completion {
     const request = ++this.request;
     const builtIn: Entry[] =
       trigger.kind === 'slash'
-        ? this.core.slashItems(trigger.query).map((label) => ({
-            label,
-            icon: slashIcons[label],
-            run: () => this.core.commitSlash(label)
-          }))
+        ? this.core
+            .slashItems(trigger.query)
+            .filter((label) => label !== 'Image' || this.takesFiles)
+            .map((label) => ({
+              label,
+              icon: slashIcons[label],
+              run: () => this.core.commitSlash(label),
+              after: label === 'Image' ? () => pickImages(this.view, this.core, this.host) : undefined
+            }))
         : [];
     const offered = this.host.complete(trigger.kind, trigger.query);
     const take = (items: Awaited<typeof offered>) => {
@@ -148,6 +157,7 @@ class Completion {
     this.close();
     applyAnswer(this.view, entry.run());
     this.view.focus();
+    entry.after?.();
     return true;
   }
 
@@ -411,9 +421,10 @@ export function menus(
   core: FolioCore,
   host: Required<FolioHost>,
   surfaces: FolioSurfaces,
-  selectionToolbar: boolean
+  selectionToolbar: boolean,
+  takesFiles: boolean
 ): Extension {
-  const completion = ViewPlugin.define((view) => new Completion(view, core, host, surfaces));
+  const completion = ViewPlugin.define((view) => new Completion(view, core, host, surfaces, takesFiles));
   const selection = ViewPlugin.define((view) => new Selection(view, core, surfaces, selectionToolbar), {
     eventHandlers: {
       mousedown() {

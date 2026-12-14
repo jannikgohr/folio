@@ -38,12 +38,19 @@ pub fn slash_items(query: &str) -> Vec<CompletionItem> {
         attrs: attrs.iter().map(|(key, value)| ((*key).to_owned(), value.clone())).collect(),
     };
     let level = |level: i64| turn(kind::HEADING, &[(attr::LEVEL, AttrValue::Int(level))]);
+    let diagram = BlockCommand::Insert {
+        kind: kind::CODE_BLOCK.to_owned(),
+        attrs: [(attr::INFO.to_owned(), AttrValue::from("mermaid"))].into_iter().collect(),
+    };
     // The label, other names to find it by, and what it does.
-    let all: [(&str, &[&str], BlockCommand); 12] = [
+    let all: [(&str, &[&str], BlockCommand); 16] = [
         ("Text", &["paragraph", "plain"], turn(kind::PARAGRAPH, &[])),
         ("Heading 1", &["h1", "title"], level(1)),
         ("Heading 2", &["h2"], level(2)),
         ("Heading 3", &["h3"], level(3)),
+        ("Heading 4", &["h4"], level(4)),
+        ("Heading 5", &["h5"], level(5)),
+        ("Heading 6", &["h6"], level(6)),
         ("Bullet list", &["list", "unordered", "ul"], turn(kind::LIST_ITEM, &[])),
         (
             "Numbered list",
@@ -58,21 +65,26 @@ pub fn slash_items(query: &str) -> Vec<CompletionItem> {
         ("Quote", &["blockquote", "citation"], BlockCommand::Quote),
         ("Code block", &["fence", "pre"], turn(kind::CODE_BLOCK, &[])),
         ("Math block", &["formula", "equation", "latex"], turn(kind::MATH, &[])),
+        ("Mermaid diagram", &["chart", "flowchart"], diagram),
         ("Divider", &["hr", "rule", "line", "separator"], BlockCommand::Divider),
         ("Table", &["grid"], BlockCommand::Table),
     ];
-    let query = query.to_lowercase();
     all.into_iter()
-        .filter(|(label, names, _)| {
-            label.to_lowercase().split(' ').any(|word| word.starts_with(&query))
-                || label.to_lowercase().replace(' ', "").starts_with(&query)
-                || names.iter().any(|name| name.starts_with(&query))
-        })
+        .filter(|(label, names, _)| slash_matches(label, names, query))
         .map(|(label, _, command)| CompletionItem {
             label: label.to_owned(),
             action: Action::Command(command),
         })
         .collect()
+}
+
+/// Whether an item of the slash menu with this label and other names
+/// matches the query.
+pub fn slash_matches(label: &str, names: &[&str], query: &str) -> bool {
+    let (label, query) = (label.to_lowercase(), query.to_lowercase());
+    label.split(' ').any(|word| word.starts_with(&query))
+        || label.replace(' ', "").starts_with(&query)
+        || names.iter().any(|name| name.starts_with(&query))
 }
 
 impl Editor {

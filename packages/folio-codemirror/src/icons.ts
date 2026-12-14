@@ -27,7 +27,11 @@ import {
   Heading1,
   Heading2,
   Heading3,
+  Heading4,
+  Heading5,
+  Heading6,
   type IconNode,
+  Image,
   Info,
   List,
   ListOrdered,
@@ -47,6 +51,7 @@ import {
   Trash,
   TriangleAlert,
   UnfoldHorizontal,
+  Workflow,
   X,
   Zap
 } from 'lucide';
@@ -74,6 +79,10 @@ const icons: Record<string, IconNode> = {
   'heading-1': Heading1,
   'heading-2': Heading2,
   'heading-3': Heading3,
+  'heading-4': Heading4,
+  'heading-5': Heading5,
+  'heading-6': Heading6,
+  image: Image,
   info: Info,
   list: List,
   'list-ordered': ListOrdered,
@@ -93,6 +102,7 @@ const icons: Record<string, IconNode> = {
   trash: Trash,
   'triangle-alert': TriangleAlert,
   'unfold-horizontal': UnfoldHorizontal,
+  workflow: Workflow,
   x: X,
   zap: Zap
 };
@@ -103,12 +113,17 @@ export const slashIcons: Record<string, string> = {
   'Heading 1': 'heading-1',
   'Heading 2': 'heading-2',
   'Heading 3': 'heading-3',
+  'Heading 4': 'heading-4',
+  'Heading 5': 'heading-5',
+  'Heading 6': 'heading-6',
   'Bullet list': 'list',
   'Numbered list': 'list-ordered',
   'Task list': 'list-todo',
   Quote: 'quote',
   'Code block': 'square-code',
   'Math block': 'sigma',
+  'Mermaid diagram': 'workflow',
+  Image: 'image',
   Divider: 'separator-horizontal',
   Table: 'table'
 };
