@@ -11,7 +11,7 @@
 
 use std::ops::Range;
 
-use folio_model::{Affinity, BlockId, Position, StickyPosition, TextKind, UnitKind, mark};
+use folio_model::{Affinity, BlockId, MarkValue, Marks, Position, StickyPosition, TextKind, UnitKind, mark};
 
 use crate::buffer::EditorError;
 use crate::editor::{Editor, Selection};
@@ -23,8 +23,8 @@ pub struct Segment {
     /// The block's content as text. An atom, such as a wikilink, is the one
     /// character [`ATOM`], so offsets into this text are content offsets.
     pub text: String,
-    /// The parts that are not prose: code and atoms. A finding that touches
-    /// one is dropped.
+    /// The parts that are not prose: code, atoms and the text of links to
+    /// unchecked addresses. A finding that touches one is dropped.
     pub skips: Vec<Range<u32>>,
 }
 
@@ -44,6 +44,8 @@ pub struct Finding {
     pub message: String,
     /// Texts the range can be replaced with, the best one first.
     pub fixes: Vec<String>,
+    /// The checker that found it.
+    pub source: String,
 }
 
 /// A finding where it is in the document now.
@@ -54,6 +56,7 @@ pub struct Diagnostic {
     pub severity: Severity,
     pub message: String,
     pub fixes: Vec<String>,
+    pub source: String,
 }
 
 /// A finding attached to the content it is about.
@@ -88,51 +91,65 @@ fn carry(old: &str, new: &str, range: &Range<u32>) -> Option<Range<u32>> {
     }
 }
 
+fn segment_of(block: &BlockId, content: &folio_model::Inline, unchecked_links: &[String]) -> Option<Segment> {
+    let mut text = String::new();
+    let mut skips: Vec<Range<u32>> = Vec::new();
+    let mut offset = 0;
+    let mut prose = false;
+    for unit in content.units() {
+        text.push(match unit.kind {
+            UnitKind::Char(c) => c,
+            UnitKind::Atom(_) => ATOM,
+        });
+        let end = offset + unit.kind.len();
+        let skipped = matches!(unit.kind, UnitKind::Atom(_))
+            || unit.marks.contains_key(mark::CODE)
+            || unchecked_link(unit.marks, unchecked_links);
+        if skipped {
+            match skips.last_mut() {
+                Some(last) if last.end == offset => last.end = end,
+                _ => skips.push(offset..end),
+            }
+        } else if matches!(unit.kind, UnitKind::Char(c) if !c.is_whitespace()) {
+            prose = true;
+        }
+        offset = end;
+    }
+    if !prose {
+        return None;
+    }
+    Some(Segment { block: block.clone(), text, skips })
+}
+
+fn unchecked_link(marks: &Marks, unchecked_links: &[String]) -> bool {
+    let Some(MarkValue::Attrs(attrs)) = marks.get(mark::LINK) else { return false };
+    attrs
+        .get("href")
+        .is_some_and(|href| unchecked_links.iter().any(|prefix| href.starts_with(prefix.as_str())))
+}
+
 impl Editor {
     /// The prose of the document, block by block, for a checker. Code
     /// blocks and other blocks without marks are left out, and so are
-    /// blocks without any text.
-    pub fn segments(&self) -> Vec<Segment> {
+    /// blocks without any text. The text of a link whose address starts
+    /// with one of `unchecked_links` is not prose, like a link to a note.
+    pub fn segments(&self, unchecked_links: &[String]) -> Vec<Segment> {
         let schema = self.doc.schema().clone();
         self.doc
             .tree()
             .iter()
             .filter(|node| schema.spec(&node.kind).text == TextKind::Rich)
-            .filter_map(|node| self.segment_of(&node.id, &node.text))
+            .filter_map(|node| segment_of(&node.id, &node.text, unchecked_links))
             .collect()
     }
 
     /// The segment of one block, or `None` when it has nothing to check.
-    pub fn segment(&self, block: &BlockId) -> Option<Segment> {
+    pub fn segment(&self, block: &BlockId, unchecked_links: &[String]) -> Option<Segment> {
         let kind = self.doc.kind(block)?;
         (self.doc.schema().spec(&kind).text == TextKind::Rich)
             .then(|| self.doc.inline(block))
             .flatten()
-            .and_then(|content| self.segment_of(block, &content))
-    }
-
-    fn segment_of(&self, block: &BlockId, content: &folio_model::Inline) -> Option<Segment> {
-        let mut text = String::new();
-        let mut skips: Vec<Range<u32>> = Vec::new();
-        let mut offset = 0;
-        for unit in content.units() {
-            text.push(match unit.kind {
-                UnitKind::Char(c) => c,
-                UnitKind::Atom(_) => ATOM,
-            });
-            let end = offset + unit.kind.len();
-            if matches!(unit.kind, UnitKind::Atom(_)) || unit.marks.contains_key(mark::CODE) {
-                match skips.last_mut() {
-                    Some(last) if last.end == offset => last.end = end,
-                    _ => skips.push(offset..end),
-                }
-            }
-            offset = end;
-        }
-        if text.trim_matches(|c: char| c.is_whitespace() || c == ATOM).is_empty() {
-            return None;
-        }
-        Some(Segment { block: block.clone(), text, skips })
+            .and_then(|content| segment_of(block, &content, unchecked_links))
     }
 
     /// Take in what a checker found in a segment, in place of what was
@@ -141,7 +158,7 @@ impl Editor {
     /// its text is now, or is dropped when that text was changed.
     pub fn set_diagnostics(&mut self, checked: &Segment, findings: Vec<Finding>) {
         self.diagnostics.retain(|stuck| stuck.start.block() != &checked.block);
-        let Some(now) = self.segment(&checked.block) else { return };
+        let Some(now) = self.segment(&checked.block, &[]) else { return };
         for finding in findings {
             let range = &finding.range;
             let inside = range.start < range.end
@@ -177,6 +194,7 @@ impl Editor {
                     severity: stuck.finding.severity,
                     message: stuck.finding.message.clone(),
                     fixes: stuck.finding.fixes.clone(),
+                    source: stuck.finding.source.clone(),
                 })
             })
             .collect()
@@ -190,10 +208,10 @@ impl Editor {
         })
     }
 
-    /// Replace the text of a finding with one of its fixes and forget the
-    /// finding. Returns whether there was such a fix.
-    pub fn apply_fix(&mut self, diagnostic: &Diagnostic, fix: usize) -> Result<bool, EditorError> {
-        let Some(text) = diagnostic.fixes.get(fix) else { return Ok(false) };
+    /// Replace the text of a finding with `text`, one of its fixes or any
+    /// other, and forget the finding. Returns whether the finding was still
+    /// there.
+    pub fn apply_fix(&mut self, diagnostic: &Diagnostic, text: &str) -> Result<bool, EditorError> {
         // The finding may have moved or gone since the caller read it.
         let Some(index) = self.diagnostics().iter().position(|other| other == diagnostic) else {
             return Ok(false);

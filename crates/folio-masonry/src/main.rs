@@ -167,6 +167,7 @@ impl Checker for Doubles {
                     severity: Severity::Warning,
                     message: format!("\"{word}\" is written twice"),
                     fixes: vec![before.to_owned()],
+                    source: "doubles".to_owned(),
                 });
             }
             previous = Some((at, word));

@@ -1421,7 +1421,7 @@ impl FolioView {
         if let Some(checker) = &self.checker {
             for index in &wanted {
                 let id = &self.rows[*index].id;
-                let Some(segment) = self.editor.segment(id) else {
+                let Some(segment) = self.editor.segment(id, &[]) else {
                     self.checked.remove(id);
                     continue;
                 };
@@ -1801,7 +1801,10 @@ impl FolioView {
             Key::Character(c) if command => match c.to_lowercase().as_str() {
                 // Take the first fix of the finding at the caret.
                 "." => match self.editor.diagnostic_at_caret() {
-                    Some(found) => self.editor.apply_fix(&found, 0).map(drop),
+                    Some(found) => match found.fixes.first() {
+                        Some(fix) => self.editor.apply_fix(&found, &fix.clone()).map(drop),
+                        None => Ok(()),
+                    },
                     None => Ok(()),
                 },
                 // A link over the selection, or the address of the link
