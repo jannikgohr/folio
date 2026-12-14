@@ -19,7 +19,7 @@ import { looks, theme } from './looks';
 import { menus, menuTheme, passKey } from './menus';
 import { presence } from './presence';
 import { liftOpen, sizingTheme, tableSettings, type TableSizing, type TableWidth } from './sizing';
-import { tableTheme } from './tables';
+import { revealOpen, tableTheme } from './tables';
 import { widgets } from './widgets';
 import type { FolioSurfaces } from './surface';
 
@@ -187,6 +187,7 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
     surfaceTheme,
     menuTheme,
     tableTheme,
+    revealOpen,
     sizingTheme,
     codeTheme,
     options.check

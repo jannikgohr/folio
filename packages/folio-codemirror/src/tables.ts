@@ -18,7 +18,7 @@ import {
 import type { FolioHost } from './host';
 import { icon, tableIcons } from './icons';
 import { looks, paintCallout, theme, uncheck, unchecked } from './looks';
-import { clip, prepare, release, resize, type TableSizing, type TableWidth } from './sizing';
+import { clip, prepare, release, reshape, resize, reveal, type TableSizing, type TableWidth } from './sizing';
 import { type FolioSurfaces, subViews, type TableMenuActions } from './surface';
 
 /** Marks a change of a cell's editor that comes from the main editor. */
@@ -273,10 +273,13 @@ export class TableWidget extends WidgetType {
 
   openMenu(view: EditorView, axis: 'row' | 'column', button: HTMLElement) {
     const { core, surfaces } = this.context;
+    const wrap = button.closest<HTMLElement>('.cm-folio-table-wrap');
+    const column = this.cells.find((cell) => cell.active)?.column;
     const actions: TableMenuActions = {
       run: (action) => {
         surfaces.tableMenu.update(null, actions, view);
         wantsFocus.add(view);
+        if (axis === 'column' && wrap && column !== undefined) reshape(wrap, action, column);
         applyAnswer(view, core.tableRun(action));
       },
       close: () => surfaces.tableMenu.update(null, actions, view)
@@ -659,6 +662,23 @@ class CellEditor {
     });
   }
 }
+
+/** CodeMirror would scroll the page to the caret in an open table, which
+ *  floats over the page. The table's own box scrolls instead. */
+export const revealOpen = EditorView.scrollHandler.of((view, range) => {
+  for (const wrap of Array.from(view.contentDOM.querySelectorAll<HTMLElement>(':scope > .cm-folio-table-open'))) {
+    const state = mounted.get(wrap);
+    if (!state) continue;
+    const { from, to } = state.widget.edges(view, wrap);
+    if (range.head < from || range.head > to) continue;
+    const at = range.head - from;
+    const cell = state.widget.cells.find((cell) => at >= cell.start && at <= cell.start + cell.text.length);
+    const element = cell && state.table.rows[cell.row]?.cells[cell.column];
+    if (element) reveal(wrap, element);
+    return true;
+  }
+  return false;
+});
 
 export const tableTheme = EditorView.baseTheme({
   // Without the containment a wide table would widen the editor instead

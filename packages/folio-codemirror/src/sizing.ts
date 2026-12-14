@@ -331,10 +331,49 @@ function panel({ frame, scroller }: Sizer, table: number | undefined) {
 
 /** Open the table over the page or put it back, keeping its place in the
  *  text as tall as it was. */
-function show({ wrap }: Sizer, open: boolean) {
+function show({ wrap, frame, openButton }: Sizer, open: boolean) {
   if (open === wrap.classList.contains('cm-folio-table-open')) return;
   wrap.style.height = open ? `${wrap.getBoundingClientRect().height}px` : '';
   wrap.classList.toggle('cm-folio-table-open', open);
+  // Escape closes the table from inside it.
+  if (open && !frame.contains(document.activeElement)) openButton.focus({ preventScroll: true });
+}
+
+/** Scroll an open table's box to show `cell`. */
+export function reveal(wrap: HTMLElement, cell: HTMLElement) {
+  const scroller = sizers.get(wrap)?.scroller;
+  if (!scroller) return;
+  const box = scroller.getBoundingClientRect();
+  const rect = cell.getBoundingClientRect();
+  const style = getComputedStyle(scroller);
+  const by = (start: number, end: number, from: number, to: number) =>
+    start < from ? start - from : end > to ? Math.min(end - to, start - from) : 0;
+  const top = box.top + scroller.clientTop;
+  const left = box.left + scroller.clientLeft;
+  const pad = (side: string) => parseFloat(style.getPropertyValue(`padding-${side}`));
+  scroller.scrollTop += by(rect.top, rect.bottom, top + pad('top'), top + scroller.clientHeight - pad('bottom'));
+  scroller.scrollLeft += by(rect.left, rect.right, left + pad('left'), left + scroller.clientWidth - pad('right'));
+}
+
+/** Move the widths the user set along with a column the table menu adds,
+ *  moves or deletes at `column`. */
+export function reshape(wrap: HTMLElement, action: string, column: number) {
+  const sizer = sizers.get(wrap);
+  if (!sizer) return;
+  const remap = (values: (number | null)[]) => {
+    const next = [...values];
+    const swap = (a: number, b: number) => b >= 0 && b < next.length && ([next[a], next[b]] = [next[b], next[a]]);
+    if (action === 'InsertColumnLeft') next.splice(column, 0, null);
+    else if (action === 'InsertColumnRight') next.splice(column + 1, 0, null);
+    else if (action === 'DeleteColumn') next.splice(column, 1);
+    else if (action === 'MoveColumnLeft') swap(column, column - 1);
+    else if (action === 'MoveColumnRight') swap(column, column + 1);
+    return next;
+  };
+  store(sizer, (settings) => {
+    settings.widths = remap(settings.widths);
+    settings.shares = remap(settings.shares);
+  });
 }
 
 /** CodeMirror's scroller is a stacking context, which would keep an open
@@ -404,7 +443,7 @@ function shares(sizer: Sizer, content: number[], given: TableLayout['shares']): 
     widths[i] = content[i];
     free -= content[i];
   }
-  for (const i of left) widths[i] = Math.max(free / left.length, narrowest * 2);
+  for (const i of left) widths[i] = Math.max(free / left.length, narrowest);
   return widths;
 }
 

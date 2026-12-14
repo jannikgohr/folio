@@ -191,6 +191,20 @@ describe('tables', () => {
     expect(view.dom.classList).toContain('cm-folio-table-lifted');
   });
 
+  it('move the width the user set along with its column', async () => {
+    const saved: (TableLayout | undefined)[] = [];
+    const { core, view, tableMenu } = open(table, {
+      loadTable: () => ({ widths: [150, null], shares: [] }),
+      saveTable: (_, layout) => saved.push(layout)
+    });
+    applyAnswer(view, core.select(0, 0));
+    await settled();
+    (view.dom.querySelector('.cm-folio-table-column') as HTMLElement).click();
+    tableMenu.actions.run('MoveColumnRight');
+    expect(core.markdown()).toBe('| **b** | a |\n| ---: | --- |\n| d | c |\n');
+    expect(saved.at(-1)?.widths).toEqual([null, 150]);
+  });
+
   it('keep whether a table fits the text width with the host, by its place among the tables', async () => {
     const saved: [number, TableLayout | undefined][] = [];
     const { view } = open(`${table}\n\n${table}`, {
