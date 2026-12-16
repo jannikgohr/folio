@@ -24,7 +24,7 @@ import { defaultSurfaces, surfaceTheme } from './defaults';
 import { fileKeeper, files } from './files';
 import { handles } from './handles';
 import { linksOnClick } from './links';
-import { looks, redraw, spellcheck, spellchecked, theme } from './looks';
+import { diagramExternal, looks, redraw, spellcheck, spellchecked, theme } from './looks';
 import { checks } from './checks';
 import { menus, menuTheme, passKey } from './menus';
 import { Pictures, pictures } from './pictures';
@@ -300,16 +300,18 @@ const coreOf = Facet.define<FolioCore, FolioCore | undefined>({ combine: (cores)
 /** Switch features of the editor in `view` and draw it again. What
  *  `features` leaves out stays as it is. */
 export function configure(view: EditorView, features: FolioFeatures) {
-  const { math, mermaid, autoPair, callouts, spellcheck, openLinksOnClick } = features;
+  const { math, mermaid, autoPair, callouts, spellcheck, openLinksOnClick, diagramExternal: external } = features;
   view.state.facet(coreOf)?.configure({ math, mermaid, autoPair, callouts });
   const effects: StateEffect<unknown>[] = [redraw.of(null), reconfigured.of(null)];
   if (spellcheck !== undefined) effects.push(spellcheckMode.reconfigure(spellchecked.of(spellcheck)));
   if (openLinksOnClick !== undefined) effects.push(linksMode.reconfigure(linksOnClick.of(openLinksOnClick)));
+  if (external !== undefined) effects.push(diagramMode.reconfigure(diagramExternal.of(external)));
   view.dispatch({ effects });
 }
 
 const spellcheckMode = new Compartment();
 const linksMode = new Compartment();
+const diagramMode = new Compartment();
 
 /** The extensions that make a CodeMirror editor show and edit `core`. */
 export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
@@ -345,6 +347,7 @@ export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
     spellcheckMode.of(spellchecked.of(options.spellcheck ?? false)),
     spellcheck,
     linksMode.of(linksOnClick.of(options.openLinksOnClick ?? false)),
+    diagramMode.of(diagramExternal.of(options.diagramExternal ?? false)),
     code.picker,
     widgets(core, host, {
       core,
