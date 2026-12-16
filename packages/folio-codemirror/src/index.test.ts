@@ -369,6 +369,17 @@ describe('folio in CodeMirror', () => {
     expect(core.markdown()).toBe(markdown);
   });
 
+  it('lets diagrams draw links and images only once the host turns them on', () => {
+    const asked: boolean[] = [];
+    const host: FolioHost = { renderDiagram: (_source, _element, external) => void asked.push(external) };
+    const { view } = open('```mermaid\ngraph LR\n```\n\nend', host);
+    expect(asked).toEqual([false]);
+    configure(view, { diagramExternal: true });
+    expect(asked).toEqual([false, true]);
+    open('```mermaid\ngraph LR\n```', host, { diagramExternal: true });
+    expect(asked).toEqual([false, true, true]);
+  });
+
   it('colors code with the tokens of the host', () => {
     const host: FolioHost = {
       highlight: (info, code) => (info === 'js' ? [{ from: 0, to: code.indexOf(' '), className: 'tok-keyword' }] : [])

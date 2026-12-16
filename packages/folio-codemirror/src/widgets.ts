@@ -8,7 +8,7 @@ import { type EditorState, type Range, StateField } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
 import { type FolioCore, reconfigured } from './core';
 import type { FolioHost } from './host';
-import { Diagram, Formula, inner, quotedOf, spellchecked } from './looks';
+import { Diagram, diagramExternal, Formula, inner, quotedOf, spellchecked } from './looks';
 import { cellsOf, holdPresses, redrawTables, type TableContext, TableWidget } from './tables';
 
 function blockWidgets(
@@ -42,7 +42,7 @@ function blockWidgets(
     const make = (preview: boolean) =>
       widget.kind === 'math'
         ? new Formula(source, true, host, preview, callout, quoted)
-        : new Diagram(source, host, preview, callout, quoted);
+        : new Diagram(source, host, state.facet(diagramExternal), preview, callout, quoted);
     if (widget.active) {
       // Below the closing fence.
       ranges.push(Decoration.widget({ widget: make(true), block: true, side: 2 }).range(widget.to));

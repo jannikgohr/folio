@@ -247,12 +247,16 @@ export class Formula extends WidgetType {
 
 const drawn = new WeakMap<HTMLElement, Promise<Drawn>>();
 
+/** The `diagramExternal` feature. */
+export const diagramExternal = Facet.define<boolean, boolean>({ combine: (values) => values.some(Boolean) });
+
 /** A Mermaid diagram. It shows under its source while the caret is in
  *  it. */
 export class Diagram extends WidgetType {
   constructor(
     readonly source: string,
     readonly host: Required<FolioHost>,
+    readonly external: boolean,
     readonly preview = false,
     readonly callout?: CoreCallout,
     readonly quoted?: Quoted
@@ -262,6 +266,7 @@ export class Diagram extends WidgetType {
   eq(other: Diagram) {
     return (
       other.source === this.source &&
+      other.external === this.external &&
       other.preview === this.preview &&
       sameCallout(other.callout, this.callout) &&
       sameQuoted(other.quoted, this.quoted)
@@ -272,7 +277,7 @@ export class Diagram extends WidgetType {
     element.className = 'cm-folio-diagram';
     uncheck(element);
     if (this.preview) element.classList.add('cm-folio-preview');
-    if (this.source.trim()) drawn.set(element, Promise.resolve(this.host.renderDiagram(this.source, element)));
+    if (this.source.trim()) drawn.set(element, Promise.resolve(this.host.renderDiagram(this.source, element, this.external)));
     else element.textContent = 'Empty diagram';
     if (!this.preview) enter(view, element);
     paintCallout(element, this.callout);

@@ -229,8 +229,8 @@ export function switched(update: ViewUpdate) {
 
 
 /** Features a host switches, at the start through `FolioOptions` and
- *  later through `configure`. Each is on unless set, but `spellcheck` and
- *  `openLinksOnClick`. None of them change the note or its Markdown. */
+ *  later through `configure`. Each is on unless set, but `spellcheck`,
+ *  `openLinksOnClick` and `diagramExternal`. None of them change the note or its Markdown. */
 export interface FolioFeatures {
   /** Draw formulas and offer the math block. Off, a formula shows its
    *  source. */
@@ -248,6 +248,9 @@ export interface FolioFeatures {
    *  Cmd and a click always does. A function decides per link, asked on
    *  the press. See `links.ts`. */
   openLinksOnClick?: boolean | ((address: string, kind: LinkKind) => boolean);
+  /** Diagrams draw their links and images. Off, since a shared note's
+   *  diagram could then lead the user away or load from any host. */
+  diagramExternal?: boolean;
 }
 
 /** Marks a transaction that carries the core's answer, so it is not sent

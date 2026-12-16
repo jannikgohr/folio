@@ -116,8 +116,8 @@ export interface FolioHost {
   renderMath?(source: string, display: boolean, element: HTMLElement): void | Promise<void>;
   /** Draw a Mermaid diagram into `element`. It may answer a function that
    *  stops keeping the drawing up to date, called once the diagram leaves
-   *  the view. */
-  renderDiagram?(source: string, element: HTMLElement): Drawn | Promise<Drawn>;
+   *  the view. `external` is the `diagramExternal` feature. */
+  renderDiagram?(source: string, element: HTMLElement, external: boolean): Drawn | Promise<Drawn>;
   /** How the user laid out the table at `index`, counted from 0 among the
    *  note's tables, kept from an earlier time the note was open. */
   loadTable?(index: number): TableLayout | undefined;
@@ -188,10 +188,10 @@ async function katexMath(source: string, display: boolean, element: HTMLElement)
   }
 }
 
-async function peleDiagram(source: string, element: HTMLElement) {
+async function peleDiagram(source: string, element: HTMLElement, external: boolean) {
   try {
     const { renderDiagram } = await import('./render/pele');
-    return await renderDiagram(source, element);
+    return await renderDiagram(source, element, external);
   } catch (error) {
     showError(element, error);
   }
