@@ -1,6 +1,7 @@
 //! The read model: a plain tree built from the raw Yrs state and repaired
 //! against the schema.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -125,11 +126,19 @@ pub struct Tree {
 impl Tree {
     /// All nodes in document order.
     pub fn iter(&self) -> impl Iterator<Item = &Node> {
-        let mut stack: Vec<&Node> = self.blocks.iter().rev().collect();
+        let mut stack: Vec<std::slice::Iter<'_, Node>> =
+            if self.blocks.is_empty() { Vec::new() } else { vec![self.blocks.iter()] };
         std::iter::from_fn(move || {
-            let node = stack.pop()?;
-            stack.extend(node.children.iter().rev());
-            Some(node)
+            while let Some(top) = stack.last_mut() {
+                if let Some(node) = top.next() {
+                    if !node.children.is_empty() {
+                        stack.push(node.children.iter());
+                    }
+                    return Some(node);
+                }
+                stack.pop();
+            }
+            None
         })
     }
 
@@ -184,14 +193,29 @@ pub(crate) fn shown_text(block: &RawBlock, kind: TextKind) -> Inline {
 /// Build the tree every reader sees. The function is pure, so all peers
 /// that hold the same raw state agree on the result.
 pub fn repair(raw: &RawDoc, schema: &Schema) -> Tree {
-    let mut visited = IdSet::default();
-    let (mut blocks, rejected) = build(&raw.root, schema.root(), raw, schema, &mut visited);
+    repair_with_mirror(raw, schema).0
+}
+
+/// Build the repaired tree, whether it mirrors `raw` one-to-one without
+/// any repair, and (when it does) each node's `(parent, index)` location.
+pub(crate) fn repair_with_mirror(
+    raw: &RawDoc,
+    schema: &Schema,
+) -> (Tree, bool, IdMap<(Option<BlockId>, usize)>) {
+    let mut locations = IdMap::with_capacity_and_hasher(raw.blocks.len(), Default::default());
+    let mut mirror = true;
+    let (mut blocks, rejected) =
+        build(&raw.root, None, schema.root(), raw, schema, &mut locations, &mut mirror);
     // Nothing above the root can take these, so they stay here, flagged.
-    blocks.extend(rejected.into_iter().map(|mut node| {
-        node.misplaced = true;
-        node
-    }));
-    Tree { blocks }
+    if !rejected.is_empty() {
+        mirror = false;
+        blocks.extend(rejected.into_iter().map(|mut node| {
+            node.misplaced = true;
+            node
+        }));
+    }
+    let locations = if mirror { locations } else { IdMap::default() };
+    (Tree { blocks }, mirror, locations)
 }
 
 /// Build the children listed in `ids` for a parent with the given rule.
@@ -199,20 +223,33 @@ pub fn repair(raw: &RawDoc, schema: &Schema) -> Tree {
 /// to move further up.
 fn build(
     ids: &[BlockId],
+    parent: Option<&BlockId>,
     rule: &Children,
     raw: &RawDoc,
     schema: &Schema,
-    visited: &mut IdSet,
+    locations: &mut IdMap<(Option<BlockId>, usize)>,
+    mirror: &mut bool,
 ) -> (Vec<Node>, Vec<Node>) {
-    let mut accepted = Vec::new();
+    let mut accepted = Vec::with_capacity(ids.len());
     let mut rejected = Vec::new();
     for id in ids {
-        let Some(block) = raw.blocks.get(id) else { continue };
-        if !visited.insert(id.clone()) {
+        let Some(block) = raw.blocks.get(id) else {
+            *mirror = false;
             continue;
+        };
+        let slot_index = accepted.len();
+        match locations.entry(id.clone()) {
+            Entry::Occupied(_) => {
+                *mirror = false;
+                continue;
+            }
+            Entry::Vacant(slot) => {
+                slot.insert((parent.cloned(), slot_index));
+            }
         }
         let spec = schema.spec(&block.kind);
-        let (children, hoisted) = build(&block.children, &spec.children, raw, schema, visited);
+        let (children, hoisted) =
+            build(&block.children, Some(id), &spec.children, raw, schema, locations, mirror);
         let text = shown_text(block, spec.text);
         let node = Node {
             id: id.clone(),
@@ -239,6 +276,7 @@ fn build(
                 }
             }
         } else {
+            *mirror = false;
             rejected.push(node);
             rejected.extend(follow);
         }
