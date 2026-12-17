@@ -9,7 +9,7 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser,
 
 use super::export::canonical;
 use super::{EMPTY, attr, wrap};
-use crate::inline::parse::{LinkRefs, parse};
+use crate::inline::parse::{LinkRefs, parse_content};
 use crate::inline::serialize::link_tail;
 use crate::inline::syntax::Syntax;
 
@@ -70,7 +70,7 @@ fn import_with(markdown: &str, syntax: &Syntax) -> Vec<Block> {
 fn finish(raw: Raw, refs: &LinkRefs, syntax: &Syntax) -> Block {
     let text = match raw.text {
         RawText::None => Inline::new(),
-        RawText::Source(source) => parse(&source, refs, syntax).content,
+        RawText::Source(source) => parse_content(&source, refs, syntax),
         RawText::Plain(text) => Inline::plain(&text),
     };
     Block {
@@ -330,10 +330,11 @@ impl<'a> Reader<'a> {
     }
 
     /// Skip inline events up to the next block event. Returns where each
-    /// skipped event starts.
+    /// skipped event starts when inside a quote.
     fn skip_inline(&mut self) -> Vec<usize> {
         let mut starts = Vec::new();
         let mut depth = 0usize;
+        let collect = self.quotes > 0;
         while let Some((event, range)) = self.events.get(self.at) {
             match event {
                 Event::Rule => break,
@@ -343,7 +344,9 @@ impl<'a> Reader<'a> {
                 Event::End(_) => depth -= 1,
                 _ => {}
             }
-            starts.push(range.start);
+            if collect {
+                starts.push(range.start);
+            }
             self.at += 1;
         }
         starts
@@ -571,6 +574,10 @@ impl<'a> Reader<'a> {
     /// without the prefixes of the enclosing containers and without blanks
     /// in front. Blanks at the end of the last line go as well.
     fn text_lines(&self, range: Range<usize>, starts: &[usize]) -> String {
+        let slice = self.src[range.clone()].trim_end_matches('\n');
+        if !slice.contains('\n') {
+            return slice.trim_matches(blank).to_owned();
+        }
         let mut lines = Vec::new();
         let mut at = range.start;
         for (index, line) in self.src[range].split('\n').enumerate() {
