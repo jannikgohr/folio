@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 
-use folio_model::{BlockId, Inline, Origin, Position, TextKind, Unit, UnitKind};
+use folio_model::{BlockId, Inline, Origin, Position, Span, TextKind, Unit};
 use regex::{Regex, RegexBuilder};
 
 use crate::buffer::EditorError;
@@ -42,20 +42,43 @@ fn pattern(query: &str, options: &SearchOptions) -> Option<Regex> {
     RegexBuilder::new(&source).case_insensitive(!options.case_sensitive).build().ok()
 }
 
-/// The stretches of text in a block's content between its atoms, each with
-/// the content offset it starts at.
-fn runs(content: &Inline) -> Vec<(u32, String)> {
-    let mut runs = vec![(0, String::new())];
-    let mut offset = 0;
-    for unit in content.units() {
-        let len = unit.kind.len();
-        match unit.kind {
-            UnitKind::Char(c) => runs.last_mut().expect("there is always a run").1.push(c),
-            UnitKind::Atom(_) => runs.push((offset + len, String::new())),
+/// Call `visit` for each stretch of text in a block's content between its
+/// atoms, with the content offset it starts at. Borrows `&str` directly when
+/// a stretch is a single text span, and reuses `buf` only when consecutive
+/// text spans with different marks need to be joined.
+fn for_each_run(content: &Inline, buf: &mut String, mut visit: impl FnMut(u32, &str)) {
+    let spans = content.spans();
+    let mut offset = 0u32;
+    let mut run_start = 0u32;
+    buf.clear();
+    for (index, span) in spans.iter().enumerate() {
+        match span {
+            Span::Text { text, .. } => {
+                if buf.is_empty() {
+                    let next_is_text = matches!(spans.get(index + 1), Some(Span::Text { .. }));
+                    if !next_is_text {
+                        visit(offset, text);
+                    } else {
+                        run_start = offset;
+                        buf.push_str(text);
+                    }
+                } else {
+                    buf.push_str(text);
+                }
+                offset += text.len() as u32;
+            }
+            Span::Atom { .. } => {
+                if !buf.is_empty() {
+                    visit(run_start, buf);
+                    buf.clear();
+                }
+                offset += 1;
+            }
         }
-        offset += len;
     }
-    runs
+    if !buf.is_empty() {
+        visit(run_start, buf);
+    }
 }
 
 /// Give `replacement` the casing of `found`.
@@ -102,22 +125,24 @@ impl Editor {
     /// Every match of a query, in reading order.
     pub fn find(&self, query: &str, options: &SearchOptions) -> Vec<Match> {
         let Some(pattern) = pattern(query, options) else { return Vec::new() };
-        let schema = self.doc.schema().clone();
+        let schema = self.doc.schema();
+        let tree = self.doc.tree();
         let mut matches = Vec::new();
-        for node in self.doc.tree().iter() {
+        let mut buf = String::new();
+        for node in tree.iter() {
             if schema.spec(&node.kind).text == TextKind::None {
                 continue;
             }
-            for (start, text) in runs(&node.text) {
+            for_each_run(&node.text, &mut buf, |start, text| {
                 // A pattern that matches nothing at all would match at
                 // every place. Those are not matches.
-                matches.extend(pattern.find_iter(&text).filter(|found| !found.is_empty()).map(|found| {
+                matches.extend(pattern.find_iter(text).filter(|found| !found.is_empty()).map(|found| {
                     Match {
                         block: node.id.clone(),
                         range: start + found.start() as u32..start + found.end() as u32,
                     }
                 }));
-            }
+            });
         }
         matches
     }
@@ -134,15 +159,13 @@ impl Editor {
     /// the groups of a regular expression filled in and the casing of the
     /// match.
     fn replacement_for(
-        &self,
-        query: &str,
+        compiled: Option<&Regex>,
         found: &str,
         replacement: &str,
         options: &SearchOptions,
     ) -> String {
         let mut text = replacement.to_owned();
-        if options.regex
-            && let Some(pattern) = pattern(query, options)
+        if let Some(pattern) = compiled
             && let Some(groups) = pattern.captures(found)
         {
             text.clear();
@@ -189,6 +212,7 @@ impl Editor {
         options: &SearchOptions,
     ) -> Result<(), EditorError> {
         let Some(last) = matches.last() else { return Ok(()) };
+        let compiled = if options.regex { pattern(query, options) } else { None };
         self.change(false, |editor| {
             let mut caret = Position::new(last.block.clone(), last.range.start, folio_model::Affinity::After);
             // Back to front, so that the offsets of earlier matches in the
@@ -200,7 +224,7 @@ impl Editor {
                     _ => editor.doc.inline(&found.block).unwrap_or_default(),
                 };
                 let old: String = content.slice(found.range.clone()).plain_text();
-                let text = editor.replacement_for(query, &old, replacement, options);
+                let text = Self::replacement_for(compiled.as_ref(), &old, replacement, options);
                 if found == last {
                     caret.offset = found.range.start + text.len() as u32;
                 } else if found.block == last.block {
@@ -256,26 +280,39 @@ impl FindBar {
     /// current match becomes the first one at or behind the caret.
     pub fn search(&mut self, editor: &Editor) {
         self.matches = editor.find(&self.query, &self.options);
-        let tree = editor.doc().tree();
-        let order = |block: &BlockId| tree.iter().position(|node| &node.id == block);
-        let caret = editor.selection().map(|selection| {
-            let start = if selection.anchor.block == selection.head.block {
-                selection.anchor.offset.min(selection.head.offset)
-            } else {
-                selection.head.offset
-            };
-            (order(&selection.head.block), start)
-        });
-        self.current = match caret {
-            _ if self.matches.is_empty() => None,
-            Some(caret) => Some(
-                self.matches
-                    .iter()
-                    .position(|found| (order(&found.block), found.range.start) >= caret)
-                    .unwrap_or(0),
-            ),
-            None => Some(0),
+        if self.matches.is_empty() {
+            self.current = None;
+            return;
+        }
+        let Some(selection) = editor.selection() else {
+            self.current = Some(0);
+            return;
         };
+        let start = if selection.anchor.block == selection.head.block {
+            selection.anchor.offset.min(selection.head.offset)
+        } else {
+            selection.head.offset
+        };
+        let tree = editor.doc().tree();
+        // `self.matches` is already in document order, so one forward walk
+        // finds the first match at or behind the caret without rescanning.
+        let mut at = 0;
+        for node in tree.iter() {
+            if node.id == selection.head.block {
+                while at < self.matches.len()
+                    && self.matches[at].block == node.id
+                    && self.matches[at].range.start < start
+                {
+                    at += 1;
+                }
+                self.current = Some(if at < self.matches.len() { at } else { 0 });
+                return;
+            }
+            while at < self.matches.len() && self.matches[at].block == node.id {
+                at += 1;
+            }
+        }
+        self.current = Some(0);
     }
 
     /// Type into the field that has the caret.

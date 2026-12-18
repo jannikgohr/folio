@@ -548,5 +548,9 @@ fn stick(
         };
         doc.stick(&Position::new(block.clone(), content, affinity))
     };
+    if selection.anchor == selection.head {
+        let pos = stick(selection.head, selection.head)?;
+        return Ok((pos.clone(), pos));
+    }
     Ok((stick(selection.anchor, selection.head)?, stick(selection.head, selection.anchor)?))
 }

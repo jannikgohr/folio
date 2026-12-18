@@ -6,9 +6,11 @@
 //! selection, findings and what other replicas did to it all stay where
 //! they are.
 
+use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use folio_model::{Block, Edit, Node, Origin, Parent};
+use folio_markdown::attr;
+use folio_model::{AttrValue, Attrs, Block, Edit, Inline, Node, Origin, Parent, Span, kind};
 
 use crate::buffer::EditorError;
 use crate::editor::Editor;
@@ -33,23 +35,71 @@ fn same(node: &Node, block: &Block) -> bool {
         && node.children.iter().zip(&block.children).all(|(node, block)| same(node, block))
 }
 
+/// Hash block attributes directly into `hasher` without allocating.
+fn hash_attrs(attrs: &Attrs, hasher: &mut impl Hasher) {
+    attrs.len().hash(hasher);
+    for (key, value) in attrs {
+        key.hash(hasher);
+        match value {
+            AttrValue::Str(s) => {
+                0u8.hash(hasher);
+                s.hash(hasher);
+            }
+            AttrValue::Bool(b) => {
+                1u8.hash(hasher);
+                b.hash(hasher);
+            }
+            AttrValue::Int(n) => {
+                2u8.hash(hasher);
+                n.hash(hasher);
+            }
+        }
+    }
+}
+
+/// Hash inline content directly into `hasher` without allocating.
+fn hash_inline(text: &Inline, hasher: &mut impl Hasher) {
+    let spans = text.spans();
+    spans.len().hash(hasher);
+    for span in spans {
+        match span {
+            Span::Text { text, marks } => {
+                0u8.hash(hasher);
+                text.hash(hasher);
+                marks.hash(hasher);
+            }
+            Span::Atom { atom, marks } => {
+                1u8.hash(hasher);
+                atom.hash(hasher);
+                marks.hash(hasher);
+            }
+        }
+    }
+}
+
 /// A number that is the same for a node and a block that are the same.
-fn print_of(kind: &str, attrs: &folio_model::Attrs, text: &folio_model::Inline, children: &[u64]) -> u64 {
+fn node_print(node: &Node) -> u64 {
     let mut hasher = DefaultHasher::new();
-    kind.hash(&mut hasher);
-    format!("{attrs:?}{text:?}").hash(&mut hasher);
-    children.hash(&mut hasher);
+    node.kind.hash(&mut hasher);
+    hash_attrs(&node.attrs, &mut hasher);
+    hash_inline(&node.text, &mut hasher);
+    node.children.len().hash(&mut hasher);
+    for child in &node.children {
+        node_print(child).hash(&mut hasher);
+    }
     hasher.finish()
 }
 
-fn node_print(node: &Node) -> u64 {
-    let children: Vec<u64> = node.children.iter().map(node_print).collect();
-    print_of(&node.kind, &node.attrs, &node.text, &children)
-}
-
 fn block_print(block: &Block) -> u64 {
-    let children: Vec<u64> = block.children.iter().map(block_print).collect();
-    print_of(&block.kind, &block.attrs, &block.text, &children)
+    let mut hasher = DefaultHasher::new();
+    block.kind.hash(&mut hasher);
+    hash_attrs(&block.attrs, &mut hasher);
+    hash_inline(&block.text, &mut hasher);
+    block.children.len().hash(&mut hasher);
+    for child in &block.children {
+        block_print(child).hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// For lists too long to compare pair by pair: the blocks that occur
@@ -125,8 +175,11 @@ fn kept(old: &[u64], new: &[u64]) -> Vec<(usize, usize)> {
 
 /// A number that is the same for blocks of one kind with the same text,
 /// whatever else they hold.
-fn shallow_print(kind: &str, text: &folio_model::Inline) -> u64 {
-    print_of(kind, &folio_model::Attrs::new(), text, &[])
+fn shallow_print(kind: &str, text: &Inline) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    kind.hash(&mut hasher);
+    hash_inline(text, &mut hasher);
+    hasher.finish()
 }
 
 /// Whether one text looks like an edit of the other: what they share at
@@ -150,10 +203,12 @@ fn align(old: &[Node], new: &[Block]) -> Vec<(usize, usize)> {
         ends: (usize, usize),
         mut look: impl FnMut(std::ops::Range<usize>, std::ops::Range<usize>) -> Vec<(usize, usize)>,
     ) -> Vec<(usize, usize)> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(pairs.len());
         let (mut i, mut j) = (0, 0);
         for (keep_old, keep_new) in pairs.into_iter().chain([ends]) {
-            out.extend(look(i..keep_old, j..keep_new));
+            if i < keep_old && j < keep_new {
+                out.extend(look(i..keep_old, j..keep_new));
+            }
             if (keep_old, keep_new) != ends {
                 out.push((keep_old, keep_new));
             }
@@ -167,27 +222,30 @@ fn align(old: &[Node], new: &[Block]) -> Vec<(usize, usize)> {
     let new_prints: Vec<u64> = new.iter().map(block_print).collect();
     let pairs = kept(&old_prints, &new_prints);
     // Blocks with the same text, whose attributes or children changed.
-    let old_prints: Vec<u64> = old.iter().map(|node| shallow_print(&node.kind, &node.text)).collect();
-    let new_prints: Vec<u64> = new.iter().map(|block| shallow_print(&block.kind, &block.text)).collect();
     let pairs = refine(pairs, ends, |olds, news| {
-        let found = kept(&old_prints[olds.clone()], &new_prints[news.clone()]);
+        let old_prints: Vec<u64> =
+            old[olds.clone()].iter().map(|node| shallow_print(&node.kind, &node.text)).collect();
+        let new_prints: Vec<u64> =
+            new[news.clone()].iter().map(|block| shallow_print(&block.kind, &block.text)).collect();
+        let found = kept(&old_prints, &new_prints);
         found.into_iter().map(|(i, j)| (olds.start + i, news.start + j)).collect()
     });
     // Blocks whose text was edited: the next new block of the kind that
     // reads alike.
-    let old_texts: Vec<String> = old.iter().map(|node| node.text.plain_text()).collect();
-    let new_texts: Vec<String> = new.iter().map(|block| block.text.plain_text()).collect();
     let pairs = refine(pairs, ends, |olds, news| {
         let mut found = Vec::new();
         if olds.len().max(news.len()) > MAX_REWRITE {
             return found;
         }
+        let old_texts: Vec<String> = old[olds.clone()].iter().map(|node| node.text.plain_text()).collect();
+        let new_texts: Vec<String> = new[news.clone()].iter().map(|block| block.text.plain_text()).collect();
         let mut from = news.start;
-        for i in olds {
+        for i in olds.clone() {
+            let old_text = &old_texts[i - olds.start];
             // Not far ahead: an edit moves a block by a few places, and
             // a long stretch of new blocks must not cost its square.
             let alike = (from..news.end.min(from + NEAR))
-                .find(|j| old[i].kind == new[*j].kind && similar(&old_texts[i], &new_texts[*j]));
+                .find(|j| old[i].kind == new[*j].kind && similar(old_text, &new_texts[*j - news.start]));
             if let Some(j) = alike {
                 found.push((i, j));
                 from = j + 1;
@@ -263,6 +321,70 @@ fn change(edit: &mut Edit<'_>, node: &Node, block: &Block) -> Result<(), EditorE
     sync_children(edit, Parent::Block(&node.id), &node.children, &block.children)
 }
 
+/// The largest number a list item can carry in CommonMark (mirrors `folio-markdown`).
+const MAX_NUMBER: i64 = 999_999_999;
+
+/// Conservative check for whether a single `block` (excluding its children) is
+/// already in [`folio_markdown::canonical`] form.
+fn is_canonical_block(block: &Block) -> bool {
+    match block.kind.as_str() {
+        kind::HEADING => {
+            matches!(block.attrs.get(attr::LEVEL), Some(AttrValue::Int(level)) if (1..=6).contains(level))
+        }
+        kind::LIST_ITEM => {
+            if block.attrs.get(attr::ORDERED) == Some(&AttrValue::Bool(true)) {
+                match block.attrs.get(attr::START) {
+                    None => true,
+                    // `start == 1` depends on whether the previous sibling is a native ordered item;
+                    // fall back to `folio_markdown::canonical` in that rare case.
+                    Some(AttrValue::Int(start)) => (0..=MAX_NUMBER).contains(start) && *start != 1,
+                    _ => false,
+                }
+            } else {
+                !block.attrs.contains_key(attr::ORDERED) && !block.attrs.contains_key(attr::START)
+            }
+        }
+        kind::CODE_BLOCK => match block.attrs.get(attr::INFO) {
+            None => true,
+            Some(AttrValue::Str(info)) => !info.is_empty(),
+            _ => false,
+        },
+        kind::TABLE => {
+            let columns = block.children.iter().map(|row| row.children.len()).max().unwrap_or(0);
+            let rows_even =
+                block.children.iter().all(|row| row.kind != kind::TABLE_ROW || row.children.len() == columns);
+            let align_ok = match block.attrs.get(attr::ALIGN) {
+                None => true,
+                Some(AttrValue::Str(align)) => {
+                    align.len() == columns
+                        && align.bytes().all(|b| matches!(b, b'l' | b'c' | b'r' | b'-'))
+                        && align.bytes().any(|b| b != b'-')
+                }
+                _ => false,
+            };
+            rows_even && align_ok
+        }
+        _ => true,
+    }
+}
+
+/// Conservative check for whether `blocks` is already in [`folio_markdown::canonical`]
+/// form, so `sync_blocks` can borrow `blocks` without cloning the whole tree.
+/// Returning `false` simply falls back to `folio_markdown::canonical(blocks)`.
+fn is_canonical(blocks: &[Block]) -> bool {
+    blocks.iter().all(|block| is_canonical_block(block) && is_canonical(&block.children))
+}
+
+/// Whether `node` and `block` are equal and `block`'s subtree is already canonical.
+fn same_and_canonical(node: &Node, block: &Block) -> bool {
+    node.kind == block.kind
+        && is_canonical_block(block)
+        && node.attrs == block.attrs
+        && node.text == block.text
+        && node.children.len() == block.children.len()
+        && node.children.iter().zip(&block.children).all(|(node, block)| same_and_canonical(node, block))
+}
+
 impl Editor {
     /// Make the document hold `blocks`, changing as little as possible.
     /// This is for a file that changed on disk: import it and hand the
@@ -270,13 +392,23 @@ impl Editor {
     /// change is not one of the user's, so undo skips it. Returns whether
     /// anything changed.
     pub fn sync_blocks(&mut self, blocks: &[Block]) -> Result<bool, EditorError> {
-        let target = folio_markdown::canonical(blocks);
         let tree = self.doc.tree();
-        let unchanged = tree.blocks.len() == target.len()
-            && tree.blocks.iter().zip(&target).all(|(node, block)| same(node, block));
-        if unchanged {
+        if tree.blocks.len() == blocks.len()
+            && tree.blocks.iter().zip(blocks).all(|(node, block)| same_and_canonical(node, block))
+        {
             return Ok(false);
         }
+        let target: Cow<'_, [Block]> = if is_canonical(blocks) {
+            Cow::Borrowed(blocks)
+        } else {
+            let canonical = folio_markdown::canonical(blocks);
+            if tree.blocks.len() == canonical.len()
+                && tree.blocks.iter().zip(&canonical).all(|(node, block)| same(node, block))
+            {
+                return Ok(false);
+            }
+            Cow::Owned(canonical)
+        };
         self.end_typing();
         self.doc.edit(Origin::System, |edit| sync_children(edit, Parent::Root, &tree.blocks, &target))?;
         let _ = self.refresh().max_gone(self.drop_unlisted());

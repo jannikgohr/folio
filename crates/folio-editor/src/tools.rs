@@ -3,9 +3,7 @@
 //! each button does, whether it applies at the caret and whether it is on.
 
 use folio_markdown::attr;
-use folio_model::{
-    Affinity, AttrValue, Attrs, BlockId, Inline, NewBlock, Node, Origin, Position, kind, mark,
-};
+use folio_model::{Affinity, AttrValue, Attrs, IdSet, Inline, NewBlock, Node, Origin, Position, kind, mark};
 
 use crate::buffer::EditorError;
 use crate::commands::{Outline, Row, parts_have};
@@ -181,10 +179,21 @@ impl Editor {
         let block = caret.as_ref().and_then(|(id, _)| find(&tree.blocks, None, id));
         let (undo, redo) = self.doc.undo_depth();
         let range = self.has_range();
-        // Finding the parts reads the whole outline, so only once.
-        let parts = self.selected_parts().unwrap_or_default();
+        // Only build an outline when the selection spans multiple blocks, and share it.
+        let outline = self.far_anchor.is_some().then(|| Outline::of(&self.doc));
+        let parts = match &outline {
+            Some(outline) => self.selected_parts_in(outline).unwrap_or_default(),
+            None => self.selected_parts().unwrap_or_default(),
+        };
         let rich = caret.as_ref().is_some_and(|(id, _)| self.is_rich(id));
-        let turnable = self.selected_turnable();
+        let turnable_rows = outline.as_ref().map(|outline| self.selected_turnable_in(outline));
+        let turnable: Vec<(&str, &Attrs)> = match &turnable_rows {
+            Some(rows) => rows.iter().map(|row| (row.kind.as_str(), &row.attrs)).collect(),
+            None => block
+                .filter(|(node, _)| TURNS.contains(&node.kind.as_str()))
+                .map(|(node, _)| vec![(node.kind.as_str(), &node.attrs)])
+                .unwrap_or_default(),
+        };
         let state = |tool: Tool| match tool {
             Tool::Undo => ToolState { enabled: undo > 0, active: false },
             Tool::Redo => ToolState { enabled: redo > 0, active: false },
@@ -207,7 +216,7 @@ impl Editor {
                 let enabled = !turnable.is_empty();
                 ToolState {
                     enabled,
-                    active: enabled && turnable.iter().all(|row| tool.describes(&row.kind, &row.attrs)),
+                    active: enabled && turnable.iter().all(|(kind, attrs)| tool.describes(kind, attrs)),
                 }
             }
             _ => {
@@ -266,20 +275,32 @@ impl Editor {
         let list = matches!(target, Tool::BulletList | Tool::NumberedList | Tool::TaskList);
         self.change(false, |editor| {
             let selection = editor.selection();
-            let rows = editor.selected_turnable();
-            let rows = if list { editor.whole_lists(&rows) } else { rows };
+            let targets: Vec<(folio_model::BlockId, Attrs)> = if !list && editor.far_anchor.is_none() {
+                let tree = editor.doc.tree();
+                editor
+                    .caret()
+                    .ok()
+                    .and_then(|(id, _)| tree.find(&id))
+                    .filter(|node| TURNS.contains(&node.kind.as_str()))
+                    .map(|node| vec![(node.id.clone(), node.attrs.clone())])
+                    .unwrap_or_default()
+            } else {
+                let outline = Outline::of(&editor.doc);
+                let rows = editor.selected_turnable_in(&outline);
+                let rows = if list { whole_lists_in(&outline, &rows) } else { rows };
+                rows.into_iter().map(|row| (row.id, row.attrs)).collect()
+            };
             // Last first, so the children a block moves out do not shift
             // the ones still to come.
-            for row in rows.iter().rev() {
+            for (row_id, row_attrs) in targets.iter().rev() {
                 let mut attrs = attrs.clone();
                 // A task keeps its tick and a numbered item its start.
                 for (key, kind) in [(attr::CHECKED, attr::CHECKED), (attr::START, attr::ORDERED)] {
-                    if let (true, Some(value)) = (attrs.contains_key(kind), row.attrs.get(key)) {
+                    if let (true, Some(value)) = (attrs.contains_key(kind), row_attrs.get(key)) {
                         attrs.insert(key.to_owned(), value.clone());
                     }
                 }
-                let outline = Outline::of(&editor.doc);
-                editor.turn_into_at(outline.row(&row.id)?, kind, attrs)?;
+                editor.turn_into_id(row_id, kind, attrs)?;
             }
             editor.keep_selection(selection)
         })?;
@@ -287,35 +308,12 @@ impl Editor {
     }
 
     /// The selected blocks a button can turn into another kind.
-    fn selected_turnable(&self) -> Vec<Row> {
-        let outline = Outline::of(&self.doc);
-        let Ok((start, end)) = self.ordered_selection(&outline) else { return Vec::new() };
+    fn selected_turnable_in(&self, outline: &Outline) -> Vec<Row> {
+        let Ok((start, end)) = self.ordered_selection(outline) else { return Vec::new() };
         let (Ok(first), Ok(last)) = (outline.find(&start.block), outline.find(&end.block)) else {
             return Vec::new();
         };
         outline.rows[first..=last].iter().filter(|row| TURNS.contains(&row.kind.as_str())).cloned().collect()
-    }
-
-    /// The rows and every other item of the lists they are in, in reading
-    /// order. A list is a run of sibling items that are all numbered or all
-    /// not, as Markdown reads it.
-    fn whole_lists(&self, rows: &[Row]) -> Vec<Row> {
-        let outline = Outline::of(&self.doc);
-        let numbered = |row: &Row| row.attrs.get(attr::ORDERED) == Some(&AttrValue::Bool(true));
-        let mut ids: Vec<&BlockId> = rows.iter().map(|row| &row.id).collect();
-        for row in rows.iter().filter(|row| row.is(kind::LIST_ITEM)) {
-            for step in [-1, 1] {
-                let mut at = row;
-                while let Some(next) = outline
-                    .sibling(at, step)
-                    .filter(|next| next.is(kind::LIST_ITEM) && numbered(next) == numbered(row))
-                {
-                    ids.push(&next.id);
-                    at = next;
-                }
-            }
-        }
-        outline.rows.iter().filter(|row| ids.contains(&&row.id)).cloned().collect()
     }
 
     /// Put the text of the selected blocks into one new block of `kind`,
@@ -358,6 +356,27 @@ impl Editor {
         })?;
         Ok(true)
     }
+}
+
+/// The rows and every other item of the lists they are in, in reading
+/// order. A list is a run of sibling items that are all numbered or all
+/// not, as Markdown reads it.
+fn whole_lists_in(outline: &Outline, rows: &[Row]) -> Vec<Row> {
+    let numbered = |row: &Row| row.attrs.get(attr::ORDERED) == Some(&AttrValue::Bool(true));
+    let mut ids: IdSet = rows.iter().map(|row| row.id.clone()).collect();
+    for row in rows.iter().filter(|row| row.is(kind::LIST_ITEM)) {
+        for step in [-1, 1] {
+            let mut at = row;
+            while let Some(next) = outline
+                .sibling(at, step)
+                .filter(|next| next.is(kind::LIST_ITEM) && numbered(next) == numbered(row))
+            {
+                ids.insert(next.id.clone());
+                at = next;
+            }
+        }
+    }
+    outline.rows.iter().filter(|row| ids.contains(&row.id)).cloned().collect()
 }
 
 /// A block and its parent.
