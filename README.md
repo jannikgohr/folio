@@ -28,6 +28,7 @@ The package's [README](packages/folio-codemirror/README.md) says how a host uses
 The core owns these keys, so the web editor and the native one share them. Ctrl means Cmd on a Mac.
 
 - Ctrl+Z and Ctrl+Y undo and redo. Ctrl+B, Ctrl+I and Ctrl+E toggle bold, italic and code. In the web editor Ctrl+Shift+X toggles strike.
+- Enter splits the block, and Shift+Enter breaks the line inside it.
 - Copy, cut and paste carry Markdown.
 - Selected text shows a toolbar for bold, italic, strike, code and link. Ctrl+K opens the link popover for the selection or for the link at the caret: Enter applies the address, Delete removes the link, Escape cancels. Ctrl and a click opens a link.
 - Ctrl+F opens the find bar. Enter and Shift+Enter walk the matches, Tab goes to the replacement, Enter there replaces, Ctrl+Enter replaces all, Escape closes.

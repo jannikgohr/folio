@@ -16,9 +16,11 @@ Type here. **Bold**, *emphasis*, ~~strike~~, `code` and [a link](https://example
 | Math | KaTeX, $x^2$ | yes |
 
 > [!tip] A callout
+>
 > A quote whose first line starts with `[!type]`. The icon stands in for the marker until the caret reaches it.
 
 > [!warning]
+>
 > Without a title the type names it.
 
 ---

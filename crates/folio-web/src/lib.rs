@@ -465,6 +465,7 @@ impl Session {
         let editor = &mut self.editor;
         let done = match name {
             "enter" => editor.enter(),
+            "line_break" => editor.line_break(),
             "backspace" => editor.backspace(),
             "delete" => editor.delete(),
             "indent" => editor.indent(),

@@ -1845,7 +1845,7 @@ impl FolioView {
             Key::Character(text) => self.editor.insert(text),
             Key::Named(NamedKey::Enter) if command && shift => self.editor.open_above(),
             Key::Named(NamedKey::Enter) if command => self.editor.exit_block(),
-            Key::Named(NamedKey::Enter) if shift => self.editor.insert("\n"),
+            Key::Named(NamedKey::Enter) if shift => self.editor.line_break(),
             Key::Named(NamedKey::Enter) => self.editor.enter(),
             Key::Named(NamedKey::Backspace) if command => self.editor.delete_word(false),
             Key::Named(NamedKey::Backspace) => self.editor.backspace(),

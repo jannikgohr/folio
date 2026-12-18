@@ -11,6 +11,7 @@ use folio_model::{Attrs, kind, mark};
 enum Key {
     Type(&'static str),
     Enter,
+    ShiftEnter,
     CtrlEnter,
     CtrlShiftEnter,
     OpenStart,
@@ -47,6 +48,7 @@ fn press(editor: &mut Editor, key: Key) {
             }
         }
         Enter => editor.enter().unwrap(),
+        ShiftEnter => editor.line_break().unwrap(),
         CtrlEnter => editor.exit_block().unwrap(),
         CtrlShiftEnter => editor.open_above().unwrap(),
         OpenStart => editor.open_start().unwrap(),
@@ -113,6 +115,21 @@ fn enter_splits_blocks() {
         ("a«bc|d", &[Enter], "a\n\n|d"),
         ("a«b\n\nc|d", &[Enter], "a\n\n|d"),
         ("```\na|b\n```", &[Enter], "```\na\n|b\n```"),
+    ]);
+}
+
+#[test]
+fn shift_enter_breaks_the_line_where_the_block_can_hold_a_break() {
+    check(&[
+        ("a|b", &[ShiftEnter], "a\n|b"),
+        ("> [!tip]|", &[ShiftEnter, Type("x")], "> [!tip]\n> x|"),
+        ("- a|b", &[ShiftEnter], "- a\n  |b"),
+        ("```\na|b\n```", &[ShiftEnter], "```\na\n|b\n```"),
+        // A heading holds one line.
+        ("# Ti|tle", &[ShiftEnter], "# Ti\n\n|tle"),
+        // A selection across blocks goes first, so the block that stays decides.
+        ("# a«b\n\nc|d", &[ShiftEnter], "# a\n\n|d"),
+        ("a«b\n\n# c|d", &[ShiftEnter], "a\n|d"),
     ]);
 }
 

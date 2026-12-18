@@ -72,6 +72,7 @@ function keys(core: FolioCore, hostKeys: boolean) {
   return Prec.high(
     keymap.of([
       { key: 'Enter', run: run(core, 'enter') },
+      { key: 'Shift-Enter', run: run(core, 'line_break') },
       { key: 'Backspace', run: run(core, 'backspace') },
       { key: 'Delete', run: run(core, 'delete') },
       { key: 'Tab', run: run(core, 'indent') },
