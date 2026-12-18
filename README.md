@@ -19,7 +19,7 @@ pnpm build:wasm
 pnpm demo
 ```
 
-It shows the sample note twice. Both copies are replicas of one document, so a change in one shows in the other, with the other's caret and selection. `?single` shows one copy, and `?large&single` opens a note of one megabyte. `pnpm build:demo` writes a static build with relative paths to `packages/folio-codemirror/dist`.
+It shows the sample note twice. Both copies are replicas of one document, so a change in one shows in the other, with the other's caret and selection. `?single` shows one copy, and `?large&single` opens a note of one megabyte. `pnpm build:demo` writes a static build with relative paths to `packages/folio-codemirror/dist`. Each push to `main` publishes that build to GitHub Pages.
 
 The package's [README](packages/folio-codemirror/README.md) says how a host uses the editor.
 
