@@ -16,12 +16,12 @@ import { redrawView } from './pictures';
 export interface CreateOptions extends FolioOptions {
   parent: HTMLElement;
   /** Whether `@name` is a mention: on unless set. It is fixed for the
-   *  life of the editor. Every reader and writer of the note has to agree
+   *  life of the core. Every reader and writer of the note has to agree
    *  on it, `seedUpdate` too: off, `@name` is text. */
   mentions?: boolean;
   /** Links whose address starts with one of these hold no prose for
    *  `host.check`, like links to notes or people. Fixed for the life of
-   *  the editor. */
+   *  the core. */
   uncheckedLinks?: string[];
   /** The note's Yjs state, for a note that syncs. A state that nothing
    *  ever wrote to, such as an empty one, is seeded from `markdown` as
@@ -41,6 +41,12 @@ export interface CreateOptions extends FolioOptions {
 }
 
 export type UpdateListener = (update: Uint8Array, origin: unknown) => void;
+
+/** What `attachFolio` takes: what `createFolio` does, but what the core
+ *  holds already. `mentions` and `uncheckedLinks` stay as the core was
+ *  made with; the types leave them out and a value passed anyway does
+ *  nothing. */
+export type AttachOptions = Omit<CreateOptions, 'state' | 'markdown' | 'mentions' | 'uncheckedLinks'>;
 
 export interface Folio {
   view: EditorView;
@@ -93,10 +99,20 @@ export interface Folio {
    *  put the caret there and focus the editor. The core puts the caret
    *  where it may stand: behind a heading's `#` marker. */
   reveal(pos: number): void;
+  /** Whether `run('undo')` or `run('redo')` has a group of local
+   *  changes to take back, as the toolbar's buttons show it. */
+  canUndo(): boolean;
+  canRedo(): boolean;
   /** Close the editor and free the core. A second call does nothing.
    *  After it, the methods that answer from the note, such as `markdown`,
    *  throw, and the others do nothing: `run` answers false. */
   destroy(): void;
+  /** Close the editor as `destroy` does, but keep the core, with the
+   *  note, its undo history and its selection, and hand it to the host,
+   *  which gives it to `attachFolio` later or frees it with `free()`.
+   *  Updates the core held for listeners are dropped. Answers undefined
+   *  once the `Folio` is closed. */
+  detach(): FolioEditor | undefined;
 }
 
 let loading: Promise<unknown> | undefined;
@@ -114,7 +130,7 @@ export async function createFolio(options: CreateOptions): Promise<Folio> {
   const { state, markdown } = options;
   if (state === undefined) {
     const core = markdown === undefined ? FolioEditor.replica(syntax) : new FolioEditor(markdown, syntax);
-    return folioFor(core, options);
+    return attachFolio(core, options);
   }
   const core = FolioEditor.replica(syntax);
   try {
@@ -127,18 +143,21 @@ export async function createFolio(options: CreateOptions): Promise<Folio> {
     core.free();
     throw error;
   }
-  return folioFor(core, options);
+  return attachFolio(core, options);
 }
 
-/** A `Folio` on a core that is open already. */
-export function folioFor(
-  core: FolioEditor,
-  options: Omit<CreateOptions, 'state' | 'markdown' | 'mentions' | 'uncheckedLinks'>
-): Folio {
+/** A `Folio` on a core that is open already, such as one `detach`
+ *  handed over. The options apply as at `createFolio`: one left out takes
+ *  its default, not what the last `Folio` on the core had. The view starts
+ *  with the core's selection. Updates the core held from before are not
+ *  reported. The `Folio` owns the core until `destroy` frees it or
+ *  `detach` hands it back. */
+export function attachFolio(core: FolioEditor, options: AttachOptions): Folio {
   let remote = false;
   let origin: unknown = null;
   const listeners = new Set<UpdateListener>();
   core.shareUpdates();
+  core.takeUpdates();
   const report = () => {
     for (const shared of core.takeUpdates()) {
       for (const listener of [...listeners]) listener(shared.update, shared.remote ? origin : null);
@@ -160,17 +179,24 @@ export function folioFor(
       })
     ])
   });
-  let destroyed = false;
+  let closed = false;
+  const close = () => {
+    if (closed) return false;
+    closed = true;
+    listeners.clear();
+    view.destroy();
+    return true;
+  };
   const reads =
     <A extends unknown[], R>(read: (...args: A) => R) =>
     (...args: A) => {
-      if (destroyed) throw new Error('[folio] this Folio is destroyed');
+      if (closed) throw new Error('[folio] this Folio is closed');
       return read(...args);
     };
   const acts =
     <A extends unknown[]>(act: (...args: A) => unknown) =>
     (...args: A) => {
-      if (!destroyed) act(...args);
+      if (!closed) act(...args);
     };
   return {
     view,
@@ -197,7 +223,7 @@ export function folioFor(
     replaceMarkdown: acts((markdown: string) => applyAnswer(view, core.replaceMarkdown(markdown), false)),
     insertMarkdown: acts((markdown: string) => applyAnswer(view, core.paste(markdown))),
     run: (command) => {
-      if (destroyed) return false;
+      if (closed) return false;
       const done = runCore(view, core, command);
       if (command === 'open_start') view.focus();
       return done;
@@ -214,11 +240,15 @@ export function folioFor(
       view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { y: 'start' }) });
       view.focus();
     }),
+    canUndo: reads(() => core.canUndo()),
+    canRedo: reads(() => core.canRedo()),
     destroy() {
-      if (destroyed) return;
-      destroyed = true;
-      view.destroy();
-      core.free();
+      if (close()) core.free();
+    },
+    detach() {
+      if (!close()) return undefined;
+      core.takeUpdates();
+      return core;
     }
   };
 }

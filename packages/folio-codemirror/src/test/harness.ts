@@ -9,7 +9,7 @@ import { EditorSelection, type Text } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import fc from 'fast-check';
 import { FolioEditor, initSync } from '../../wasm/folio_web.js';
-import { type Folio, folioFor } from '../editor';
+import { attachFolio, type Folio } from '../editor';
 import { applyAnswer, type CoreBlock } from '../index';
 
 initSync({ module: readFileSync(resolve(__dirname, '../../wasm/folio_web_bg.wasm')) });
@@ -53,7 +53,7 @@ export interface Side {
 
 /** A view on `core` that checks itself after every change. */
 export function mount(core: FolioEditor): Side {
-  const folio = folioFor(core, { parent: document.body, check: true });
+  const folio = attachFolio(core, { parent: document.body, check: true });
   return { core, view: folio.view, folio };
 }
 

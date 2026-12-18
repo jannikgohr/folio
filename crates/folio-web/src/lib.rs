@@ -1022,6 +1022,16 @@ impl Session {
         self.editor.doc().version()
     }
 
+    /// Whether there is a group of local changes to undo or redo, as the
+    /// toolbar's buttons show it.
+    pub fn can_undo(&self) -> bool {
+        self.editor.doc().undo_depth().0 > 0
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.editor.doc().undo_depth().1 > 0
+    }
+
     /// The selection as bytes that another replica reads with
     /// [`Session::remote_selection`]. They stick to the text, so they stay
     /// true while others edit. `None` without a selection.
@@ -1527,6 +1537,16 @@ impl FolioEditor {
     /// changes as a note will see.
     pub fn version(&self) -> f64 {
         self.0.version() as f64
+    }
+
+    #[wasm_bindgen(js_name = canUndo)]
+    pub fn can_undo(&self) -> bool {
+        self.0.can_undo()
+    }
+
+    #[wasm_bindgen(js_name = canRedo)]
+    pub fn can_redo(&self) -> bool {
+        self.0.can_redo()
     }
 
     #[wasm_bindgen(js_name = remoteSelection)]
