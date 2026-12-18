@@ -1047,6 +1047,18 @@ impl Editor {
         self.place_caret(&start.block, start.offset)
     }
 
+    /// Break the line at the caret inside its block, which Markdown writes
+    /// as a soft break. A heading holds one line, so there it splits the
+    /// block like Enter.
+    pub fn line_break(&mut self) -> Result<()> {
+        if self.has_range() {
+            self.delete_selection()?;
+        }
+        let (id, _) = self.caret()?;
+        let heading = locate(&self.doc.tree(), &id)?.node.kind == kind::HEADING;
+        if heading { self.enter() } else { self.insert("\n") }
+    }
+
     /// Split the block at the caret, or leave a list or quote from an
     /// empty block.
     pub fn enter(&mut self) -> Result<()> {

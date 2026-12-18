@@ -148,6 +148,14 @@ describe('folio in CodeMirror', () => {
     expect(view.state.doc.toString()).toBe('one');
   });
 
+  it('writes a soft line break on Shift-Enter', () => {
+    const { core, view } = open('> ab');
+    caret(view, 1);
+    view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }));
+    expect(view.state.doc.toString()).toBe('a\nb');
+    expect(core.markdown()).toBe('> a\n> b\n');
+  });
+
   it('hides markers away from the caret and shows them at it', () => {
     const { view } = open('a **b** c\n\nnext');
     caret(view, view.state.doc.length);
