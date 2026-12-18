@@ -349,7 +349,7 @@ class TaskBox extends WidgetType {
     box.disabled = this.readOnly;
     box.addEventListener('mousedown', (event) => {
       event.preventDefault();
-      if (!this.readOnly) applyAnswer(view, this.core.toggleTask(this.at));
+      if (!this.readOnly) applyAnswer(view, this.core.toggleTask(this.at), false);
     });
     return box;
   }
