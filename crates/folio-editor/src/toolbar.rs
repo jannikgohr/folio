@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use folio_model::{MarkValue, mark};
 
 use crate::buffer::EditorError;
-use crate::commands::Part;
+use crate::commands::{Part, parts_have};
 use crate::editor::Editor;
 
 /// What a link says: its address as `href` and maybe a `title`.
@@ -58,10 +58,11 @@ impl Editor {
     /// selection has its mark. Empty when no text that takes marks is
     /// selected, which is when there is no toolbar.
     pub fn toolbar(&self) -> Vec<(ToolbarItem, bool)> {
-        if !self.selected_parts().is_ok_and(|parts| !parts.is_empty()) {
+        let Ok(parts) = self.selected_parts() else { return Vec::new() };
+        if parts.is_empty() {
             return Vec::new();
         }
-        ToolbarItem::ALL.into_iter().map(|item| (item, self.has_mark(item.mark()))).collect()
+        ToolbarItem::ALL.into_iter().map(|item| (item, parts_have(&parts, item.mark()))).collect()
     }
 
     /// The link the popover would edit: the units it covers and the

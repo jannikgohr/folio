@@ -34,15 +34,19 @@ impl InputState {
 }
 
 impl Editor {
+    fn current_input_selection(&self, buffer: &crate::buffer::BlockBuffer) -> BufferSelection {
+        match self.far_anchor {
+            Some(_) => BufferSelection::caret(buffer.selection().head),
+            None => buffer.selection(),
+        }
+    }
+
     /// The text to show a keyboard, or `None` when no block has the caret.
     /// A selection that reaches into other blocks shows as a caret at its
     /// head, since the keyboard only sees one block.
     pub fn input_state(&self) -> Option<InputState> {
         let buffer = self.buffer.as_ref()?;
-        let selection = match self.far_anchor {
-            Some(_) => BufferSelection::caret(buffer.selection().head),
-            None => buffer.selection(),
-        };
+        let selection = self.current_input_selection(buffer);
         Some(InputState { text: buffer.text().to_owned(), selection, composing: None })
     }
 
@@ -56,14 +60,15 @@ impl Editor {
     /// not, because typing did more than put the text in, the keyboard has
     /// to be shown [`input_state`](Editor::input_state) again.
     pub fn apply_input(&mut self, state: &InputState) -> Result<bool> {
-        let shown = self.input_state().ok_or(EditorError::NoFocus)?;
+        let buffer = self.buffer.as_ref().ok_or(EditorError::NoFocus)?;
         if !state.is_valid() {
             return Err(EditorError::InvalidRange(state.selection.range()));
         }
-        if shown.text != state.text {
+        if buffer.text() != state.text {
+            let shown_selection = self.current_input_selection(buffer);
             let across = self.far_anchor.is_some();
-            let (range, inserted) = changed(&shown.text, &state.text, &shown, state);
-            let selected = shown.selection.range();
+            let (range, inserted) = changed(buffer.text(), &state.text, shown_selection, state);
+            let selected = shown_selection.range();
             let caret = selected.start;
             if across || range == selected {
                 // Typed over the selection, or at the caret.
@@ -80,21 +85,23 @@ impl Editor {
                     self.enter()?;
                     self.type_text(rest)?;
                 }
-            } else if Some(range.start) == previous_boundary(&shown.text, caret) && range.end == caret {
+            } else if Some(range.start) == previous_boundary(buffer.text(), caret) && range.end == caret {
                 self.backspace()?;
-            } else if range.start == caret && Some(range.end) == next_boundary(&shown.text, caret) {
+            } else if range.start == caret && Some(range.end) == next_boundary(buffer.text(), caret) {
                 self.delete()?;
             } else {
                 self.replace(range, "")?;
             }
         }
         // The keyboard may also have moved the caret.
-        let now = self.input_state().ok_or(EditorError::NoFocus)?;
-        if now.text == state.text && now.selection != state.selection {
+        let buffer = self.buffer.as_ref().ok_or(EditorError::NoFocus)?;
+        let now_selection = self.current_input_selection(buffer);
+        if buffer.text() == state.text && now_selection != state.selection {
             self.set_selection(state.selection)?;
         }
-        let now = self.input_state().ok_or(EditorError::NoFocus)?;
-        Ok(now.text == state.text && now.selection == state.selection)
+        let buffer = self.buffer.as_ref().ok_or(EditorError::NoFocus)?;
+        let now_selection = self.current_input_selection(buffer);
+        Ok(buffer.text() == state.text && now_selection == state.selection)
     }
 
     /// Type text that may hold line breaks.
@@ -119,10 +126,15 @@ impl Editor {
 /// it: a keyboard leaves the caret behind what it typed, so the text
 /// behind the new caret is taken as untouched first. If that does not
 /// describe typing at the old caret, the shortest stretch is taken.
-fn changed<'a>(old: &str, new: &'a str, shown: &InputState, state: &InputState) -> (Range<usize>, &'a str) {
+fn changed<'a>(
+    old: &str,
+    new: &'a str,
+    shown_selection: BufferSelection,
+    state: &InputState,
+) -> (Range<usize>, &'a str) {
     let behind_caret = new.len() - state.selection.range().end;
     let typed = stretch(old, new, behind_caret);
-    let selected = shown.selection.range();
+    let selected = shown_selection.range();
     let at_caret = typed.0 == selected || (typed.1.is_empty() && typed.0.end == selected.start);
     if at_caret { typed } else { stretch(old, new, usize::MAX) }
 }
