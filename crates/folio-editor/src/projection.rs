@@ -18,11 +18,10 @@
 //! key costs the lines it touches, not the length of the document. Places
 //! are counted in the view's [`Unit`].
 
-use std::collections::HashMap;
 use std::ops::Range;
 
 use folio_markdown::{ParsedInline, attr};
-use folio_model::{AttrValue, BlockId, Inline, Node, Position, Schema, TextKind, kind};
+use folio_model::{AttrValue, BlockId, IdMap, Inline, Node, Position, Schema, TextKind, kind};
 
 use crate::buffer::{BufferSelection, EditorError, Shape, read, write};
 use crate::callout::{self, Callout};
@@ -147,7 +146,8 @@ pub struct Update {
 pub struct Projection {
     unit: Unit,
     lines: Vec<Line>,
-    index: HashMap<BlockId, usize>,
+    index: IdMap<usize>,
+    prefix: PrefixSums,
     /// The block whose line shows its buffer.
     active: Option<BlockId>,
     /// The line the view typed into ahead of the core. The core may leave
@@ -167,7 +167,8 @@ impl Projection {
         let mut projection = Projection {
             unit,
             lines: Vec::new(),
-            index: HashMap::new(),
+            index: IdMap::default(),
+            prefix: PrefixSums::default(),
             active: editor.buffer().map(|buffer| buffer.block().clone()),
             typed: None,
             shape: editor.doc().take_changes().shape,
@@ -203,6 +204,17 @@ impl Projection {
         starts_of(&self.lines)
     }
 
+    /// Where line `index` starts in the text, or one past the end of the text
+    /// when `index == self.lines().len()`, in O(log N).
+    pub fn line_start(&self, index: usize) -> usize {
+        self.prefix.prefix_sum(index)
+    }
+
+    /// The total length of the view's text, in the view's [`Unit`], in O(1).
+    pub fn text_len(&self) -> usize {
+        self.prefix.text_len()
+    }
+
     /// The line of a block, if it has one.
     pub fn line_of(&self, block: &BlockId) -> Option<usize> {
         self.index.get(block).copied()
@@ -210,7 +222,7 @@ impl Projection {
 
     /// The line a place in the text is on, and the byte offset within it.
     pub fn locate(&self, at: usize) -> (usize, usize) {
-        let (index, local) = locate(&self.starts(), at);
+        let (index, local) = self.prefix.locate(at);
         (index, self.unit.to_byte(&self.lines[index].text, local))
     }
 
@@ -300,13 +312,12 @@ impl Projection {
         anchor: usize,
         head: usize,
     ) -> Result<Option<Change>> {
-        let starts = self.starts();
-        let end = starts.last().map_or(0, |end| end.saturating_sub(1));
+        let end = self.text_len();
         if self.lines.is_empty() || from > to || to > end {
             return Err(EditorError::InvalidRange(from..to));
         }
-        let (first, from_local) = locate(&starts, from);
-        let (last, to_local) = locate(&starts, to);
+        let (first, from_local) = self.prefix.locate(from);
+        let (last, to_local) = self.prefix.locate(to);
         let start = self.unit.to_byte(&self.lines[first].text, from_local);
         let floor = self.unit.to_byte(&self.lines[last].text, to_local);
         let place = |index: usize, byte: usize| self.unit.len(&self.lines[index].text[..byte]);
@@ -343,12 +354,16 @@ impl Projection {
                 _ => (String::new(), String::new()),
             };
             let unit = self.unit;
+            let line_start = self.line_start(first);
+            let old_len = self.lines[first].len;
             let line = &mut self.lines[first];
             line.text.replace_range(start..end, insert);
             line.len = unit.len(&line.text);
             line.source = None;
+            let new_len = line.len;
+            self.prefix.update(first, old_len, new_len);
+            let line = &self.lines[first];
             // The selection, where the view put it in this line.
-            let line_start = starts[first];
             let inside = |at: usize| match at.checked_sub(line_start) {
                 Some(local) if local <= line.len => unit.to_byte(&line.text, local),
                 _ => start + insert.len(),
@@ -370,6 +385,7 @@ impl Projection {
             self.lines[first].text = text;
             self.lines[first].source = None;
             self.lines.drain(first + 1..=last);
+            self.prefix.rebuild(&self.lines);
             self.stale = true;
             if insert.is_empty() {
                 editor.delete_selection()?;
@@ -387,13 +403,12 @@ impl Projection {
         if self.lines.is_empty() && anchor == 0 && head == 0 {
             return Ok(self.catch_up(editor));
         }
-        let starts = self.starts();
-        let end = starts.last().map_or(0, |end| end.saturating_sub(1));
+        let end = self.text_len();
         if self.lines.is_empty() || anchor > end || head > end {
             return Err(EditorError::InvalidRange(anchor..head));
         }
-        let (anchor_line, anchor_local) = locate(&starts, anchor);
-        let (head_line, head_local) = locate(&starts, head);
+        let (anchor_line, anchor_local) = self.prefix.locate(anchor);
+        let (head_line, head_local) = self.prefix.locate(head);
         let to_byte = |index: usize, local: usize| self.unit.to_byte(&self.lines[index].text, local);
         let open = editor.buffer().map(|buffer| buffer.block());
         // The source of an atom has no document positions inside it, so a
@@ -441,19 +456,24 @@ impl Projection {
                 .collect();
             touched.sort_unstable();
             touched.dedup();
-            let starts = self.starts();
-            // Later lines move by what earlier changes added or removed.
-            let mut shift = 0isize;
+            // Later lines move by what earlier rewrites added or removed,
+            // which `self.prefix` tracks incrementally as each line updates.
             for index in touched {
+                if let Some(buffer) =
+                    editor.buffer().filter(|buffer| buffer.block() == &self.lines[index].block)
+                    && self.lines[index].text == buffer.text()
+                {
+                    self.lines[index].source = None;
+                    continue;
+                }
                 let old = std::mem::take(&mut self.lines[index].text);
                 self.rewrite(editor, index);
                 let new = &self.lines[index].text;
                 if let Some((prefix, old_end, inserted)) = differ(&old, new) {
-                    let start = (starts[index] as isize + shift) as usize;
+                    let start = self.line_start(index);
                     let from = start + self.unit.len(&old[..prefix]);
                     let to = start + self.unit.len(&old[..old_end]);
                     let insert = new[inserted].to_owned();
-                    shift += self.unit.len(&insert) as isize - (to - from) as isize;
                     changes.push(Change { from, to, insert });
                 }
             }
@@ -465,10 +485,15 @@ impl Projection {
             let mut found = Vec::new();
             walk(&tree.blocks, 0, &[], editor.doc().schema(), &mut found);
             assert_eq!(found.len(), self.lines.len(), "a line for every block");
-            for ((node, info), line) in found.into_iter().zip(&self.lines) {
+            let mut expected_start = 0;
+            for (index, ((node, info), line)) in found.into_iter().zip(&self.lines).enumerate() {
+                assert_eq!(self.line_start(index), expected_start, "prefix sum matches line start");
                 let shown = self.text_of(editor, &node.id, &info, node.text.clone()).0;
                 assert_eq!(shown, line.text, "the line of {:?} is what the block shows", info.kind);
+                assert_eq!(line.len, self.unit.len(&line.text));
+                expected_start += line.len + 1;
             }
+            assert_eq!(self.line_start(self.lines.len()), expected_start);
         }
         let (anchor, head) = self.selection(editor);
         Update { changes, anchor, head }
@@ -504,7 +529,7 @@ impl Projection {
             .take_while(|(back, kept)| **kept == Some(old_len - 1 - back))
             .count();
         let old_middle: Vec<Line> = self.lines[prefix..old_len - suffix].to_vec();
-        let starts = self.starts();
+        let prefix_start = self.line_start(prefix);
 
         let mut old: Vec<Option<Line>> = std::mem::take(&mut self.lines).into_iter().map(Some).collect();
         self.lines = found
@@ -522,18 +547,26 @@ impl Projection {
             })
             .collect();
         self.index = index_of(&self.lines);
+        self.prefix.rebuild(&self.lines);
         let new_middle = &self.lines[prefix..self.lines.len() - suffix];
-        middle_diff(&old_middle, new_middle, prefix, suffix, &starts, self.unit)
+        middle_diff(&old_middle, new_middle, prefix, suffix, prefix_start, self.unit)
     }
 
     /// Write one line again from the editor.
     fn rewrite(&mut self, editor: &Editor, index: usize) {
         let line = &self.lines[index];
-        let content = editor.doc().inline(&line.block).unwrap_or_default();
-        let (text, source) = self.text_of(editor, &line.block, &line.info, content);
+        let (text, source) =
+            if let Some(buffer) = editor.buffer().filter(|buffer| buffer.block() == &line.block) {
+                (buffer.text().to_owned(), None)
+            } else {
+                let content = editor.doc().inline(&line.block).unwrap_or_default();
+                self.text_of(editor, &line.block, &line.info, content)
+            };
         let len = self.unit.len(&text);
         let line = &mut self.lines[index];
+        let old_len = line.len;
         (line.text, line.source, line.len) = (text, source, len);
+        self.prefix.update(index, old_len, len);
     }
 
     /// The text of a block's line: its buffer while it has the caret, else
@@ -575,17 +608,17 @@ impl Projection {
     /// The editor's selection as places in the text.
     pub fn selection(&self, editor: &Editor) -> (usize, usize) {
         let (Some(selection), Some(buffer)) = (editor.selection(), editor.buffer()) else { return (0, 0) };
-        let starts = self.starts();
         let Some(&head_line) = self.index.get(buffer.block()) else { return (0, 0) };
+        let head_start = self.line_start(head_line);
         let own = buffer.selection();
-        let head = starts[head_line] + self.place(head_line, own.head);
+        let head = head_start + self.place(head_line, own.head);
         let anchor = if selection.anchor.block == selection.head.block {
-            starts[head_line] + self.place(head_line, own.anchor)
+            head_start + self.place(head_line, own.anchor)
         } else {
             self.index.get(&selection.anchor.block).map_or(head, |&index| {
                 let anchor = &selection.anchor;
                 let local = self.parsed(editor, index).map.to_buffer(anchor.offset, anchor.affinity);
-                starts[index] + self.place(index, local)
+                self.line_start(index) + self.place(index, local)
             })
         };
         (anchor, head)
@@ -606,8 +639,112 @@ fn text_kind(schema: &Schema, kind: &str) -> TextKind {
     schema.spec(kind).text
 }
 
-fn index_of(lines: &[Line]) -> HashMap<BlockId, usize> {
-    lines.iter().enumerate().map(|(index, line)| (line.block.clone(), index)).collect()
+/// Incremental prefix sums of `line.len + 1`, maintained in a Fenwick tree
+/// (Binary Indexed Tree) so line start offsets, offset lookups, and single-line
+/// length updates take O(log N) without allocating.
+#[derive(Clone, Debug, Default)]
+struct PrefixSums {
+    /// 1-indexed Fenwick tree of `line.len + 1` values; `tree.len() == lines.len() + 1`.
+    tree: Vec<usize>,
+    /// Sum of all `line.len + 1` entries (= `starts[lines.len()]`).
+    total: usize,
+}
+
+impl PrefixSums {
+    fn len(&self) -> usize {
+        self.tree.len().saturating_sub(1)
+    }
+
+    fn text_len(&self) -> usize {
+        self.total.saturating_sub(1)
+    }
+
+    fn rebuild(&mut self, lines: &[Line]) {
+        let n = lines.len();
+        self.tree.clear();
+        self.tree.reserve(n + 1);
+        self.tree.push(0);
+        let mut total = 0;
+        for line in lines {
+            let span = line.len + 1;
+            self.tree.push(span);
+            total += span;
+        }
+        for i in 1..=n {
+            let parent = i + (i & i.wrapping_neg());
+            if parent <= n {
+                self.tree[parent] += self.tree[i];
+            }
+        }
+        self.total = total;
+    }
+
+    fn update(&mut self, index: usize, old_len: usize, new_len: usize) {
+        if new_len == old_len {
+            return;
+        }
+        let n = self.len();
+        let mut i = index + 1;
+        if new_len > old_len {
+            let diff = new_len - old_len;
+            self.total += diff;
+            while i <= n {
+                self.tree[i] += diff;
+                i += i & i.wrapping_neg();
+            }
+        } else {
+            let diff = old_len - new_len;
+            self.total -= diff;
+            while i <= n {
+                self.tree[i] -= diff;
+                i += i & i.wrapping_neg();
+            }
+        }
+    }
+
+    fn prefix_sum(&self, index: usize) -> usize {
+        let n = self.len();
+        assert!(index <= n, "line index {index} out of bounds for {n} lines");
+        if index == n {
+            return self.total;
+        }
+        let mut sum = 0;
+        let mut i = index;
+        while i > 0 {
+            sum += self.tree[i];
+            i &= i - 1;
+        }
+        sum
+    }
+
+    /// The line a place in the text is on, and the place within it.
+    fn locate(&self, offset: usize) -> (usize, usize) {
+        let n = self.len();
+        if n == 0 {
+            return (0, offset);
+        }
+        let limit = n - 1;
+        let mut pos = 0;
+        let mut sum = 0;
+        let mut bit = if limit == 0 { 0 } else { 1usize << (usize::BITS - 1 - limit.leading_zeros()) };
+        while bit > 0 {
+            let next = pos + bit;
+            if next <= limit && sum + self.tree[next] <= offset {
+                pos = next;
+                sum += self.tree[next];
+            }
+            bit >>= 1;
+        }
+        (pos, offset - sum)
+    }
+}
+
+fn index_of(lines: &[Line]) -> IdMap<usize> {
+    let mut index = IdMap::with_capacity_and_hasher(lines.len(), Default::default());
+    for (at, line) in lines.iter().enumerate() {
+        index.insert(line.block.clone(), at);
+    }
+    index
 }
 
 fn starts_of(lines: &[Line]) -> Vec<usize> {
@@ -619,13 +756,6 @@ fn starts_of(lines: &[Line]) -> Vec<usize> {
         starts.push(at);
     }
     starts
-}
-
-/// The line a place in the text is on, and the place within it.
-fn locate(starts: &[usize], offset: usize) -> (usize, usize) {
-    let lines = starts.len().saturating_sub(1);
-    let index = starts[..lines].partition_point(|start| *start <= offset).saturating_sub(1);
-    (index, offset - starts.get(index).copied().unwrap_or(0))
 }
 
 /// The blocks that get a line, in document order, with what holds them.
@@ -727,21 +857,21 @@ fn table<'a>(node: &'a Node, info: LineInfo, out: &mut Vec<(&'a Node, LineInfo)>
 
 /// The change in the text between the `prefix` lines that stayed at the
 /// start and the `suffix` lines that stayed at the end, character by
-/// character. `starts` are those of the old lines.
+/// character. `prefix_start` is the start offset of `old` line `prefix`.
 fn middle_diff(
     old: &[Line],
     new: &[Line],
     prefix: usize,
     suffix: usize,
-    starts: &[usize],
+    prefix_start: usize,
     unit: Unit,
 ) -> Option<Change> {
     // Each line in between brings the line break that joins it to its
     // neighbors: the one after it when lines follow, else the one before.
     let (start, region): (usize, fn(&[Line]) -> String) = if suffix > 0 {
-        (starts[prefix], |lines| lines.iter().map(|line| format!("{}\n", line.text)).collect())
+        (prefix_start, |lines| lines.iter().map(|line| format!("{}\n", line.text)).collect())
     } else if prefix > 0 {
-        (starts[prefix] - 1, |lines| lines.iter().map(|line| format!("\n{}", line.text)).collect())
+        (prefix_start - 1, |lines| lines.iter().map(|line| format!("\n{}", line.text)).collect())
     } else {
         (0, |lines| lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n"))
     };
@@ -1106,5 +1236,86 @@ mod tests {
         view.select(&mut editor, &mut projection, 8, 8);
         view.typed(&mut editor, &mut projection, "c");
         assert_eq!((view.text.as_str(), view.selection), ("😀 a()\nbc", (9, 9)));
+    }
+
+    #[test]
+    fn prefix_sums_match_starts_and_locate_across_updates() {
+        let mut lines: Vec<Line> = [0usize, 1, 5, 0, 12, 3, 7, 1, 0, 4, 9]
+            .into_iter()
+            .enumerate()
+            .map(|(i, len)| Line {
+                block: BlockId::new(format!("b{i}")),
+                text: "a".repeat(len),
+                len,
+                info: LineInfo::default(),
+                source: None,
+            })
+            .collect();
+        let check = |prefix: &PrefixSums, lines: &[Line]| {
+            let starts = starts_of(lines);
+            assert_eq!(prefix.len(), lines.len());
+            assert_eq!(prefix.text_len(), starts.last().map_or(0, |end| end.saturating_sub(1)));
+            for (i, &expected) in starts.iter().enumerate() {
+                assert_eq!(prefix.prefix_sum(i), expected, "line_start({i})");
+            }
+            let max_offset = starts.last().copied().unwrap_or(0) + 5;
+            for offset in 0..=max_offset {
+                let expected_line = starts[..lines.len()].partition_point(|s| *s <= offset).saturating_sub(1);
+                let expected_local = offset - starts.get(expected_line).copied().unwrap_or(0);
+                assert_eq!(prefix.locate(offset), (expected_line, expected_local), "locate({offset})");
+            }
+        };
+
+        let mut prefix = PrefixSums::default();
+        check(&prefix, &[]);
+
+        prefix.rebuild(&lines);
+        check(&prefix, &lines);
+
+        // Grow, shrink, zero-out, and no-op point updates at various indices.
+        for (idx, new_len) in [(0, 6), (0, 0), (4, 1), (10, 20), (5, 3), (3, 8), (10, 0)] {
+            let old_len = lines[idx].len;
+            lines[idx].len = new_len;
+            lines[idx].text = "a".repeat(new_len);
+            prefix.update(idx, old_len, new_len);
+            check(&prefix, &lines);
+        }
+
+        // Single-line and empty rebuilds.
+        prefix.rebuild(&lines[..1]);
+        check(&prefix, &lines[..1]);
+        prefix.rebuild(&[]);
+        check(&prefix, &[]);
+    }
+
+    #[test]
+    fn line_start_and_text_len_stay_in_sync_through_edits() {
+        let (mut editor, mut projection, mut view) = open_in("first|\n\n😀 second\n\nthird", Unit::Utf16);
+        let verify = |projection: &Projection, view: &View| {
+            let starts = projection.starts();
+            assert_eq!(projection.text_len(), view.len());
+            for (i, &expected) in starts.iter().enumerate() {
+                assert_eq!(projection.line_start(i), expected);
+            }
+            for offset in 0..=projection.text_len() {
+                let (line, byte) = projection.locate(offset);
+                let expected_line =
+                    starts[..projection.lines().len()].partition_point(|s| *s <= offset).saturating_sub(1);
+                let expected_local = offset - starts[expected_line];
+                let expected_byte =
+                    projection.unit().to_byte(&projection.lines()[expected_line].text, expected_local);
+                assert_eq!((line, byte), (expected_line, expected_byte));
+            }
+        };
+        verify(&projection, &view);
+        view.typed(&mut editor, &mut projection, " 😀!");
+        verify(&projection, &view);
+        view.select(&mut editor, &mut projection, 12, 12);
+        view.typed(&mut editor, &mut projection, "\n");
+        verify(&projection, &view);
+        // Cross-line delete triggers drain + lay_out.
+        view.select(&mut editor, &mut projection, 3, 18);
+        view.typed(&mut editor, &mut projection, "X");
+        verify(&projection, &view);
     }
 }

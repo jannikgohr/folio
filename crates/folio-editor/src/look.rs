@@ -44,24 +44,31 @@ pub struct Decoration {
     pub look: Look,
 }
 
+/// Binary-search `sources` (sorted by `start`) for the first entry equal to `range`.
+fn find_source(sources: &[&Range<usize>], range: &Range<usize>) -> Option<usize> {
+    let mut index = sources.partition_point(|source| source.start < range.start);
+    while let Some(&source) = sources.get(index) {
+        if source.start > range.start {
+            break;
+        }
+        if source == range {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
+}
+
 /// How the Markdown of a block looks. `selection` is the selection in the
 /// text when the block has it: the markers of every construct it touches
 /// show. Without one every marker hides.
 pub fn decorate(parsed: &ParsedInline, selection: Option<Range<usize>>) -> Vec<Decoration> {
     let units = parsed.content.units();
-    let atom_at = |range: &Range<usize>| {
-        let index = parsed.map.sources().position(|source| source == range)?;
-        match &units.get(index)?.kind {
-            UnitKind::Atom(atom) => Some(*atom),
-            UnitKind::Char(_) => None,
-        }
-    };
-    let char_at = |range: &Range<usize>| {
-        let index = parsed.map.sources().position(|source| source == range)?;
-        match units.get(index)?.kind {
-            UnitKind::Char(c) => Some(c),
-            UnitKind::Atom(_) => None,
-        }
+    let mut sources: Option<Vec<&Range<usize>>> = None;
+    let mut source_index = |range: &Range<usize>| {
+        let sources = sources.get_or_insert_with(|| parsed.map.sources().collect());
+        debug_assert!(sources.windows(2).all(|pair| pair[0].start <= pair[1].start));
+        find_source(sources, range)
     };
 
     let mut out = Vec::new();
@@ -77,7 +84,13 @@ pub fn decorate(parsed: &ParsedInline, selection: Option<Range<usize>>) -> Vec<D
             .is_some_and(|selection| selection.start <= range.end && range.start <= selection.end);
         match &construct.kind {
             ConstructKind::Atom(kind) => {
-                let atom = atom_at(range).cloned().unwrap_or_else(|| Atom::new(kind.clone()));
+                let atom = source_index(range)
+                    .and_then(|index| match &units.get(index)?.kind {
+                        UnitKind::Atom(atom) => Some(*atom),
+                        UnitKind::Char(_) => None,
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| Atom::new(kind.clone()));
                 if !touched {
                     out.push(Decoration { range: range.clone(), look: Look::Replaced(label(&atom)) });
                     whole.push(range.clone());
@@ -85,7 +98,13 @@ pub fn decorate(parsed: &ParsedInline, selection: Option<Range<usize>>) -> Vec<D
                 out.push(Decoration { range: range.clone(), look: Look::Atom(atom) });
             }
             ConstructKind::Entity if !touched => {
-                let shown = char_at(range).map(String::from).unwrap_or_default();
+                let shown = source_index(range)
+                    .and_then(|index| match units.get(index)?.kind {
+                        UnitKind::Char(c) => Some(c),
+                        UnitKind::Atom(_) => None,
+                    })
+                    .map(String::from)
+                    .unwrap_or_default();
                 out.push(Decoration { range: range.clone(), look: Look::Replaced(shown) });
                 whole.push(range.clone());
             }
@@ -209,5 +228,43 @@ mod tests {
             .filter(|(_, look)| matches!(look, Look::Mark(..)))
             .collect();
         assert_eq!(marks, [("a", link("x")), ("b", link("y"))]);
+    }
+
+    #[test]
+    fn multiple_atoms_and_entities_resolve_their_own_units() {
+        let text = "a &amp; [[One|1]] &lt; [[Two|2]] &gt; **[[Three]]**";
+        let away = looks(text, None);
+        let replaced: Vec<_> = away
+            .iter()
+            .filter_map(|(slice, look)| match look {
+                Look::Replaced(shown) => Some((*slice, shown.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            replaced,
+            [
+                ("&amp;", "&"),
+                ("[[One|1]]", "1"),
+                ("&lt;", "<"),
+                ("[[Two|2]]", "2"),
+                ("&gt;", ">"),
+                ("[[Three]]", "Three"),
+            ]
+        );
+        // Touching the second wikilink reveals its source while other atoms and entities stay replaced.
+        let two_pos = text.find("[[Two|2]]").unwrap();
+        let touched = looks(text, Some(two_pos + 2..two_pos + 2));
+        let replaced_touched: Vec<_> = touched
+            .iter()
+            .filter_map(|(slice, look)| match look {
+                Look::Replaced(shown) => Some((*slice, shown.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            replaced_touched,
+            [("&amp;", "&"), ("[[One|1]]", "1"), ("&lt;", "<"), ("&gt;", ">"), ("[[Three]]", "Three")]
+        );
     }
 }

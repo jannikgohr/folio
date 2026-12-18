@@ -10,7 +10,7 @@ use folio_editor::{
     Projection, SearchOptions, Selection, Syntax, TableAction, TableAxis, Tool, TriggerKind, Unit, Update,
     decorate, note_syntax, slash_items, slash_matches,
 };
-use folio_markdown::atom;
+use folio_markdown::{ParsedInline, atom};
 use folio_model::{Affinity, BlockId, Position, StickyPosition, kind};
 use std::collections::BTreeMap;
 
@@ -499,10 +499,8 @@ impl Session {
         if self.read_only {
             return Ok(self.unchanged());
         }
-        let starts = self.projection.starts();
-        let index = starts[..starts.len() - 1].partition_point(|start| *start <= at).saturating_sub(1);
-        let block = self.projection.lines().get(index).map(|line| line.block.clone());
-        let block = block.ok_or_else(|| format!("no block at {at}"))?;
+        let block =
+            self.block_at(at).map(|line| line.block.clone()).ok_or_else(|| format!("no block at {at}"))?;
         let done = self.editor.toggle_task(&block);
         self.finish(done)
     }
@@ -575,82 +573,89 @@ impl Session {
 
     /// The blocks that meet `from..to` and how their text looks.
     pub fn view(&self, from: usize, to: usize) -> View {
-        let starts = self.projection.starts();
-        let active = self.editor.buffer().map(|buffer| buffer.block().clone());
+        let active = self.editor.buffer().map(|buffer| buffer.block());
         let mut view = View::default();
         let lines = self.projection.lines();
-        for (index, line) in lines.iter().enumerate() {
-            let start = starts[index];
-            let end = start + line.len;
-            if end < from {
-                continue;
-            }
-            if start > to {
-                break;
-            }
-            let is_active = active.as_ref() == Some(&line.block);
-            let selection =
-                is_active.then(|| self.editor.buffer().map(|buffer| buffer.selection().range())).flatten();
-            let info = &line.info;
-            let callout = self.callout_at(index);
-            view.blocks.push(BlockView {
-                from: start,
-                to: end,
-                kind: info.kind.clone(),
-                depth: info.depth,
-                quotes: info.quoted.len() as u32,
-                level: info.level,
-                number: info.number,
-                checked: info.checked,
-                info: info.info.clone(),
-                row: info.cell.as_ref().map(|cell| cell.row),
-                column: info.cell.as_ref().map(|cell| cell.column),
-                align: info.cell.as_ref().map(|cell| cell.align),
-                active: is_active,
-                markers: self.projection.quote_markers(index) as u32,
-                callout: callout.as_ref().map(|(view, _)| view.clone()),
-                quoted: self.quoted_at(index),
-            });
-            let parsed = self.projection.parsed(&self.editor, index);
-            let mut decorations = decorate(&parsed, selection.clone());
-            if !self.math {
-                // A formula shows its source, as text.
-                let formulas: Vec<_> = decorations
-                    .iter()
-                    .filter(
-                        |decoration| matches!(&decoration.look, Look::Atom(atom) if atom.kind == atom::MATH),
-                    )
-                    .map(|decoration| decoration.range.clone())
-                    .collect();
-                decorations.retain(|decoration| {
-                    !(formulas.contains(&decoration.range)
-                        && matches!(decoration.look, Look::Atom(_) | Look::Replaced(_)))
+        if !lines.is_empty() {
+            let first = self.projection.locate(from).0;
+            let mut start = self.projection.line_start(first);
+            for (offset, line) in lines[first..].iter().enumerate() {
+                let index = first + offset;
+                let end = start + line.len;
+                let next_start = end + 1;
+                if end < from {
+                    start = next_start;
+                    continue;
+                }
+                if start > to {
+                    break;
+                }
+                let is_active = active == Some(&line.block);
+                let selection = is_active
+                    .then(|| self.editor.buffer().map(|buffer| buffer.selection().range()))
+                    .flatten();
+                let info = &line.info;
+                let callout = self.callout_at(index);
+                view.blocks.push(BlockView {
+                    from: start,
+                    to: end,
+                    kind: info.kind.clone(),
+                    depth: info.depth,
+                    quotes: info.quoted.len() as u32,
+                    level: info.level,
+                    number: info.number,
+                    checked: info.checked,
+                    info: info.info.clone(),
+                    row: info.cell.as_ref().map(|cell| cell.row),
+                    column: info.cell.as_ref().map(|cell| cell.column),
+                    align: info.cell.as_ref().map(|cell| cell.align),
+                    active: is_active,
+                    markers: self.projection.quote_markers(index) as u32,
+                    callout: callout.as_ref().map(|(view, _)| view.clone()),
+                    quoted: self.quoted_at(index),
                 });
-            }
-            if let Some((_, callout)) = callout.filter(|(view, _)| view.first) {
-                decorations.extend(callout.decorate(selection));
-            }
-            for decoration in decorations {
-                let (look, value, attrs) = match decoration.look {
-                    Look::Hidden => ("hidden", None, None),
-                    Look::Replaced(text) => ("replaced", Some(text), None),
-                    Look::Marker => ("marker", None, None),
-                    Look::Span(name) => ("span", Some(name), None),
-                    Look::Mark(name, attrs) => {
-                        ("mark", Some(name), Some(attrs).filter(|attrs| !attrs.is_empty()))
-                    }
-                    Look::Atom(atom) => ("atom", Some(atom.kind), Some(atom.attrs)),
-                    Look::Icon(name) => ("icon", Some(name), None),
-                    Look::Title => ("title", None, None),
-                    Look::DefaultTitle(title) => ("default-title", Some(title), None),
-                };
-                view.decorations.push(DecorationView {
-                    from: start + self.projection.place(index, decoration.range.start),
-                    to: start + self.projection.place(index, decoration.range.end),
-                    look,
-                    value,
-                    attrs,
-                });
+                let parsed = self.projection.parsed(&self.editor, index);
+                let mut decorations = decorate(&parsed, selection.clone());
+                if !self.math {
+                    // A formula shows its source, as text.
+                    let formulas: Vec<_> = decorations
+                        .iter()
+                        .filter(|decoration| {
+                            matches!(&decoration.look, Look::Atom(atom) if atom.kind == atom::MATH)
+                        })
+                        .map(|decoration| decoration.range.clone())
+                        .collect();
+                    decorations.retain(|decoration| {
+                        !(formulas.contains(&decoration.range)
+                            && matches!(decoration.look, Look::Atom(_) | Look::Replaced(_)))
+                    });
+                }
+                if let Some((_, callout)) = callout.filter(|(view, _)| view.first) {
+                    decorations.extend(callout.decorate(selection));
+                }
+                for decoration in decorations {
+                    let (look, value, attrs) = match decoration.look {
+                        Look::Hidden => ("hidden", None, None),
+                        Look::Replaced(text) => ("replaced", Some(text), None),
+                        Look::Marker => ("marker", None, None),
+                        Look::Span(name) => ("span", Some(name), None),
+                        Look::Mark(name, attrs) => {
+                            ("mark", Some(name), Some(attrs).filter(|attrs| !attrs.is_empty()))
+                        }
+                        Look::Atom(atom) => ("atom", Some(atom.kind), Some(atom.attrs)),
+                        Look::Icon(name) => ("icon", Some(name), None),
+                        Look::Title => ("title", None, None),
+                        Look::DefaultTitle(title) => ("default-title", Some(title), None),
+                    };
+                    view.decorations.push(DecorationView {
+                        from: start + self.projection.place(index, decoration.range.start),
+                        to: start + self.projection.place(index, decoration.range.end),
+                        look,
+                        value,
+                        attrs,
+                    });
+                }
+                start = next_start;
             }
         }
         view.decorations.extend(self.diagnostic_looks(from, to));
@@ -696,13 +701,15 @@ impl Session {
 
     /// The blocks of the whole document that the view draws as widgets.
     pub fn widgets(&self) -> Vec<WidgetView> {
-        let starts = self.projection.starts();
         let active = self.editor.buffer().map(|buffer| buffer.block());
         let mut widgets: Vec<WidgetView> = Vec::new();
         // The line each widget ends on.
         let mut ends: Vec<usize> = Vec::new();
         let mut table: Option<&BlockId> = None;
+        let mut start = 0;
         for (index, line) in self.projection.lines().iter().enumerate() {
+            let (from, to) = (start, start + line.len);
+            start = to + 1;
             let info = &line.info;
             let kind = match info.kind.as_str() {
                 kind::MATH if self.math => "math",
@@ -716,7 +723,6 @@ impl Session {
                 kind::TABLE_CELL => "table",
                 _ => continue,
             };
-            let (from, to) = (starts[index], starts[index] + line.len);
             let is_active = active == Some(&line.block);
             let cell_of = info.cell.as_ref().map(|cell| &cell.table);
             match widgets.last_mut() {
@@ -746,11 +752,10 @@ impl Session {
 
     /// The headings of the document in order, where their lines start.
     pub fn headings(&self) -> Vec<HeadingView> {
-        let starts = self.projection.starts();
         folio_editor::headings(&self.editor.doc().tree())
             .into_iter()
             .filter_map(|heading| {
-                let from = starts[self.projection.line_of(&heading.block)?];
+                let from = self.projection.line_start(self.projection.line_of(&heading.block)?);
                 Some(HeadingView { level: heading.level, text: heading.text, from })
             })
             .collect()
@@ -760,7 +765,7 @@ impl Session {
     fn place_of(&self, block: &BlockId, offset: u32, affinity: Affinity) -> Option<usize> {
         let index = self.projection.line_of(block)?;
         let local = self.projection.parsed(&self.editor, index).map.to_buffer(offset, affinity);
-        Some(self.projection.starts()[index] + self.projection.place(index, local))
+        Some(self.projection.line_start(index) + self.projection.place(index, local))
     }
 
     /// The block whose line holds a place in the view's text.
@@ -780,7 +785,7 @@ impl Session {
         }
         let trigger = self.editor.trigger()?;
         let index = self.projection.line_of(self.editor.buffer()?.block())?;
-        let start = self.projection.starts()[index];
+        let start = self.projection.line_start(index);
         let kind = match trigger.kind {
             TriggerKind::Wikilink => "wikilink",
             TriggerKind::Mention => "mention",
@@ -921,11 +926,23 @@ impl Session {
 
     /// Where a query matches, in reading order.
     pub fn find(&self, query: &str, options: &FindOptions) -> Vec<MatchView> {
+        let mut cached: Option<(usize, usize, ParsedInline)> = None;
         self.matches(query, options)
-            .iter()
+            .into_iter()
             .filter_map(|found| {
-                let from = self.place_of(&found.block, found.range.start, Affinity::After)?;
-                let to = self.place_of(&found.block, found.range.end, Affinity::Before)?;
+                let index = self.projection.line_of(&found.block)?;
+                let (_, start, parsed) = match cached {
+                    Some((cached_index, _, _)) if cached_index == index => cached.as_ref()?,
+                    _ => cached.insert((
+                        index,
+                        self.projection.line_start(index),
+                        self.projection.parsed(&self.editor, index),
+                    )),
+                };
+                let from_local = parsed.map.to_buffer(found.range.start, Affinity::After);
+                let to_local = parsed.map.to_buffer(found.range.end, Affinity::Before);
+                let from = *start + self.projection.place(index, from_local);
+                let to = *start + self.projection.place(index, to_local);
                 Some(MatchView { from, to })
             })
             .collect()
@@ -1057,7 +1074,7 @@ impl Session {
         if self.read_only {
             return Ok(self.unchanged());
         }
-        let end = self.projection.starts().last().map_or(0, |end| end.saturating_sub(1));
+        let end = self.projection.text_len();
         if self.projection.lines().is_empty() || from > to || to > end || target > end {
             return Err(format!("no text to move at {from}..{to} to {target}"));
         }
@@ -1090,10 +1107,12 @@ impl Session {
         let node = tree.find(&block)?;
         let mut ids = Vec::new();
         collect(node, &mut ids);
-        let starts = self.projection.starts();
         let lines: Vec<usize> = ids.iter().filter_map(|id| self.projection.line_of(id)).collect();
         let (first, last) = (*lines.iter().min()?, *lines.iter().max()?);
-        Some(MatchView { from: starts[first], to: starts[last] + self.projection.lines()[last].len })
+        Some(MatchView {
+            from: self.projection.line_start(first),
+            to: self.projection.line_start(last) + self.projection.lines()[last].len,
+        })
     }
 
     /// Whether the block with a handle at `at` can go in front of the block
@@ -2238,5 +2257,48 @@ mod tests {
         let update = b.apply_update(&a.encode_update(Some(&b.state_vector())).unwrap()).unwrap();
         assert_eq!(update.changes, [TextChange { from: 3, to: 3, insert: "!".to_owned() }]);
         assert_eq!(b.text(), "one!");
+    }
+
+    #[test]
+    fn find_handles_multiple_matches_per_block_with_marks_and_utf16() {
+        let mut session = Session::open("😀 cat **cat** cat\n\nno match\n\ncat and *cat*");
+        session.select(0, 0).unwrap();
+        let text: Vec<u16> = session.text().encode_utf16().collect();
+        let matches = session.find("cat", &FindOptions::default());
+        let slices: Vec<String> =
+            matches.iter().map(|m| String::from_utf16_lossy(&text[m.from..m.to])).collect();
+        assert_eq!(slices, ["cat", "cat", "cat", "cat", "cat"]);
+        assert_eq!(
+            matches,
+            [
+                MatchView { from: 3, to: 6 },
+                MatchView { from: 9, to: 12 },
+                MatchView { from: 15, to: 18 },
+                MatchView { from: 28, to: 31 },
+                MatchView { from: 37, to: 40 },
+            ]
+        );
+    }
+
+    #[test]
+    fn view_jumps_to_visible_range_and_handles_boundaries() {
+        let session = Session::open("first\n\nsecond **bold**\n\nthird\n\nfourth");
+        // Lines: "first" (0..5), "second **bold**" (6..21), "third" (22..27), "fourth" (28..34)
+        let spans = |from: usize, to: usize| -> Vec<(usize, usize)> {
+            session.view(from, to).blocks.into_iter().map(|b| (b.from, b.to)).collect()
+        };
+        assert_eq!(spans(0, 0), [(0, 5)]);
+        assert_eq!(spans(5, 5), [(0, 5)]);
+        assert_eq!(spans(6, 6), [(6, 21)]);
+        assert_eq!(spans(10, 25), [(6, 21), (22, 27)]);
+        assert_eq!(spans(22, 27), [(22, 27)]);
+        assert_eq!(spans(28, 34), [(28, 34)]);
+        assert_eq!(spans(34, 34), [(28, 34)]);
+        assert_eq!(spans(35, 100), []);
+        assert_eq!(spans(0, usize::MAX), [(0, 5), (6, 21), (22, 27), (28, 34)]);
+
+        // Empty replica produces an empty view without panicking.
+        let empty = Session::replica(Syntax::standard());
+        assert!(empty.view(0, 10).blocks.is_empty());
     }
 }
