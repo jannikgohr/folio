@@ -178,16 +178,16 @@ struct Located<'a> {
 }
 
 impl<'a> Located<'a> {
-    fn parent(&self) -> Parent<'a> {
-        self.ancestors.last().map_or(Parent::Root, |(parent, _)| Parent::Block(&parent.id))
+    fn parent_id(&self) -> Option<BlockId> {
+        self.ancestors.last().map(|(parent, _)| parent.id.clone())
     }
 
     fn parent_node(&self) -> Option<(&'a Node, u32)> {
         self.ancestors.last().copied()
     }
 
-    fn parent_parent(&self) -> Parent<'a> {
-        self.ancestors.len().checked_sub(2).map_or(Parent::Root, |at| Parent::Block(&self.ancestors[at].0.id))
+    fn grandparent_id(&self) -> Option<BlockId> {
+        self.ancestors.len().checked_sub(2).map(|at| self.ancestors[at].0.id.clone())
     }
 
     fn siblings(&self, tree: &'a Tree) -> &'a [Node] {
@@ -388,16 +388,15 @@ fn text_kind(doc: &Doc, kind: &str) -> TextKind {
     doc.schema().spec(kind).text
 }
 
-/// A new block of the kind that follows `node` when Enter splits it.
-fn successor(node: &Node, text: Inline) -> NewBlock {
-    let mut block =
-        NewBlock::new(if node.kind == kind::LIST_ITEM { kind::LIST_ITEM } else { kind::PARAGRAPH });
-    if node.kind == kind::LIST_ITEM {
-        if let Some(ordered) = node.attrs.get(attr::ORDERED) {
+/// A new block of the kind that follows `row` when Enter splits it.
+fn successor(row: &Row, text: Inline) -> NewBlock {
+    let mut block = NewBlock::new(if row.is(kind::LIST_ITEM) { kind::LIST_ITEM } else { kind::PARAGRAPH });
+    if row.is(kind::LIST_ITEM) {
+        if let Some(ordered) = row.attrs.get(attr::ORDERED) {
             block = block.attr(attr::ORDERED, ordered.clone());
         }
         // A new task starts open.
-        if node.attrs.contains_key(attr::CHECKED) {
+        if row.attrs.contains_key(attr::CHECKED) {
             block = block.attr(attr::CHECKED, false);
         }
     }
@@ -666,80 +665,128 @@ impl Editor {
 
     fn backspace_at_start(&mut self) -> Result<()> {
         let (id, _) = self.caret()?;
-        let tree = self.doc.tree();
-        let loc = locate(&tree, &id)?;
-        let node = loc.node;
-        let parent = loc.parent_node();
+        let (row, parent_info, outdent_siblings, previous, drop_next) = {
+            let tree = self.doc.tree();
+            let loc = locate(&tree, &id)?;
+            let row = loc.to_row();
+            let parent_info = loc.parent_node().map(|(parent, parent_index)| {
+                (
+                    parent.id.clone(),
+                    parent.kind.clone(),
+                    parent_index,
+                    parent.children.len(),
+                    loc.grandparent_id(),
+                )
+            });
+            let outdent_siblings = if row.is(kind::LIST_ITEM)
+                && parent_info.as_ref().is_some_and(|(_, kind, ..)| kind == kind::LIST_ITEM)
+            {
+                let schema = self.doc.schema();
+                let own_children = &schema.spec(&row.kind).children;
+                loc.parent_node()
+                    .map(|(parent, _)| {
+                        parent.children[row.index as usize + 1..]
+                            .iter()
+                            .filter(|sibling| schema.accepts(own_children, &sibling.kind))
+                            .map(|sibling| sibling.id.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let previous = loc.prev_preorder(&tree).map(|prev| {
+                (prev.id.clone(), prev.kind.clone(), prev.children.is_empty(), prev.text.clone())
+            });
+            let drop_next = if previous.is_none()
+                && text_kind(&self.doc, &row.kind) == TextKind::Rich
+                && !row.is(kind::TABLE_CELL)
+                && row.children.is_empty()
+                && loc.node.text.is_empty()
+            {
+                loc.next_text_preorder(&tree, &self.doc).map(|next| next.id.clone())
+            } else {
+                None
+            };
+            (row, parent_info, outdent_siblings, previous, drop_next)
+        };
 
         // A cell stays a cell. Joining it to its neighbor would take the
         // table apart. An empty table goes as a whole.
-        if node.kind == kind::TABLE_CELL {
+        if row.is(kind::TABLE_CELL) {
             let outline = Outline::of(&self.doc);
             return self.remove_empty_table(&outline).map(drop);
         }
-        if node.kind == kind::HEADING {
-            return self.turn_into_located(&loc, kind::PARAGRAPH, Attrs::new());
+        if row.is(kind::HEADING) {
+            return self.turn_into_at(&row, kind::PARAGRAPH, Attrs::new());
         }
-        if (node.kind == kind::CODE_BLOCK || node.kind == kind::MATH)
+        if (row.is(kind::CODE_BLOCK) || row.is(kind::MATH))
             && self.doc.inline(&id).is_some_and(|code| code.is_empty())
         {
-            return self.turn_into_located(&loc, kind::PARAGRAPH, Attrs::new());
+            return self.turn_into_at(&row, kind::PARAGRAPH, Attrs::new());
         }
-        if node.kind == kind::LIST_ITEM {
-            return match parent {
-                Some((parent, _)) if parent.kind == kind::LIST_ITEM => self.outdent_located(&loc),
-                _ => self.turn_into_located(&loc, kind::PARAGRAPH, Attrs::new()),
+        if row.is(kind::LIST_ITEM) {
+            return match parent_info {
+                Some((_, kind, parent_index, _, grandparent)) if kind == kind::LIST_ITEM => {
+                    self.outdent_block(&id, grandparent, parent_index, outdent_siblings)
+                }
+                _ => self.turn_into_at(&row, kind::PARAGRAPH, Attrs::new()),
             };
         }
-        if let Some((quote, quote_index)) =
-            parent.filter(|(parent, _)| parent.kind == kind::QUOTE && loc.index == 0)
+        if let Some((quote_id, _, quote_index, quote_len, grandparent)) =
+            parent_info.filter(|(_, kind, ..)| kind == kind::QUOTE && row.index == 0)
         {
             // The first block of a quote leaves the quote.
+            let target = grandparent.as_ref().map_or(Parent::Root, Parent::Block);
             self.doc.edit(Origin::Local, |edit| {
-                edit.move_block(&id, loc.parent_parent(), quote_index)?;
-                if quote.children.len() == 1 {
-                    edit.remove_block(&quote.id)?;
+                edit.move_block(&id, target, quote_index)?;
+                if quote_len == 1 {
+                    edit.remove_block(&quote_id)?;
                 }
                 Ok::<_, EditorError>(())
             })?;
             return self.place_caret(&id, 0);
         }
-        let Some(previous) = loc.prev_preorder(&tree) else {
+        let Some((prev_id, prev_kind, prev_children_empty, prev_text)) = previous else {
             // An empty block that opens the document goes, so a line that
             // was put above a table or code can be taken back.
-            return self.drop_empty_located(&tree, &loc).map(drop);
+            if let Some(next) = drop_next {
+                self.doc.edit(Origin::Local, |edit| edit.remove_block(&id))?;
+                self.place_caret(&next, 0)?;
+            }
+            return Ok(());
         };
         let own = self.doc.inline(&id).unwrap_or_default();
-        if previous.kind == kind::TABLE_CELL {
+        if prev_kind == kind::TABLE_CELL {
             // Behind a table: into its last cell, and an empty block goes.
-            if own.is_empty() && node.children.is_empty() {
+            if own.is_empty() && row.children.is_empty() {
                 self.doc.edit(Origin::Local, |edit| edit.remove_block(&id))?;
             }
-            return self.place_caret(&previous.id, u32::MAX);
+            return self.place_caret(&prev_id, u32::MAX);
         }
-        match text_kind(&self.doc, &previous.kind) {
+        match text_kind(&self.doc, &prev_kind) {
             // A divider or an empty quote in front goes away.
             TextKind::None => {
-                if previous.children.is_empty() {
-                    self.doc.edit(Origin::Local, |edit| edit.remove_block(&previous.id))?;
+                if prev_children_empty {
+                    self.doc.edit(Origin::Local, |edit| edit.remove_block(&prev_id))?;
                 }
                 self.place_caret(&id, 0)
             }
             TextKind::Plain => {
-                if own.is_empty() && node.children.is_empty() {
+                if own.is_empty() && row.children.is_empty() {
                     self.doc.edit(Origin::Local, |edit| edit.remove_block(&id))?;
                 }
-                self.place_caret(&previous.id, u32::MAX)
+                self.place_caret(&prev_id, u32::MAX)
             }
             TextKind::Rich => {
-                let mut joined = previous.text.clone();
+                let mut joined = prev_text;
                 let seam = joined.len();
                 joined.append(&own);
                 self.doc.edit(Origin::Local, |edit| {
-                    edit.set_inline(&previous.id, &joined)?;
-                    remove_keeping_children_located(edit, &loc)
+                    edit.set_inline(&prev_id, &joined)?;
+                    remove_keeping_children(edit, &row)
                 })?;
-                self.place_caret(&previous.id, seam)
+                self.place_caret(&prev_id, seam)
             }
         }
     }
@@ -762,37 +809,58 @@ impl Editor {
         }
         self.change(false, |editor| {
             let (id, offset) = editor.caret()?;
-            let tree = editor.doc.tree();
-            let loc = locate(&tree, &id)?;
-            if loc.node.kind == kind::TABLE_CELL {
+            let (row_kind, row_text, next_info, drop_next) = {
+                let tree = editor.doc.tree();
+                let loc = locate(&tree, &id)?;
+                if loc.node.kind == kind::TABLE_CELL {
+                    (loc.node.kind.clone(), Inline::new(), None, None)
+                } else {
+                    let next_info = loc.next_preorder(&tree).map(|next| {
+                        let next_row = next.to_row();
+                        let next_text = next.node.text.clone();
+                        (next_row, next_text)
+                    });
+                    let drop_next = if text_kind(&editor.doc, &loc.node.kind) == TextKind::Rich
+                        && loc.node.children.is_empty()
+                        && loc.node.text.is_empty()
+                    {
+                        loc.next_text_preorder(&tree, &editor.doc).map(|next| next.id.clone())
+                    } else {
+                        None
+                    };
+                    (loc.node.kind.clone(), loc.node.text.clone(), next_info, drop_next)
+                }
+            };
+            if row_kind == kind::TABLE_CELL {
                 let outline = Outline::of(&editor.doc);
                 editor.remove_empty_table(&outline)?;
                 return Ok(());
             }
-            let Some(next) = loc.next_preorder(&tree) else { return Ok(()) };
+            let Some((next_row, next_text)) = next_info else { return Ok(()) };
             // Nothing is joined into a cell or out of one.
-            if next.node.kind == kind::TABLE_CELL {
+            if next_row.is(kind::TABLE_CELL) {
                 return Ok(());
             }
             // An empty block in front of something its text cannot join,
             // such as a table or code, goes.
-            let next_kind = text_kind(&editor.doc, &next.node.kind);
+            let next_kind = text_kind(&editor.doc, &next_row.kind);
             let joins = matches!(next_kind, TextKind::Rich)
-                || (next_kind == TextKind::None && next.node.children.is_empty());
-            if !joins && editor.drop_empty_located(&tree, &loc)? {
-                return Ok(());
+                || (next_kind == TextKind::None && next_row.children.is_empty());
+            if !joins && let Some(next_id) = drop_next {
+                editor.doc.edit(Origin::Local, |edit| edit.remove_block(&id))?;
+                return editor.place_caret(&next_id, 0);
             }
             match next_kind {
-                TextKind::None if next.node.children.is_empty() => {
-                    editor.doc.edit(Origin::Local, |edit| edit.remove_block(&next.node.id))?;
+                TextKind::None if next_row.children.is_empty() => {
+                    editor.doc.edit(Origin::Local, |edit| edit.remove_block(&next_row.id))?;
                 }
-                TextKind::Rich if text_kind(&editor.doc, &loc.node.kind) == TextKind::Rich => {
-                    let mut joined = loc.node.text.clone();
-                    joined.append(&next.node.text);
+                TextKind::Rich if text_kind(&editor.doc, &row_kind) == TextKind::Rich => {
+                    let mut joined = row_text;
+                    joined.append(&next_text);
                     editor.doc.edit(Origin::Local, |edit| {
                         // The next block may be a child of this one, so
                         // its own children move out before the text does.
-                        remove_keeping_children_located(edit, &next)?;
+                        remove_keeping_children(edit, &next_row)?;
                         edit.set_inline(&id, &joined)?;
                         Ok::<_, EditorError>(())
                     })?;
@@ -818,10 +886,11 @@ impl Editor {
             // In one block only a document of that one block, other than a
             // paragraph, needs more than its text deleted.
             let one_block = editor.far_anchor.is_none();
-            let roots = &editor.doc.tree().blocks;
-            if one_block
-                && (roots.len() > 1 || roots.first().is_some_and(|root| root.kind == kind::PARAGRAPH))
-            {
+            let can_use_buffer = {
+                let tree = editor.doc.tree();
+                tree.blocks.len() > 1 || tree.blocks.first().is_some_and(|root| root.kind == kind::PARAGRAPH)
+            };
+            if one_block && can_use_buffer {
                 return in_buffer(editor);
             }
             let outline = Outline::of(&editor.doc);
@@ -986,25 +1055,51 @@ impl Editor {
         }
         self.change(false, |editor| {
             let (id, offset) = editor.caret()?;
-            let tree = editor.doc.tree();
-            let loc = locate(&tree, &id)?;
-            let node = loc.node;
-            if node.kind == kind::TABLE_CELL {
+            let (row, content, parent_info, outdent_siblings) = {
+                let tree = editor.doc.tree();
+                let loc = locate(&tree, &id)?;
+                let row = loc.to_row();
+                let content = loc.node.text.clone();
+                let parent_info = loc.parent_node().map(|(parent, parent_index)| {
+                    (parent.kind.clone(), parent_index, parent.children.len(), loc.grandparent_id())
+                });
+                let outdent_siblings = if row.is(kind::LIST_ITEM)
+                    && content.is_empty()
+                    && row.children.is_empty()
+                    && parent_info.as_ref().is_some_and(|(kind, ..)| kind == kind::LIST_ITEM)
+                {
+                    let schema = editor.doc.schema();
+                    let own_children = &schema.spec(&row.kind).children;
+                    loc.parent_node()
+                        .map(|(parent, _)| {
+                            parent.children[row.index as usize + 1..]
+                                .iter()
+                                .filter(|sibling| schema.accepts(own_children, &sibling.kind))
+                                .map(|sibling| sibling.id.clone())
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                (row, content, parent_info, outdent_siblings)
+            };
+            if row.is(kind::TABLE_CELL) {
                 let outline = Outline::of(&editor.doc);
                 if let Some(place) = editor.table_place(&outline) {
                     return editor.table_enter(&place);
                 }
             }
-            if text_kind(&editor.doc, &node.kind) != TextKind::Rich {
+            if text_kind(&editor.doc, &row.kind) != TextKind::Rich {
                 let buffer = editor.buffer.as_mut().ok_or(EditorError::NoFocus)?;
                 let range = buffer.selection().range();
                 let divider = buffer.is_divider();
                 if (buffer.is_fenced() && range.start == buffer.text().len()) || (divider && range.end > 0) {
-                    return editor.paragraph_after_at(loc.parent(), loc.index);
+                    return editor.paragraph_after_at(row.parent(), row.index);
                 }
                 if (buffer.is_fenced() || divider) && range.end == 0 {
                     let new = editor.doc.edit(Origin::Local, |edit| {
-                        edit.insert_block(loc.parent(), loc.index, NewBlock::new(kind::PARAGRAPH))
+                        edit.insert_block(row.parent(), row.index, NewBlock::new(kind::PARAGRAPH))
                     })?;
                     return editor.place_caret(&new, 0);
                 }
@@ -1014,15 +1109,13 @@ impl Editor {
                 let code = &buffer.text()[buffer.content_start()..end];
                 if buffer.is_fenced() && range.start == end && code.ends_with("\n\n") {
                     buffer.replace(&mut editor.doc, end - 2..end, "")?;
-                    return editor.paragraph_after_at(loc.parent(), loc.index);
+                    return editor.paragraph_after_at(row.parent(), row.index);
                 }
                 // Code and cells take the line break as text.
                 return buffer.replace(&mut editor.doc, range, "\n");
             }
-            let content = &node.text;
-            let parent = loc.parent_node();
 
-            if node.kind == kind::PARAGRAPH {
+            if row.is(kind::PARAGRAPH) {
                 let typed = editor.buffer.as_ref().map_or("", |buffer| buffer.text());
                 // A fence is three backticks and at most one word, the
                 // language. Anything longer is text that happens to start
@@ -1038,16 +1131,15 @@ impl Editor {
                             attrs.insert(attr::INFO.to_owned(), AttrValue::Str(info.to_owned()));
                         }
                         editor.doc.edit(Origin::Local, |edit| edit.set_inline(&id, &Inline::new()))?;
-                        return editor.turn_into_located(&loc, kind::CODE_BLOCK, attrs);
+                        return editor.turn_into_at(&row, kind::CODE_BLOCK, attrs);
                     }
                     // Two dollar signs start a formula.
                     if typed == "$$" {
                         editor.doc.edit(Origin::Local, |edit| edit.set_inline(&id, &Inline::new()))?;
-                        return editor.turn_into_located(&loc, kind::MATH, Attrs::new());
+                        return editor.turn_into_at(&row, kind::MATH, Attrs::new());
                     }
                     if typed.trim().starts_with('|') {
                         let typed = typed.to_owned();
-                        let row = loc.to_row();
                         if editor.table_from_line(&row, &typed)? {
                             return Ok(());
                         }
@@ -1055,21 +1147,24 @@ impl Editor {
                 }
             }
 
-            if content.is_empty() && node.children.is_empty() {
+            if content.is_empty() && row.children.is_empty() {
                 // Enter on an empty block steps out of what holds it.
-                match parent {
-                    Some((parent, _)) if node.kind == kind::LIST_ITEM && parent.kind == kind::LIST_ITEM => {
-                        return editor.outdent_located(&loc);
-                    }
-                    _ if node.kind == kind::LIST_ITEM => {
-                        return editor.turn_into_located(&loc, kind::PARAGRAPH, Attrs::new());
-                    }
-                    Some((quote, quote_index))
-                        if quote.kind == kind::QUOTE && loc.index as usize == quote.children.len() - 1 =>
+                match parent_info {
+                    Some((parent_kind, parent_index, _, grandparent))
+                        if row.is(kind::LIST_ITEM) && parent_kind == kind::LIST_ITEM =>
                     {
-                        editor.doc.edit(Origin::Local, |edit| {
-                            edit.move_block(&id, loc.parent_parent(), quote_index + 1)
-                        })?;
+                        return editor.outdent_block(&id, grandparent, parent_index, outdent_siblings);
+                    }
+                    _ if row.is(kind::LIST_ITEM) => {
+                        return editor.turn_into_at(&row, kind::PARAGRAPH, Attrs::new());
+                    }
+                    Some((quote_kind, quote_index, quote_len, grandparent))
+                        if quote_kind == kind::QUOTE && row.index as usize == quote_len - 1 =>
+                    {
+                        let target = grandparent.as_ref().map_or(Parent::Root, Parent::Block);
+                        editor
+                            .doc
+                            .edit(Origin::Local, |edit| edit.move_block(&id, target, quote_index + 1))?;
                         return editor.place_caret(&id, 0);
                     }
                     _ => {}
@@ -1079,19 +1174,19 @@ impl Editor {
             let head = content.slice(0..offset);
             let tail = content.slice(offset..u32::MAX);
             let caret = editor.doc.edit(Origin::Local, |edit| {
-                if node.children.is_empty() || node.kind != kind::LIST_ITEM {
+                if row.children.is_empty() || !row.is(kind::LIST_ITEM) {
                     edit.set_inline(&id, &head)?;
-                    edit.insert_block(loc.parent(), loc.index + 1, successor(node, tail))
+                    edit.insert_block(row.parent(), row.index + 1, successor(&row, tail))
                 } else if tail.is_empty() {
                     // Behind an item with children, the new item is the
                     // first child, which is the line below.
-                    edit.insert_block(Parent::Block(&id), 0, successor(node, tail))
+                    edit.insert_block(Parent::Block(&id), 0, successor(&row, tail))
                 } else {
                     // The children stay with the second half, so the first
                     // half goes in front as a new item.
-                    let mut before = successor(node, head);
-                    before.attrs = node.attrs.clone();
-                    edit.insert_block(loc.parent(), loc.index, before)?;
+                    let mut before = successor(&row, head);
+                    before.attrs = row.attrs.clone();
+                    edit.insert_block(row.parent(), row.index, before)?;
                     edit.set_attr(&id, attr::START, None)?;
                     edit.set_inline(&id, &tail)?;
                     Ok(id.clone())
@@ -1107,18 +1202,21 @@ impl Editor {
     pub fn exit_block(&mut self) -> Result<()> {
         self.change(false, |editor| {
             let (id, offset) = editor.caret()?;
-            let tree = editor.doc.tree();
-            let loc = locate(&tree, &id)?.outer();
-            let at_end = (loc.node.kind == kind::PARAGRAPH || loc.node.kind == kind::HEADING)
-                && offset == loc.node.text.len();
-            match loc.parent_node() {
-                Some((quote, quote_index))
-                    if quote.kind == kind::QUOTE && at_end && loc.sibling(&tree, 1).is_none() =>
-                {
-                    editor.paragraph_after_at(loc.parent_parent(), quote_index)
+            let (parent, index) = {
+                let tree = editor.doc.tree();
+                let loc = locate(&tree, &id)?.outer();
+                let at_end = (loc.node.kind == kind::PARAGRAPH || loc.node.kind == kind::HEADING)
+                    && offset == loc.node.text.len();
+                match loc.parent_node() {
+                    Some((quote, quote_index))
+                        if quote.kind == kind::QUOTE && at_end && loc.sibling(&tree, 1).is_none() =>
+                    {
+                        (loc.grandparent_id(), quote_index)
+                    }
+                    _ => (loc.parent_id(), loc.index),
                 }
-                _ => editor.paragraph_after_at(loc.parent(), loc.index),
-            }
+            };
+            editor.paragraph_after_at(parent.as_ref().map_or(Parent::Root, Parent::Block), index)
         })
     }
 
@@ -1130,10 +1228,14 @@ impl Editor {
     pub fn open_above(&mut self) -> Result<()> {
         self.change(false, |editor| {
             let (id, _) = editor.caret()?;
-            let tree = editor.doc.tree();
-            let loc = locate(&tree, &id)?.handled();
+            let (parent, index) = {
+                let tree = editor.doc.tree();
+                let loc = locate(&tree, &id)?.handled();
+                (loc.parent_id(), loc.index)
+            };
+            let target = parent.as_ref().map_or(Parent::Root, Parent::Block);
             let new = editor.doc.edit(Origin::Local, |edit| {
-                edit.insert_block(loc.parent(), loc.index, NewBlock::new(kind::PARAGRAPH))
+                edit.insert_block(target, index, NewBlock::new(kind::PARAGRAPH))
             })?;
             editor.place_caret(&new, 0)
         })
@@ -1154,24 +1256,6 @@ impl Editor {
             };
             editor.place_caret(&id, 0)
         })
-    }
-
-    /// Remove the block at `loc` if it has no text and no children and is
-    /// not a cell, and put the caret at the start of the text that follows
-    /// it. Returns whether it did. The last text of a document stays.
-    fn drop_empty_located(&mut self, tree: &Tree, loc: &Located<'_>) -> Result<bool> {
-        let node = loc.node;
-        let empty = text_kind(&self.doc, &node.kind) == TextKind::Rich
-            && node.kind != kind::TABLE_CELL
-            && node.children.is_empty()
-            && node.text.is_empty();
-        if !empty {
-            return Ok(false);
-        }
-        let Some(next) = loc.next_text_preorder(tree, &self.doc) else { return Ok(false) };
-        self.doc.edit(Origin::Local, |edit| edit.remove_block(&node.id))?;
-        self.place_caret(&next.id, 0)?;
-        Ok(true)
     }
 
     fn paragraph_after_at(&mut self, parent: Parent<'_>, index: u32) -> Result<()> {
@@ -1327,24 +1411,24 @@ impl Editor {
         })
     }
 
-    fn outdent_located(&mut self, loc: &Located<'_>) -> Result<()> {
-        let Some((parent, parent_index)) = loc.parent_node() else {
-            return Ok(());
-        };
-        let schema = self.doc.schema().clone();
-        let own_children = &schema.spec(&loc.node.kind).children;
+    fn outdent_block(
+        &mut self,
+        id: &BlockId,
+        grandparent: Option<BlockId>,
+        parent_index: u32,
+        siblings: Vec<BlockId>,
+    ) -> Result<()> {
+        let target = grandparent.as_ref().map_or(Parent::Root, Parent::Block);
         self.doc.edit(Origin::Local, |edit| {
             // The siblings below come along as children, so every line
             // stays where it was on the screen.
-            for sibling in &parent.children[loc.index as usize + 1..] {
-                if schema.accepts(own_children, &sibling.kind) {
-                    edit.move_block(&sibling.id, Parent::Block(&loc.node.id), u32::MAX)?;
-                }
+            for sibling in &siblings {
+                edit.move_block(sibling, Parent::Block(id), u32::MAX)?;
             }
-            edit.move_block(&loc.node.id, loc.parent_parent(), parent_index + 1)?;
+            edit.move_block(id, target, parent_index + 1)?;
             Ok::<_, EditorError>(())
         })?;
-        self.place_caret(&loc.node.id, 0)
+        self.place_caret(id, 0)
     }
 
     fn outdent_row(&mut self, outline: &Outline, row: &Row) -> Result<()> {
@@ -1381,14 +1465,19 @@ impl Editor {
     fn move_by(&mut self, offset: i64) -> Result<()> {
         self.change(false, |editor| {
             let (id, caret) = editor.caret()?;
-            let tree = editor.doc.tree();
-            let loc = locate(&tree, &id)?;
-            // A cell does not change places with its neighbor.
-            if loc.node.kind == kind::TABLE_CELL {
-                return Ok(());
-            }
-            let Some((_, other_index)) = loc.sibling(&tree, offset) else { return Ok(()) };
-            editor.doc.edit(Origin::Local, |edit| edit.move_block(&id, loc.parent(), other_index))?;
+            let target = {
+                let tree = editor.doc.tree();
+                let loc = locate(&tree, &id)?;
+                // A cell does not change places with its neighbor.
+                if loc.node.kind == kind::TABLE_CELL {
+                    None
+                } else {
+                    loc.sibling(&tree, offset).map(|(_, other_index)| (loc.parent_id(), other_index))
+                }
+            };
+            let Some((parent, other_index)) = target else { return Ok(()) };
+            let parent = parent.as_ref().map_or(Parent::Root, Parent::Block);
+            editor.doc.edit(Origin::Local, |edit| edit.move_block(&id, parent, other_index))?;
             editor.place_caret(&id, caret)
         })
     }
@@ -1573,11 +1662,15 @@ impl Editor {
     /// there. This is what the add button next to a block handle does.
     pub fn add_below(&mut self, block: &BlockId) -> Result<()> {
         self.change(false, |editor| {
-            let tree = editor.doc.tree();
-            let loc = locate(&tree, block)?.handled();
+            let (parent, index) = {
+                let tree = editor.doc.tree();
+                let loc = locate(&tree, block)?.handled();
+                (loc.parent_id(), loc.index)
+            };
+            let target = parent.as_ref().map_or(Parent::Root, Parent::Block);
             let new = editor.doc.edit(Origin::Local, |edit| {
                 let paragraph = NewBlock::new(kind::PARAGRAPH).text(Inline::plain("/"));
-                edit.insert_block(loc.parent(), loc.index + 1, paragraph)
+                edit.insert_block(target, index + 1, paragraph)
             })?;
             editor.place_caret(&new, 1)
         })
@@ -1594,31 +1687,11 @@ impl Editor {
     }
 
     pub(crate) fn turn_into_id(&mut self, id: &BlockId, kind: &str, attrs: Attrs) -> Result<()> {
-        let tree = self.doc.tree();
-        let loc = locate(&tree, id)?;
-        self.turn_into_located(&loc, kind, attrs)
-    }
-
-    fn turn_into_located(&mut self, loc: &Located<'_>, kind: &str, attrs: Attrs) -> Result<()> {
-        let schema = self.doc.schema().clone();
-        self.doc.edit(Origin::Local, |edit| {
-            edit.set_kind(&loc.node.id, kind)?;
-            for key in loc.node.attrs.keys().filter(|key| !attrs.contains_key(*key)) {
-                edit.set_attr(&loc.node.id, key, None)?;
-            }
-            for (key, value) in &attrs {
-                edit.set_attr(&loc.node.id, key, Some(value.clone()))?;
-            }
-            let mut index = loc.index + 1;
-            for child in &loc.node.children {
-                if !schema.accepts(&schema.spec(kind).children, &child.kind) {
-                    edit.move_block(&child.id, loc.parent(), index)?;
-                    index += 1;
-                }
-            }
-            Ok::<_, EditorError>(())
-        })?;
-        self.place_caret(&loc.node.id, 0)
+        let row = {
+            let tree = self.doc.tree();
+            locate(&tree, id)?.to_row()
+        };
+        self.turn_into_at(&row, kind, attrs)
     }
 
     pub(crate) fn turn_into_at(&mut self, row: &Row, kind: &str, attrs: Attrs) -> Result<()> {
@@ -1836,12 +1909,14 @@ impl Editor {
     /// Tick or clear the box of a task item.
     pub fn toggle_task(&mut self, id: &BlockId) -> Result<()> {
         self.change(false, |editor| {
-            let tree = editor.doc.tree();
-            let node = tree
-                .find(id)
-                .ok_or_else(|| EditorError::from(folio_model::ModelError::UnknownBlock(id.clone())))?;
-            let Some(AttrValue::Bool(checked)) = node.attrs.get(attr::CHECKED) else { return Ok(()) };
-            let value = Some(AttrValue::Bool(!checked));
+            let value = {
+                let tree = editor.doc.tree();
+                let node = tree
+                    .find(id)
+                    .ok_or_else(|| EditorError::from(folio_model::ModelError::UnknownBlock(id.clone())))?;
+                let Some(AttrValue::Bool(checked)) = node.attrs.get(attr::CHECKED) else { return Ok(()) };
+                Some(AttrValue::Bool(!checked))
+            };
             editor.doc.edit(Origin::Local, |edit| edit.set_attr(id, attr::CHECKED, value))?;
             Ok(())
         })
@@ -1854,17 +1929,20 @@ impl Editor {
         let info: String = info.chars().filter(|c| *c != '`' && *c != '\n' && *c != '\r').collect();
         let info = info.trim();
         self.change(false, |editor| {
-            let tree = editor.doc.tree();
-            let node = tree
-                .find(id)
-                .ok_or_else(|| EditorError::from(folio_model::ModelError::UnknownBlock(id.clone())))?;
-            if node.kind != kind::CODE_BLOCK {
-                return Ok(());
-            }
-            let value = (!info.is_empty()).then(|| AttrValue::Str(info.to_owned()));
-            if node.attrs.get(attr::INFO) == value.as_ref() {
-                return Ok(());
-            }
+            let value = {
+                let tree = editor.doc.tree();
+                let node = tree
+                    .find(id)
+                    .ok_or_else(|| EditorError::from(folio_model::ModelError::UnknownBlock(id.clone())))?;
+                if node.kind != kind::CODE_BLOCK {
+                    return Ok(());
+                }
+                let value = (!info.is_empty()).then(|| AttrValue::Str(info.to_owned()));
+                if node.attrs.get(attr::INFO) == value.as_ref() {
+                    return Ok(());
+                }
+                value
+            };
             editor.doc.edit(Origin::Local, |edit| edit.set_attr(id, attr::INFO, value))?;
             // The opening fence in the buffer names the language too.
             editor.refresh();
@@ -1957,10 +2035,11 @@ impl Editor {
             });
         }
         self.change(false, |editor| {
-            let tree = editor.doc.tree();
-            let loc = locate(&tree, &id)?;
-            let node = loc.node;
-            let content = &node.text;
+            let (row, content) = {
+                let tree = editor.doc.tree();
+                let loc = locate(&tree, &id)?;
+                (loc.to_row(), loc.node.text.clone())
+            };
             let (mut head, tail) = (content.slice(0..offset), content.slice(offset..u32::MAX));
             let mut blocks = blocks;
             let joins =
@@ -1984,15 +2063,15 @@ impl Editor {
             if let (Some(_), Some(last)) = (seam, blocks.last_mut()) {
                 last.text.append(&tail);
             }
-            let keep = !head.is_empty() || !node.children.is_empty();
+            let keep = !head.is_empty() || !row.children.is_empty();
             let (caret, at) = editor.doc.edit(Origin::Local, |edit| {
-                let inserted = edit.insert_trees(loc.parent(), loc.index + 1, &blocks)?;
+                let inserted = edit.insert_trees(row.parent(), row.index + 1, &blocks)?;
                 let last = inserted.last().cloned();
-                let index = loc.index + 1 + inserted.len() as u32;
+                let index = row.index + 1 + inserted.len() as u32;
                 let tail_block = match seam {
                     Some(_) => None,
                     None if tail.is_empty() => None,
-                    None => Some(edit.insert_block(loc.parent(), index, successor(node, tail.clone()))?),
+                    None => Some(edit.insert_block(row.parent(), index, successor(&row, tail.clone()))?),
                 };
                 if keep {
                     edit.set_inline(&id, &head)?;
@@ -2099,22 +2178,24 @@ impl Editor {
         };
         let rest = self.syntax.parse_inline(rest).content;
         self.change(false, |editor| {
-            let tree = editor.doc.tree();
-            let loc = locate(&tree, &id)?;
+            let row = {
+                let tree = editor.doc.tree();
+                locate(&tree, &id)?.to_row()
+            };
             editor.doc.edit(Origin::Local, |edit| edit.set_inline(&id, &rest))?;
             if target == kind::QUOTE {
                 editor.doc.edit(Origin::Local, |edit| {
-                    let quote = edit.insert_block(loc.parent(), loc.index, NewBlock::new(kind::QUOTE))?;
+                    let quote = edit.insert_block(row.parent(), row.index, NewBlock::new(kind::QUOTE))?;
                     edit.move_block(&id, Parent::Block(&quote), 0)
                 })?;
                 return editor.place_caret(&id, 0);
             }
             // A task keeps what the item already says about its list.
             let mut attrs = attrs.clone();
-            if loc.node.kind == kind::LIST_ITEM {
-                attrs.extend(loc.node.attrs.clone());
+            if row.is(kind::LIST_ITEM) {
+                attrs.extend(row.attrs.clone());
             }
-            editor.turn_into_located(&loc, target, attrs)
+            editor.turn_into_at(&row, target, attrs)
         })
     }
 }
@@ -2140,15 +2221,15 @@ fn selected_part(id: BlockId, content: Inline, from: u32, to: u32) -> Option<Par
 }
 
 /// Remove a block. Its children take its place.
-fn remove_keeping_children_located(edit: &mut folio_model::Edit<'_>, loc: &Located<'_>) -> Result<()> {
-    for (offset, child) in loc.node.children.iter().enumerate() {
+fn remove_keeping_children(edit: &mut folio_model::Edit<'_>, row: &Row) -> Result<()> {
+    for (offset, child) in row.children.iter().enumerate() {
         // A child may already be gone with a block removed before.
-        match edit.move_block(&child.id, loc.parent(), loc.index + 1 + offset as u32) {
+        match edit.move_block(child, row.parent(), row.index + 1 + offset as u32) {
             Ok(()) | Err(folio_model::ModelError::UnknownBlock(_)) => {}
             Err(error) => return Err(error.into()),
         }
     }
-    match edit.remove_block(&loc.node.id) {
+    match edit.remove_block(&row.id) {
         Ok(()) | Err(folio_model::ModelError::UnknownBlock(_)) => Ok(()),
         Err(error) => Err(error.into()),
     }

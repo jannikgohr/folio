@@ -174,7 +174,7 @@ impl Projection {
             shape: editor.doc().take_changes().shape,
             stale: false,
         };
-        projection.lay_out(editor);
+        projection.lay_out(editor, false);
         projection
     }
 
@@ -443,8 +443,9 @@ impl Projection {
         let mut changes = Vec::new();
         if doc_changes.shape != self.shape || self.stale {
             self.shape = doc_changes.shape;
+            let index_valid = !self.stale;
             self.stale = false;
-            changes.extend(self.lay_out(editor));
+            changes.extend(self.lay_out(editor, index_valid));
         } else {
             let mut touched: Vec<usize> = doc_changes
                 .texts
@@ -483,12 +484,16 @@ impl Projection {
         {
             let tree = editor.doc().tree();
             let mut found = Vec::new();
-            walk(&tree.blocks, 0, &[], editor.doc().schema(), &mut found);
+            let mut quotes = Vec::new();
+            walk(&tree.blocks, 0, 0..0, editor.doc().schema(), &mut quotes, &mut found);
             assert_eq!(found.len(), self.lines.len(), "a line for every block");
+            assert_eq!(self.index.len(), self.lines.len(), "an index entry for every line");
             let mut expected_start = 0;
-            for (index, ((node, info), line)) in found.into_iter().zip(&self.lines).enumerate() {
+            for (index, (item, line)) in found.into_iter().zip(&self.lines).enumerate() {
+                assert_eq!(self.index.get(&line.block), Some(&index), "index matches line position");
                 assert_eq!(self.line_start(index), expected_start, "prefix sum matches line start");
-                let shown = self.text_of(editor, &node.id, &info, node.text.clone()).0;
+                let info = item.to_line_info(&quotes);
+                let shown = self.text_of(editor, &item.node.id, &info, item.node.text.clone()).0;
                 assert_eq!(shown, line.text, "the line of {:?} is what the block shows", info.kind);
                 assert_eq!(line.len, self.unit.len(&line.text));
                 expected_start += line.len + 1;
@@ -501,55 +506,141 @@ impl Projection {
 
     /// Lay the lines out again from the tree. A line whose block did not
     /// change keeps its text. Returns how the view's text changes.
-    fn lay_out(&mut self, editor: &Editor) -> Option<Change> {
+    fn lay_out(&mut self, editor: &Editor, index_valid: bool) -> Option<Change> {
         let tree = editor.doc().tree();
-        let mut found = Vec::new();
-        walk(&tree.blocks, 0, &[], editor.doc().schema(), &mut found);
+        let mut found = Vec::with_capacity(self.lines.len() + 1);
+        let mut quotes = Vec::new();
+        walk(&tree.blocks, 0, 0..0, editor.doc().schema(), &mut quotes, &mut found);
         let active = editor.buffer().map(|buffer| buffer.block());
-        // The old line each new one keeps, if any.
-        let kept: Vec<Option<usize>> = found
-            .iter()
-            .map(|(node, info)| {
-                let &index = self.index.get(&node.id)?;
-                let line = self.lines.get(index).filter(|line| line.block == node.id)?;
-                let same = line.source.as_ref() == Some(&node.text) && &line.info == info;
-                (same && active != Some(&node.id)).then_some(index)
-            })
-            .collect();
-        // Kept lines at the same place at both ends hold the same text, so
-        // only the lines between them are compared.
+        let same_line = |line: &Line, item: &FoundLine<'_>| {
+            line.block == item.node.id
+                && active != Some(&item.node.id)
+                && line.source.as_ref() == Some(&item.node.text)
+                && item.matches_info(&line.info, &quotes)
+        };
         let old_len = self.lines.len();
-        let prefix = kept.iter().enumerate().take_while(|(at, kept)| **kept == Some(*at)).count();
-        let room = old_len.min(found.len()) - prefix;
-        let suffix = kept
+        let new_len = found.len();
+        let prefix = self.lines.iter().zip(&found).take_while(|(line, item)| same_line(line, item)).count();
+        let room = old_len.min(new_len) - prefix;
+        let suffix = self
+            .lines
             .iter()
             .rev()
-            .enumerate()
+            .zip(found.iter().rev())
             .take(room)
-            .take_while(|(back, kept)| **kept == Some(old_len - 1 - back))
+            .take_while(|(line, item)| same_line(line, item))
             .count();
-        let old_middle: Vec<Line> = self.lines[prefix..old_len - suffix].to_vec();
+        let old_mid_end = old_len - suffix;
+        let new_mid_end = new_len - suffix;
+        if prefix == old_mid_end && prefix == new_mid_end {
+            if !index_valid {
+                self.index = index_of(&self.lines);
+            }
+            return None;
+        }
         let prefix_start = self.line_start(prefix);
+        let (diff_start, region) = middle_region(prefix, suffix, prefix_start);
+        let old_region = region(&self.lines[prefix..old_mid_end]);
+        let old_mid_len = old_mid_end - prefix;
+        let new_mid_len = new_mid_end - prefix;
+        let same_count = new_len == old_len && index_valid;
+        let old_lens: Vec<usize> = if same_count {
+            self.lines[prefix..old_mid_end].iter().map(|line| line.len).collect()
+        } else {
+            Vec::new()
+        };
 
-        let mut old: Vec<Option<Line>> = std::mem::take(&mut self.lines).into_iter().map(Some).collect();
-        self.lines = found
-            .into_iter()
-            .zip(kept)
-            .map(|((node, info), kept)| match kept.and_then(|index| old[index].take()) {
+        if index_valid && old_len > 0 {
+            for line in &self.lines[prefix..old_mid_end] {
+                self.index.remove(&line.block);
+            }
+        }
+
+        // Reuse any unchanged lines that moved within the middle stretch.
+        let old_mid_map = if old_mid_len > 8 {
+            let mut map = IdMap::with_capacity_and_hasher(old_mid_len, Default::default());
+            for (offset, line) in self.lines[prefix..old_mid_end].iter().enumerate() {
+                map.insert(line.block.clone(), offset);
+            }
+            Some(map)
+        } else {
+            None
+        };
+        let mut taken = vec![false; old_mid_len];
+        let mut new_middle = Vec::with_capacity(new_mid_len);
+        for item in &found[prefix..new_mid_end] {
+            let reused = if old_mid_len == 0 {
+                None
+            } else {
+                let candidate = match &old_mid_map {
+                    Some(map) => map.get(&item.node.id).copied(),
+                    None => {
+                        self.lines[prefix..old_mid_end].iter().position(|line| line.block == item.node.id)
+                    }
+                };
+                candidate.and_then(|offset| {
+                    if taken[offset] {
+                        return None;
+                    }
+                    let line = &mut self.lines[prefix + offset];
+                    if !same_line(line, item) {
+                        return None;
+                    }
+                    taken[offset] = true;
+                    Some(Line {
+                        block: line.block.clone(),
+                        text: std::mem::take(&mut line.text),
+                        len: line.len,
+                        info: std::mem::take(&mut line.info),
+                        source: line.source.take(),
+                    })
+                })
+            };
+            let line = match reused {
                 Some(line) => line,
                 None => {
                     // The tree's text shares its storage with the next
                     // tree's, so the next comparison is a pointer check.
-                    let (text, source) = self.text_of(editor, &node.id, &info, node.text.clone());
+                    let info = item.to_line_info(&quotes);
+                    let (text, source) = self.text_of(editor, &item.node.id, &info, item.node.text.clone());
                     let len = self.unit.len(&text);
-                    Line { block: node.id.clone(), text, len, info, source }
+                    Line { block: item.node.id.clone(), text, len, info, source }
                 }
-            })
-            .collect();
-        self.index = index_of(&self.lines);
-        self.prefix.rebuild(&self.lines);
-        let new_middle = &self.lines[prefix..self.lines.len() - suffix];
-        middle_diff(&old_middle, new_middle, prefix, suffix, prefix_start, self.unit)
+            };
+            new_middle.push(line);
+        }
+
+        self.lines.splice(prefix..old_mid_end, new_middle);
+        if !index_valid || old_len == 0 {
+            self.index = index_of(&self.lines);
+        } else {
+            for (offset, line) in self.lines[prefix..new_mid_end].iter().enumerate() {
+                self.index.insert(line.block.clone(), prefix + offset);
+            }
+            if new_len != old_len {
+                for (offset, line) in self.lines[new_mid_end..].iter().enumerate() {
+                    if let Some(slot) = self.index.get_mut(&line.block) {
+                        *slot = new_mid_end + offset;
+                    }
+                }
+            }
+        }
+        if same_count {
+            for (offset, old_len) in old_lens.into_iter().enumerate() {
+                let at = prefix + offset;
+                self.prefix.update(at, old_len, self.lines[at].len);
+            }
+        } else {
+            self.prefix.rebuild(&self.lines);
+        }
+
+        let new_region = region(&self.lines[prefix..new_mid_end]);
+        let (common, old_end, inserted) = differ(&old_region, &new_region)?;
+        Some(Change {
+            from: diff_start + self.unit.len(&old_region[..common]),
+            to: diff_start + self.unit.len(&old_region[..old_end]),
+            insert: new_region[inserted].to_owned(),
+        })
     }
 
     /// Write one line again from the editor.
@@ -758,71 +849,138 @@ fn starts_of(lines: &[Line]) -> Vec<usize> {
     starts
 }
 
+/// Borrowed metadata for one line collected while walking the tree, avoiding
+/// heap allocations for lines that stay unchanged.
+struct FoundLine<'a> {
+    node: &'a Node,
+    kind: &'a str,
+    depth: u32,
+    quoted: Range<usize>,
+    level: Option<u8>,
+    number: Option<i64>,
+    checked: Option<bool>,
+    info: Option<&'a str>,
+    cell: Option<(&'a BlockId, u32, u32, char)>,
+}
+
+impl FoundLine<'_> {
+    fn matches_info(&self, info: &LineInfo, quotes: &[Quote]) -> bool {
+        info.depth == self.depth
+            && info.level == self.level
+            && info.number == self.number
+            && info.checked == self.checked
+            && info.kind == self.kind
+            && info.info.as_deref() == self.info
+            && info.quoted.as_slice() == &quotes[self.quoted.clone()]
+            && match (&info.cell, self.cell) {
+                (None, None) => true,
+                (Some(a), Some((table, row, column, align))) => {
+                    &a.table == table && a.row == row && a.column == column && a.align == align
+                }
+                _ => false,
+            }
+    }
+
+    fn to_line_info(&self, quotes: &[Quote]) -> LineInfo {
+        LineInfo {
+            kind: self.kind.to_owned(),
+            depth: self.depth,
+            quoted: quotes[self.quoted.clone()].to_vec(),
+            level: self.level,
+            number: self.number,
+            checked: self.checked,
+            info: self.info.map(str::to_owned),
+            cell: self.cell.map(|(table, row, column, align)| Cell {
+                table: table.clone(),
+                row,
+                column,
+                align,
+            }),
+        }
+    }
+}
+
 /// The blocks that get a line, in document order, with what holds them.
 fn walk<'a>(
     nodes: &'a [Node],
     depth: u32,
-    quoted: &[Quote],
+    quoted: Range<usize>,
     schema: &Schema,
-    out: &mut Vec<(&'a Node, LineInfo)>,
+    quotes: &mut Vec<Quote>,
+    out: &mut Vec<FoundLine<'a>>,
 ) {
     let mut number: Option<i64> = None;
     for node in nodes {
-        let is_item = node.kind == kind::LIST_ITEM;
-        let ordered = is_item && node.attrs.get(attr::ORDERED) == Some(&AttrValue::Bool(true));
-        number = match (ordered, number, node.attrs.get(attr::START)) {
-            (false, ..) => None,
-            (true, Some(previous), _) => Some(previous + 1),
-            (true, None, Some(AttrValue::Int(start))) => Some(*start),
-            (true, None, _) => Some(1),
-        };
-        let level = (node.kind == kind::HEADING).then(|| match node.attrs.get(attr::LEVEL) {
+        let kind_str = node.kind.as_str();
+        let is_item = kind_str == kind::LIST_ITEM;
+        if is_item && node.attrs.get(attr::ORDERED) == Some(&AttrValue::Bool(true)) {
+            number = Some(match number {
+                Some(previous) => previous + 1,
+                None => match node.attrs.get(attr::START) {
+                    Some(AttrValue::Int(start)) => *start,
+                    _ => 1,
+                },
+            });
+        } else {
+            number = None;
+        }
+        let level = (kind_str == kind::HEADING).then(|| match node.attrs.get(attr::LEVEL) {
             Some(AttrValue::Int(level)) => (*level).clamp(1, 6) as u8,
             _ => 1,
         });
-        let checked = match node.attrs.get(attr::CHECKED) {
-            Some(AttrValue::Bool(checked)) if is_item => Some(*checked),
-            _ => None,
+        let checked = if is_item {
+            match node.attrs.get(attr::CHECKED) {
+                Some(AttrValue::Bool(checked)) => Some(*checked),
+                _ => None,
+            }
+        } else {
+            None
         };
-        let info = match node.attrs.get(attr::INFO) {
-            Some(AttrValue::Str(info)) if node.kind == kind::CODE_BLOCK => Some(info.clone()),
-            _ => None,
+        let info = if kind_str == kind::CODE_BLOCK {
+            match node.attrs.get(attr::INFO) {
+                Some(AttrValue::Str(info)) => Some(info.as_str()),
+                _ => None,
+            }
+        } else {
+            None
         };
-        let line = LineInfo {
-            kind: node.kind.clone(),
-            depth,
-            quoted: quoted.to_vec(),
-            level,
-            number,
-            checked,
-            info,
-            cell: None,
-        };
-        if node.kind == kind::TABLE {
-            table(node, line, out);
+        if kind_str == kind::TABLE {
+            table(node, depth, quoted.clone(), out);
             continue;
         }
-        if text_kind(schema, &node.kind) != TextKind::None || node.children.is_empty() {
-            out.push((node, line));
+        if node.children.is_empty() || text_kind(schema, kind_str) != TextKind::None {
+            out.push(FoundLine {
+                node,
+                kind: kind_str,
+                depth,
+                quoted: quoted.clone(),
+                level,
+                number,
+                checked,
+                info,
+                cell: None,
+            });
         }
-        let inner;
-        let (depth, quoted) = match node.kind.as_str() {
-            kind::LIST_ITEM => (depth + 1, quoted),
-            kind::QUOTE => {
-                let head = node.children.first().filter(|first| first.kind == kind::PARAGRAPH);
-                let quote = Quote { id: node.id.clone(), depth, head: head.map(|head| head.id.clone()) };
-                inner = [quoted, &[quote]].concat();
-                (depth, &inner[..])
+        if !node.children.is_empty() {
+            match kind_str {
+                kind::LIST_ITEM => walk(&node.children, depth + 1, quoted.clone(), schema, quotes, out),
+                kind::QUOTE => {
+                    let head = node.children.first().filter(|first| first.kind == kind::PARAGRAPH);
+                    let start = quotes.len();
+                    quotes.extend_from_within(quoted.clone());
+                    quotes.push(Quote { id: node.id.clone(), depth, head: head.map(|head| head.id.clone()) });
+                    let inner = start..quotes.len();
+                    walk(&node.children, depth, inner, schema, quotes, out);
+                }
+                _ => walk(&node.children, depth, quoted.clone(), schema, quotes, out),
             }
-            _ => (depth, quoted),
-        };
-        walk(&node.children, depth, quoted, schema, out);
+        }
     }
 }
 
 /// The cells of a table, row by row. A table without cells gets a line of
 /// its own, so that it can be seen and deleted.
-fn table<'a>(node: &'a Node, info: LineInfo, out: &mut Vec<(&'a Node, LineInfo)>) {
+fn table<'a>(node: &'a Node, depth: u32, quoted: Range<usize>, out: &mut Vec<FoundLine<'a>>) {
     let align: Vec<char> = match node.attrs.get(attr::ALIGN) {
         Some(AttrValue::Str(align)) => align.chars().collect(),
         _ => Vec::new(),
@@ -830,58 +988,46 @@ fn table<'a>(node: &'a Node, info: LineInfo, out: &mut Vec<(&'a Node, LineInfo)>
     let before = out.len();
     for (row, cells) in node.children.iter().enumerate() {
         for (column, cell) in cells.children.iter().enumerate() {
-            let place = Cell {
-                table: node.id.clone(),
-                row: row as u32,
-                column: column as u32,
-                align: align.get(column).copied().unwrap_or('-'),
-            };
-            let kind = cell.kind.clone();
-            out.push((
-                cell,
-                LineInfo {
-                    kind,
-                    cell: Some(place),
-                    level: None,
-                    number: None,
-                    checked: None,
-                    ..info.clone()
-                },
-            ));
+            out.push(FoundLine {
+                node: cell,
+                kind: cell.kind.as_str(),
+                depth,
+                quoted: quoted.clone(),
+                level: None,
+                number: None,
+                checked: None,
+                info: None,
+                cell: Some((&node.id, row as u32, column as u32, align.get(column).copied().unwrap_or('-'))),
+            });
         }
     }
     if out.len() == before {
-        out.push((node, info));
+        out.push(FoundLine {
+            node,
+            kind: node.kind.as_str(),
+            depth,
+            quoted,
+            level: None,
+            number: None,
+            checked: None,
+            info: None,
+            cell: None,
+        });
     }
 }
 
-/// The change in the text between the `prefix` lines that stayed at the
-/// start and the `suffix` lines that stayed at the end, character by
-/// character. `prefix_start` is the start offset of `old` line `prefix`.
-fn middle_diff(
-    old: &[Line],
-    new: &[Line],
-    prefix: usize,
-    suffix: usize,
-    prefix_start: usize,
-    unit: Unit,
-) -> Option<Change> {
+/// How the changed middle stretch is serialized for diffing, and where it
+/// starts in the view's text.
+fn middle_region(prefix: usize, suffix: usize, prefix_start: usize) -> (usize, fn(&[Line]) -> String) {
     // Each line in between brings the line break that joins it to its
     // neighbors: the one after it when lines follow, else the one before.
-    let (start, region): (usize, fn(&[Line]) -> String) = if suffix > 0 {
+    if suffix > 0 {
         (prefix_start, |lines| lines.iter().map(|line| format!("{}\n", line.text)).collect())
     } else if prefix > 0 {
         (prefix_start - 1, |lines| lines.iter().map(|line| format!("\n{}", line.text)).collect())
     } else {
         (0, |lines| lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n"))
-    };
-    let (old_region, new_region) = (region(old), region(new));
-    let (common, old_end, inserted) = differ(&old_region, &new_region)?;
-    Some(Change {
-        from: start + unit.len(&old_region[..common]),
-        to: start + unit.len(&old_region[..old_end]),
-        insert: new_region[inserted].to_owned(),
-    })
+    }
 }
 
 /// The one stretch in which two texts differ: where it starts, where it
