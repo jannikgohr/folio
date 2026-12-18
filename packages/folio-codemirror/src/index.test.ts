@@ -8,6 +8,7 @@ import * as Y from 'yjs';
 import { FolioEditor, initSync } from '../wasm/folio_web.js';
 import {
   applyAnswer,
+  attachFolio,
   configure,
   createFolio,
   type FolioHost,
@@ -1167,7 +1168,79 @@ describe('folio in CodeMirror', () => {
     folio.destroy();
   });
 
-  it('does nothing on a second destroy, refuses reads after it and drops what comes in late', async () => {
+  it('keeps undo, redo and the selection across a detach and an attach', async () => {
+    const folio = await createFolio({ parent: document.body, markdown: '' });
+    expect([folio.canUndo(), folio.canRedo()]).toEqual([false, false]);
+    type(folio.view, 'abc');
+    folio.view.dispatch({ changes: { from: 1, to: 2 }, userEvent: 'delete.backward' });
+    expect(folio.run('undo')).toBe(true);
+    expect(folio.markdown()).toBe('abc\n');
+    expect([folio.canUndo(), folio.canRedo()]).toEqual([true, true]);
+    caret(folio.view, 2);
+    const core = folio.detach()!;
+    expect([core.canUndo(), core.canRedo()]).toEqual([true, true]);
+
+    const again = attachFolio(core, { parent: document.body });
+    expect(again.view.state.selection.main.head).toBe(2);
+    // Undo goes on past the deletion it took back, to the typing.
+    expect(again.run('undo')).toBe(true);
+    expect(again.view.state.doc.toString()).toBe('');
+    expect([again.canUndo(), again.canRedo()]).toEqual([false, true]);
+    again.run('redo');
+    expect(again.markdown()).toBe('abc\n');
+    again.run('redo');
+    expect(again.markdown()).toBe('ac\n');
+    expect(again.canRedo()).toBe(false);
+    again.destroy();
+  });
+
+  it('attaches to a core that took updates while detached, with its own options, and undo passes the updates by', async () => {
+    const folio = await createFolio({ parent: document.body, markdown: 'one', math: false });
+    const peer = await createFolio({ parent: document.body });
+    peer.applyUpdate(folio.encodeUpdate());
+    caret(folio.view, 3);
+    type(folio.view, '!');
+    const core = folio.detach()!;
+    const offersMath = () => (core.tools() as Record<string, { enabled: boolean }>).math_block.enabled;
+    expect(offersMath()).toBe(false);
+    caret(peer.view, 0);
+    type(peer.view, 'x');
+    core.applyUpdate(peer.encodeUpdate(core.stateVector()));
+
+    const again = attachFolio(core, { parent: document.body });
+    expect(offersMath()).toBe(true);
+    expect(again.view.state.doc.toString()).toBe('xone!');
+    again.run('undo');
+    expect(again.markdown()).toBe('xone\n');
+    again.destroy();
+    peer.destroy();
+  });
+
+  it('reports after an attach only what changed after it', async () => {
+    const core = new FolioEditor('one');
+    const peer = await createFolio({ parent: document.body });
+    peer.applyUpdate(core.encodeUpdate(undefined));
+    const folio = attachFolio(core, { parent: document.body });
+    caret(peer.view, 0);
+    type(peer.view, 'x');
+    // A change the view never saw, such as one the host gave the core.
+    core.applyUpdate(peer.encodeUpdate(core.stateVector()));
+    folio.detach();
+    expect(core.takeUpdates()).toEqual([]);
+    type(peer.view, 'y');
+    core.applyUpdate(peer.encodeUpdate(core.stateVector()));
+
+    const again = attachFolio(core, { parent: document.body });
+    const sent: unknown[] = [];
+    again.on('update', (_, origin) => sent.push(origin));
+    caret(again.view, 0);
+    type(again.view, 'z');
+    expect(sent).toEqual([null]);
+    again.destroy();
+    peer.destroy();
+  });
+
+  it.each(['destroy', 'detach'] as const)('does nothing on a second %s, refuses reads after it and drops what comes in late', async (close) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const errors = vi.spyOn(console, 'error');
     try {
@@ -1190,8 +1263,10 @@ describe('folio in CodeMirror', () => {
       type(folio.view, 'x');
       heard.mockClear();
 
+      const core = close === 'detach' ? folio.detach() : (folio.destroy(), undefined);
+      expect(folio.detach()).toBeUndefined();
       folio.destroy();
-      folio.destroy();
+      expect(folio.view.dom.isConnected).toBe(false);
 
       expect(check.signal.aborted).toBe(true);
       check.partial([checkFinding(check.segments[0], 'teh', 'spelling')]);
@@ -1202,7 +1277,7 @@ describe('folio in CodeMirror', () => {
       await vi.advanceTimersByTimeAsync(1000);
       expect(checker.calls).toHaveLength(1);
 
-      const gone = 'this Folio is destroyed';
+      const gone = 'this Folio is closed';
       expect(() => folio.markdown()).toThrow(gone);
       expect(() => folio.encodeUpdate()).toThrow(gone);
       expect(() => folio.stateVector()).toThrow(gone);
@@ -1220,8 +1295,12 @@ describe('folio in CodeMirror', () => {
       folio.reveal(0);
       folio.on('update', heard);
       folio.off('update', heard);
+      expect(() => folio.canUndo()).toThrow(gone);
       expect(heard).not.toHaveBeenCalled();
       expect(errors).not.toHaveBeenCalled();
+      // A detached core is the host's and still holds the note.
+      expect(core?.markdown()).toBe(close === 'detach' ? 'xa teh\n\n![cat](cat.png)\n' : undefined);
+      core?.free();
       peer.destroy();
       awareness.destroy();
       other.destroy();

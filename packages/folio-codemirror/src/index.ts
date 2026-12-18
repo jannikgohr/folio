@@ -37,8 +37,16 @@ import type { FolioSurfaces } from './surface';
 export * from './core';
 export { defaultSurfaces } from './defaults';
 export { recheck } from './checks';
-export { type CreateOptions, createFolio, type Folio, loadFolio, type UpdateListener } from './editor';
-export { seedUpdate } from '../wasm/folio_web.js';
+export {
+  type AttachOptions,
+  attachFolio,
+  type CreateOptions,
+  createFolio,
+  type Folio,
+  loadFolio,
+  type UpdateListener
+} from './editor';
+export { type FolioEditor, seedUpdate } from '../wasm/folio_web.js';
 export type {
   CheckFinding,
   CheckSegment,
@@ -316,7 +324,7 @@ const diagramMode = new Compartment();
 
 /** The extensions that make a CodeMirror editor show and edit `core`. */
 export function folio(core: FolioCore, options: FolioOptions = {}): Extension {
-  const { math, mermaid, autoPair, callouts } = options;
+  const { math = true, mermaid = true, autoPair = true, callouts = true } = options;
   core.configure({ math, mermaid, autoPair, callouts });
   const host = withDefaults(options.host ?? {});
   const shown = new Pictures(host.imageUrl);
