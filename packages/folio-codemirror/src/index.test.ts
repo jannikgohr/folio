@@ -224,11 +224,17 @@ describe('folio in CodeMirror', () => {
     expect(core.markdown()).toBe('> [!warning] M\n> body\n\nnext\n');
   });
 
-  it('ticks a task through its box', () => {
-    const { core, view } = open('- [ ] todo');
+  it('ticks a task through its box without scrolling to the caret', () => {
+    const { core, view } = open('top\n\n- [ ] todo');
+    caret(view, 1);
+    const scrolled: boolean[] = [];
+    const watch = EditorView.updateListener.of((update) => scrolled.push(...update.transactions.map((tr) => tr.scrollIntoView)));
+    view.dispatch({ effects: StateEffect.appendConfig.of(watch) });
     const box = view.contentDOM.querySelector('input.cm-folio-task') as HTMLInputElement;
     box.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-    expect(core.markdown()).toBe('- [x] todo\n');
+    expect(core.markdown()).toBe('top\n\n- [x] todo\n');
+    expect(view.state.selection.main.head).toBe(1);
+    expect(scrolled).not.toContain(true);
   });
 
   it('draws a task box and the language of code as inert while read-only', () => {

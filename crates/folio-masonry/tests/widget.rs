@@ -171,6 +171,24 @@ fn a_click_ticks_a_task_and_the_clipboard_takes_markdown() {
 }
 
 #[test]
+fn ticking_a_task_leaves_the_scroll_alone() {
+    let mut harness = harness(&format!("- [ ] buy some milk\n\n{}", "A paragraph.\n\n".repeat(200)));
+    for _ in 0..20 {
+        named(&mut harness, NamedKey::PageDown);
+    }
+    assert!(!state(&harness).starts_with("- [ ] |"));
+    harness.mouse_move(Point::new(300.0, 300.0));
+    harness.mouse_wheel(masonry::kurbo::Vec2::new(0.0, 100_000.0));
+    assert_eq!(harness.root_widget().scroll(), 0.0);
+
+    harness.mouse_move(Point::new(42.0, 44.0));
+    harness.mouse_button_press(PointerButton::Primary);
+    harness.mouse_button_release(PointerButton::Primary);
+    assert!(state(&harness).starts_with("- [x] buy some milk\n"));
+    assert_eq!(harness.root_widget().scroll(), 0.0);
+}
+
+#[test]
 fn composed_text_shows_before_it_is_committed() {
     let mut harness = harness("ab");
     named(&mut harness, NamedKey::ArrowRight);

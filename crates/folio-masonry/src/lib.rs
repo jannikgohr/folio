@@ -1964,7 +1964,7 @@ impl FolioView {
         if let Some(id) = task.map(|row| row.id.clone()) {
             let toggled = self.editor.toggle_task(&id);
             self.report(toggled);
-            self.changed(ctx);
+            self.settle(ctx);
             return;
         }
         let Some((row, shown)) = self.hit(point) else { return };
