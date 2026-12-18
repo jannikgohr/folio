@@ -44,17 +44,35 @@ struct Rules {
     starts: [bool; 128],
     /// Every character that can start or end syntax in running text.
     special: String,
+    /// Lookup table for `special` (both `starts` and Markdown `SPECIAL` bytes).
+    special_bytes: [bool; 128],
 }
 
 /// Characters that can start or end Markdown in running text.
 const SPECIAL: &str = "\\`*_~[]!<&";
+
+const fn special_table() -> [bool; 128] {
+    let mut table = [false; 128];
+    let bytes = SPECIAL.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        table[bytes[i] as usize] = true;
+        i += 1;
+    }
+    table
+}
 
 static STANDARD: LazyLock<Syntax> = LazyLock::new(|| Syntax::standard_with(true));
 
 impl Syntax {
     /// Markdown and nothing else.
     pub fn core() -> Self {
-        Syntax(Arc::new(Rules { rules: Vec::new(), starts: [false; 128], special: SPECIAL.to_owned() }))
+        Syntax(Arc::new(Rules {
+            rules: Vec::new(),
+            starts: [false; 128],
+            special: SPECIAL.to_owned(),
+            special_bytes: special_table(),
+        }))
     }
 
     /// What the functions without a syntax of their own use, and the
@@ -78,20 +96,41 @@ impl Syntax {
     /// first that reads or writes something wins.
     pub fn with(self, rule: impl InlineSyntax + 'static) -> Self {
         let mut rules = self.0.rules.clone();
-        let (mut starts, mut special) = (self.0.starts, self.0.special.clone());
+        let (mut starts, mut special, mut special_bytes) =
+            (self.0.starts, self.0.special.clone(), self.0.special_bytes);
         for c in rule.starts().chars().filter(|c| c.is_ascii_punctuation() && *c != '\\') {
             starts[c as usize] = true;
+            special_bytes[c as usize] = true;
             if !special.contains(c) {
                 special.push(c);
             }
         }
         rules.push(Arc::new(rule));
-        Syntax(Arc::new(Rules { rules, starts, special }))
+        Syntax(Arc::new(Rules { rules, starts, special, special_bytes }))
     }
 
     /// The characters to escape when text must not be read as syntax.
     pub(crate) fn special(&self) -> &str {
         &self.0.special
+    }
+
+    /// Whether `byte` can start or end inline syntax in this [`Syntax`].
+    #[inline]
+    pub(crate) fn is_special_byte(&self, byte: u8) -> bool {
+        byte < 128 && self.0.special_bytes[byte as usize]
+    }
+
+    /// Whether `c` can start or end inline syntax in this [`Syntax`].
+    #[inline]
+    pub(crate) fn is_special_char(&self, c: char) -> bool {
+        c.is_ascii() && self.0.special_bytes[c as usize]
+    }
+
+    /// Whether `text` contains any byte that can start or end inline syntax.
+    #[inline]
+    pub(crate) fn has_special(&self, text: &str) -> bool {
+        let table = &self.0.special_bytes;
+        text.bytes().any(|b| b < 128 && table[b as usize])
     }
 
     /// Ask the rules about the byte at `at`. An answer that names no valid

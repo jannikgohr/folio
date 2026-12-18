@@ -15,12 +15,16 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::rc::Rc;
 
 use folio_model::{Atom, Inline, MarkValue, Marks, Span, is_name, mark};
 
 use super::atom;
 use super::entity::entity;
-use super::parse::{ConstructKind, LinkRefs, ParsedInline, autolink, parse, parse_gfm_tildes};
+use super::parse::{
+    Construct, ConstructKind, LinkRefs, autolink, parse_content, parse_gfm_tildes_content,
+    parse_with_constructs,
+};
 use super::syntax::Syntax;
 
 /// The order of marks that open at the same place and cover the same
@@ -75,8 +79,8 @@ impl Syntax {
     }
 }
 
-fn parse_inline(text: &str, syntax: &Syntax) -> ParsedInline {
-    parse(text, &LinkRefs::default(), syntax)
+fn parse_inline_content(text: &str, syntax: &Syntax) -> Inline {
+    parse_content(text, &LinkRefs::default(), syntax)
 }
 
 /// Write the inline content of a block in a file. The result parses back to
@@ -85,17 +89,85 @@ pub(crate) fn serialize_text(content: &Inline, shape: &Shape<'_>, syntax: &Synta
     serialize(content, Some(shape), syntax)
 }
 
+/// Whether a single unmarked plain-text string with no inline special
+/// characters is guaranteed to survive the block parser unchanged without
+/// needing escaping, entity encoding, or a round-trip check.
+fn is_plain_block_safe(text: &str, single_line: bool) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    if text.bytes().any(|b| {
+        b == b'|' || (single_line && (b == b'\n' || b == b'#')) || (b < 0x20 && b != b'\n') || b == 0x7f
+    }) {
+        return false;
+    }
+    if !text.is_ascii() && text.chars().any(char::is_control) {
+        return false;
+    }
+    for line in text.split('\n') {
+        if line.is_empty() {
+            return false;
+        }
+        let bytes = line.as_bytes();
+        let first = bytes[0];
+        let last = bytes[bytes.len() - 1];
+        if first == b' ' || last == b' ' {
+            return false;
+        }
+        if (first >= 0x80 && line.starts_with(char::is_whitespace))
+            || (last >= 0x80 && line.ends_with(char::is_whitespace))
+        {
+            return false;
+        }
+        if LINE_START.as_bytes().contains(&first) {
+            return false;
+        }
+        if first.is_ascii_digit() {
+            let after_digits = line.trim_start_matches(|c: char| c.is_ascii_digit());
+            if after_digits.starts_with(['.', ')']) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn serialize(content: &Inline, shape: Option<&Shape<'_>>, syntax: &Syntax) -> String {
+    if content.is_empty() && shape.is_none() {
+        return String::new();
+    }
+    if let [Span::Text { text, marks }] = content.spans()
+        && marks.is_empty()
+        && !syntax.has_special(text)
+        && shape.is_none_or(|shape| is_plain_block_safe(text, shape.single_line))
+    {
+        return text.clone();
+    }
     let mut plan = plan(content, syntax);
     if let Some(shape) = shape {
         block_forms(&mut plan, shape);
     }
     autolinks(&mut plan);
-    let expected = expected(&plan);
+    let expected_owned;
+    let expected: &Inline = if content.is_valid() {
+        content
+    } else {
+        expected_owned = expected(&plan);
+        &expected_owned
+    };
     let reads_back = |text: &str| {
-        let parsed = parse_inline(text, syntax);
-        parsed.content == expected
-            && shape.is_none_or(|shape| (shape.fits)(text) && other_apps_agree(text, &parsed, syntax))
+        if let Some(shape) = shape {
+            if text.contains('~') || text.contains('[') {
+                let (parsed_content, constructs) = parse_with_constructs(text, syntax);
+                parsed_content == *expected
+                    && (shape.fits)(text)
+                    && other_apps_agree(text, &parsed_content, &constructs, syntax)
+            } else {
+                parse_inline_content(text, syntax) == *expected && (shape.fits)(text)
+            }
+        } else {
+            parse_inline_content(text, syntax) == *expected
+        }
     };
 
     // Most text needs no escapes, so try without first.
@@ -105,7 +177,7 @@ fn serialize(content: &Inline, shape: Option<&Shape<'_>>, syntax: &Syntax) -> St
     }
 
     escape_all(&mut plan, shape, syntax);
-    let mut rendered = settle_forms(&mut plan, &expected, shape, syntax);
+    let mut rendered = settle_forms(&mut plan, expected, shape, syntax);
 
     // With the forms settled, the text may need no escapes after all.
     let escaped: Vec<usize> = (0..plan.len()).filter(|index| plan[*index].escape).collect();
@@ -135,7 +207,7 @@ fn serialize(content: &Inline, shape: Option<&Shape<'_>>, syntax: &Syntax) -> St
 /// rules that differ from each other: cmark-gfm's and pulldown-cmark's are
 /// both asked. CommonMark forms a link around an autolink, which Folio
 /// does not.
-fn other_apps_agree(text: &str, parsed: &ParsedInline, syntax: &Syntax) -> bool {
+fn other_apps_agree(text: &str, content: &Inline, constructs: &[Construct], syntax: &Syntax) -> bool {
     use pulldown_cmark::{Event, Options, Parser, Tag};
 
     let tildes = text.contains('~');
@@ -144,7 +216,7 @@ fn other_apps_agree(text: &str, parsed: &ParsedInline, syntax: &Syntax) -> bool 
     }
     let folio = |name: &str| -> Vec<&Range<usize>> {
         let kind = ConstructKind::Mark(name.to_owned());
-        parsed.constructs.iter().filter(|c| c.kind == kind).map(|c| &c.range).collect()
+        constructs.iter().filter(|c| c.kind == kind).map(|c| &c.range).collect()
     };
     let (strikes, links) = (folio(mark::STRIKE), folio(mark::LINK));
     let mut struck = Vec::new();
@@ -160,7 +232,7 @@ fn other_apps_agree(text: &str, parsed: &ParsedInline, syntax: &Syntax) -> bool 
             }
         });
     let kept = strikes.iter().all(|range| !text[(*range).clone()].starts_with('~') || struck.contains(range));
-    pulldown && kept && (!tildes || parse_gfm_tildes(text, syntax).content == parsed.content)
+    pulldown && kept && (!tildes || parse_gfm_tildes_content(text, syntax) == *content)
 }
 
 /// Take back the escapes at `indexes` where the text still reads back
@@ -207,8 +279,8 @@ fn settle_forms(
     let fits = |text: &str| shape.is_none_or(|shape| (shape.fits)(text));
     for _ in 0..MAX_FORM_TRIALS {
         let rendered = render(plan, syntax);
-        let parsed = parse_inline(&rendered.text, syntax);
-        if &parsed.content == expected {
+        let (parsed_content, constructs) = parse_with_constructs(&rendered.text, syntax);
+        if &parsed_content == expected {
             if fits(&rendered.text) {
                 return rendered;
             }
@@ -227,11 +299,12 @@ fn settle_forms(
         let failed = rendered
             .runs
             .iter()
-            .filter(|run| !run.tag && !recognized(run, &parsed))
+            .filter(|run| !run.tag && !recognized(run, &constructs))
             .min_by_key(|run| run.open.start);
         if let Some(run) = failed {
             for unit in &mut plan[run.units.clone()] {
-                if let Some(mark) = unit.marks.get_mut(&run.name) {
+                if unit.marks.get(&run.name).is_some_and(|mark| !mark.tag || mark.auto) {
+                    let mark = Rc::make_mut(&mut unit.marks).get_mut(&run.name).expect("mark checked above");
                     mark.tag = true;
                     mark.auto = false;
                 }
@@ -241,7 +314,7 @@ fn settle_forms(
         // An atom in its own syntax can pair up with its surroundings, the
         // way a stray `<em>` meets a later `</em>`.
         let misread = rendered.atoms.iter().find(|(_, range)| {
-            !parsed.constructs.iter().any(|construct| {
+            !constructs.iter().any(|construct| {
                 matches!(construct.kind, ConstructKind::Atom(_)) && construct.range == *range
             })
         });
@@ -257,7 +330,7 @@ fn settle_forms(
     }
     plainest(plan, shape, syntax);
     let rendered = render(plan, syntax);
-    debug_assert_eq!(&parse_inline(&rendered.text, syntax).content, expected);
+    debug_assert_eq!(&parse_inline_content(&rendered.text, syntax), expected);
     debug_assert!(fits(&rendered.text), "the plainest spelling fits: {:?}", rendered.text);
     rendered
 }
@@ -266,9 +339,11 @@ fn settle_forms(
 /// tag, every atom a span, every special character escaped.
 fn plainest(plan: &mut [PlanUnit], shape: Option<&Shape<'_>>, syntax: &Syntax) {
     for unit in plan.iter_mut() {
-        for mark in unit.marks.values_mut() {
-            mark.tag = true;
-            mark.auto = false;
+        if unit.marks.values().any(|mark| !mark.tag || mark.auto) {
+            for mark in Rc::make_mut(&mut unit.marks).values_mut() {
+                mark.tag = true;
+                mark.auto = false;
+            }
         }
         if let Kind::Atom { native, .. } = &mut unit.kind {
             *native = false;
@@ -297,7 +372,7 @@ fn escape_all(plan: &mut [PlanUnit], shape: Option<&Shape<'_>>, syntax: &Syntax)
                 || (number && matches!(c, '.' | ')'))
                 || (shape.single_line && c == '#')
         });
-        unit.escape = syntax.special().contains(c) || starts_block;
+        unit.escape = syntax.is_special_char(c) || starts_block;
         number = (line_start || number) && c.is_ascii_digit();
         line_start = c == '\n';
     }
@@ -340,7 +415,8 @@ fn code_to_tags(plan: &mut [PlanUnit], needs_tag: impl Fn(&[PlanUnit]) -> bool) 
         let end = index + plan[index..].iter().take_while(|unit| unit.in_code_span()).count();
         if end > index && needs_tag(&plan[index..end]) {
             for unit in &mut plan[index..end] {
-                unit.marks.get_mut(mark::CODE).expect("the unit is in a code span").tag = true;
+                Rc::make_mut(&mut unit.marks).get_mut(mark::CODE).expect("the unit is in a code span").tag =
+                    true;
             }
             changed = true;
         }
@@ -362,7 +438,9 @@ fn autolinks(plan: &mut [PlanUnit]) {
         };
         let end = index + plan[index..].iter().take_while(|unit| link(unit).as_ref() == Some(&value)).count();
         let uniform = plan[index..end].iter().all(|unit| {
-            matches!(unit.kind, Kind::Char(_)) && unit.marks == plan[index].marks && !unit.in_code_span()
+            matches!(unit.kind, Kind::Char(_))
+                && (Rc::ptr_eq(&unit.marks, &plan[index].marks) || unit.marks == plan[index].marks)
+                && !unit.in_code_span()
         });
         let text: String = plan[index..end]
             .iter()
@@ -376,16 +454,19 @@ fn autolinks(plan: &mut [PlanUnit]) {
             .filter(|(_, len)| *len == source.len())
             .map(|(href, _)| MarkValue::Attrs(BTreeMap::from([("href".to_owned(), href)])));
         if uniform && href.as_ref() == Some(&value) {
+            let mut updated = (*plan[index].marks).clone();
+            updated.get_mut(mark::LINK).expect("the unit is in the link").auto = true;
+            let updated = Rc::new(updated);
             for unit in &mut plan[index..end] {
-                unit.marks.get_mut(mark::LINK).expect("the unit is in the link").auto = true;
+                unit.marks = Rc::clone(&updated);
             }
         }
         index = end;
     }
 }
 
-fn recognized(run: &Run, parsed: &ParsedInline) -> bool {
-    parsed.constructs.iter().any(|construct| {
+fn recognized(run: &Run, constructs: &[Construct]) -> bool {
+    constructs.iter().any(|construct| {
         matches!(&construct.kind, ConstructKind::Mark(name) if *name == run.name)
             && construct.markers == [run.open.clone(), run.close.clone()]
     })
@@ -414,7 +495,7 @@ struct PlanMark {
 #[derive(Clone, Debug)]
 struct PlanUnit {
     kind: Kind,
-    marks: BTreeMap<String, PlanMark>,
+    marks: Rc<BTreeMap<String, PlanMark>>,
     /// Whether to put a backslash in front of the character.
     escape: bool,
     /// Whether to write the character as a reference such as `&#32;`.
@@ -422,7 +503,7 @@ struct PlanUnit {
 }
 
 impl PlanUnit {
-    fn new(kind: Kind, marks: BTreeMap<String, PlanMark>) -> Self {
+    fn new(kind: Kind, marks: Rc<BTreeMap<String, PlanMark>>) -> Self {
         PlanUnit { kind, marks, escape: false, entity: false }
     }
 
@@ -476,15 +557,24 @@ fn plan_marks<'a>(
 /// marks and atoms have no Markdown syntax and start out as tags.
 fn plan(content: &Inline, syntax: &Syntax) -> Vec<PlanUnit> {
     let mut links = BTreeMap::new();
-    let mut plan = Vec::new();
+    let empty = Rc::new(BTreeMap::new());
+    let mut plan = Vec::with_capacity(content.len() as usize);
     for span in content.spans() {
         match span {
             Span::Text { text, marks } => {
-                let marks = plan_marks(marks, false, &mut links, syntax);
-                plan.extend(text.chars().map(|c| PlanUnit::new(Kind::Char(c), marks.clone())));
+                let marks = if marks.is_empty() {
+                    Rc::clone(&empty)
+                } else {
+                    Rc::new(plan_marks(marks, false, &mut links, syntax))
+                };
+                plan.extend(text.chars().map(|c| PlanUnit::new(Kind::Char(c), Rc::clone(&marks))));
             }
             Span::Atom { atom, marks } => {
-                let marks = plan_marks(marks, true, &mut links, syntax);
+                let marks = if marks.is_empty() {
+                    Rc::clone(&empty)
+                } else {
+                    Rc::new(plan_marks(marks, true, &mut links, syntax))
+                };
                 let kind = if is_name(&atom.kind) && atom.attrs.keys().all(|key| is_name(key)) {
                     Kind::Atom { atom: atom.clone(), native: atom_survives(atom, syntax) }
                 } else {
@@ -504,7 +594,7 @@ fn link_survives(value: &MarkValue, syntax: &Syntax) -> bool {
     link_tail(value, &mut source);
     let mut expected = Inline::new();
     expected.push_text("x", &Marks::from([(mark::LINK.to_owned(), value.clone())]));
-    parse_inline(&source, syntax).content == expected
+    parse_inline_content(&source, syntax) == expected
 }
 
 /// Whether the atom has syntax of its own that reads back as this atom.
@@ -512,7 +602,7 @@ fn atom_survives(atom: &Atom, syntax: &Syntax) -> bool {
     let Some(source) = atom_source(atom, syntax) else { return false };
     let mut expected = Inline::new();
     expected.push_atom(atom.clone(), &Marks::new());
-    parse_inline(&source, syntax).content == expected
+    parse_inline_content(&source, syntax) == expected
 }
 
 /// The content the plan stands for.
@@ -603,7 +693,7 @@ fn close_marker(name: &str, mark: &PlanMark, out: &mut String) {
 }
 
 fn render(plan: &[PlanUnit], syntax: &Syntax) -> Rendered {
-    let mut out = String::new();
+    let mut out = String::with_capacity(plan.len());
     let mut runs = Vec::new();
     let mut atoms = Vec::new();
     let mut stack: Vec<Open<'_>> = Vec::new();
@@ -663,7 +753,10 @@ fn render(plan: &[PlanUnit], syntax: &Syntax) -> Rendered {
             let end = index
                 + plan[index..]
                     .iter()
-                    .take_while(|other| matches!(other.kind, Kind::Char(_)) && other.marks == unit.marks)
+                    .take_while(|other| {
+                        matches!(other.kind, Kind::Char(_))
+                            && (Rc::ptr_eq(&other.marks, &unit.marks) || other.marks == unit.marks)
+                    })
                     .count();
             let text: String = plan[index..end]
                 .iter()
@@ -908,7 +1001,7 @@ mod tests {
             let mut plan = plan(&content, syntax);
             plainest(&mut plan, None, syntax);
             let text = render(&plan, syntax).text;
-            prop_assert_eq!(parse_inline(&text, syntax).content, content, "via {:?}", text);
+            prop_assert_eq!(parse_inline_content(&text, syntax), content, "via {:?}", text);
         }
     }
 }

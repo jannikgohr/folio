@@ -105,14 +105,11 @@ impl LinkRefs {
 /// Read the text of a block that takes no marks, such as code. Every
 /// character is content and nothing is syntax.
 pub fn parse_plain(src: &str) -> ParsedInline {
-    let units = src
-        .char_indices()
-        .map(|(at, ch)| UnitSpan {
-            content: at as u32,
-            len: ch.len_utf8() as u32,
-            src: at..at + ch.len_utf8(),
-        })
-        .collect();
+    let mut units = Vec::with_capacity(src.len());
+    for (at, ch) in src.char_indices() {
+        let len = ch.len_utf8();
+        units.push(UnitSpan { content: at as u32, len: len as u32, src: at..at + len });
+    }
     ParsedInline {
         content: Inline::plain(src),
         map: OffsetMap { units, buffer_len: src.len(), within: None },
@@ -170,22 +167,49 @@ impl Syntax {
 }
 
 pub(crate) fn parse(src: &str, refs: &LinkRefs, syntax: &Syntax) -> ParsedInline {
-    parse_tildes(src, refs, syntax, false)
+    parse_tildes(src, refs, syntax, false, true, true)
 }
 
-/// Parse as [`parse`] does, but pair single tildes into strikethrough the
-/// way cmark-gfm does: by the flanking rules of `*`, a run of one with a
-/// run of one.
-pub(crate) fn parse_gfm_tildes(src: &str, syntax: &Syntax) -> ParsedInline {
-    parse_tildes(src, &LinkRefs::default(), syntax, true)
+/// Parse inline source into content only, skipping [`OffsetMap`] and
+/// [`Construct`] collection.
+pub(crate) fn parse_content(src: &str, refs: &LinkRefs, syntax: &Syntax) -> Inline {
+    parse_tildes(src, refs, syntax, false, false, false).content
 }
 
-fn parse_tildes(src: &str, refs: &LinkRefs, syntax: &Syntax, single_tildes: bool) -> ParsedInline {
+/// Parse inline source into content and constructs, skipping [`OffsetMap`].
+pub(crate) fn parse_with_constructs(src: &str, syntax: &Syntax) -> (Inline, Vec<Construct>) {
+    let parsed = parse_tildes(src, &LinkRefs::default(), syntax, false, false, true);
+    (parsed.content, parsed.constructs)
+}
+
+/// Parse as [`parse_content`] does, but pair single tildes into
+/// strikethrough the way cmark-gfm does: by the flanking rules of `*`, a
+/// run of one with a run of one.
+pub(crate) fn parse_gfm_tildes_content(src: &str, syntax: &Syntax) -> Inline {
+    parse_tildes(src, &LinkRefs::default(), syntax, true, false, false).content
+}
+
+fn parse_tildes(
+    src: &str,
+    refs: &LinkRefs,
+    syntax: &Syntax,
+    single_tildes: bool,
+    need_map: bool,
+    need_constructs: bool,
+) -> ParsedInline {
+    if !syntax.has_special(src) {
+        return if need_map {
+            parse_plain(src)
+        } else {
+            ParsedInline { content: Inline::plain(src), map: OffsetMap::default(), constructs: Vec::new() }
+        };
+    }
     let mut parser = Parser {
         src,
         refs,
         syntax,
         single_tildes,
+        need_constructs,
         items: Vec::new(),
         escapes: Vec::new(),
         entities: Vec::new(),
@@ -193,34 +217,40 @@ fn parse_tildes(src: &str, refs: &LinkRefs, syntax: &Syntax, single_tildes: bool
     parser.scan();
     let nodes = process_emphasis(src, parser.items);
 
-    let mut flat = Flattener::default();
+    let mut flat = Flattener {
+        src,
+        content: Inline::new(),
+        units: if need_map { Vec::with_capacity(src.len()) } else { Vec::new() },
+        constructs: Vec::new(),
+        offset: 0,
+        need_map,
+        need_constructs,
+    };
     flat.walk(&nodes, &Marks::new());
-    flat.constructs.extend(parser.escapes.into_iter().map(|range| Construct {
-        kind: ConstructKind::Escape,
-        markers: std::iter::once(range.start..range.start + 1).collect(),
-        range,
-    }));
-    flat.constructs.extend(parser.entities.into_iter().map(|range| Construct {
-        kind: ConstructKind::Entity,
-        markers: vec![range.clone()],
-        range,
-    }));
-    flat.constructs.sort_by_key(|construct| (construct.range.start, std::cmp::Reverse(construct.range.end)));
+    if need_constructs {
+        flat.constructs.extend(parser.escapes.into_iter().map(|range| Construct {
+            kind: ConstructKind::Escape,
+            markers: std::iter::once(range.start..range.start + 1).collect(),
+            range,
+        }));
+        flat.constructs.extend(parser.entities.into_iter().map(|range| Construct {
+            kind: ConstructKind::Entity,
+            markers: vec![range.clone()],
+            range,
+        }));
+        flat.constructs
+            .sort_by_key(|construct| (construct.range.start, std::cmp::Reverse(construct.range.end)));
+    }
     ParsedInline {
         content: flat.content,
-        map: OffsetMap { units: flat.units, buffer_len: src.len(), within: None },
+        map: OffsetMap { units: flat.units, buffer_len: if need_map { src.len() } else { 0 }, within: None },
         constructs: flat.constructs,
     }
 }
 
-/// A character of content and the buffer bytes it came from.
-struct SrcUnit {
-    ch: char,
-    src: Range<usize>,
-}
-
 enum Node {
-    Units(Vec<SrcUnit>),
+    Text(Range<usize>),
+    Unit { ch: char, src: Range<usize> },
     Marked { name: String, value: MarkValue, open: Range<usize>, close: Range<usize>, children: Vec<Node> },
     Atom { atom: Atom, src: Range<usize> },
 }
@@ -281,21 +311,11 @@ enum Item {
     Tag(Tag),
 }
 
-fn literal(src: &str, range: Range<usize>) -> Vec<SrcUnit> {
-    src[range.clone()]
-        .char_indices()
-        .map(|(offset, ch)| {
-            let start = range.start + offset;
-            SrcUnit { ch, src: start..start + ch.len_utf8() }
-        })
-        .collect()
-}
-
 fn into_node(src: &str, item: Item) -> Node {
     match item {
         Item::Node(node) => node,
-        Item::Delim(delim) => Node::Units(literal(src, delim.range)),
-        Item::Bracket(bracket) => Node::Units(literal(src, bracket.range)),
+        Item::Delim(delim) => Node::Text(delim.range),
+        Item::Bracket(bracket) => Node::Text(bracket.range),
         Item::Tag(tag) => html_atom(src, tag.range),
     }
 }
@@ -317,6 +337,7 @@ struct Parser<'a> {
     refs: &'a LinkRefs,
     syntax: &'a Syntax,
     single_tildes: bool,
+    need_constructs: bool,
     items: Vec<Item>,
     escapes: Vec<Range<usize>>,
     entities: Vec<Range<usize>>,
@@ -336,16 +357,19 @@ impl Parser<'_> {
     }
 
     fn push_unit(&mut self, ch: char, src: Range<usize>) {
-        if let Some(Item::Node(Node::Units(units))) = self.items.last_mut() {
-            units.push(SrcUnit { ch, src });
-        } else {
-            self.items.push(Item::Node(Node::Units(vec![SrcUnit { ch, src }])));
-        }
+        self.items.push(Item::Node(Node::Unit { ch, src }));
     }
 
-    fn push_literal(&mut self, range: Range<usize>) {
-        for unit in literal(self.src, range) {
-            self.push_unit(unit.ch, unit.src);
+    fn push_text(&mut self, range: Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        if let Some(Item::Node(Node::Text(prev))) = self.items.last_mut()
+            && prev.end == range.start
+        {
+            prev.end = range.end;
+        } else {
+            self.items.push(Item::Node(Node::Text(range)));
         }
     }
 
@@ -359,8 +383,9 @@ impl Parser<'_> {
     }
 
     fn scan(&mut self) {
+        let bytes = self.src.as_bytes();
         let mut i = 0;
-        while let Some(byte) = self.byte(i) {
+        while let Some(&byte) = bytes.get(i) {
             // A rule of the syntax goes before Markdown.
             if let Some((atom, end)) = self.syntax.read(self.src, i) {
                 self.items.push(Item::Node(Node::Atom { atom, src: i..end }));
@@ -370,17 +395,21 @@ impl Parser<'_> {
             match byte {
                 b'\\' if self.escaped(i).is_some() => {
                     self.push_unit(self.escaped(i).unwrap(), i..i + 2);
-                    self.escapes.push(i..i + 2);
+                    if self.need_constructs {
+                        self.escapes.push(i..i + 2);
+                    }
                     i += 2;
                 }
                 b'&' => match entity(&self.src[i..]) {
                     Some((decoded, len)) => {
                         self.push_unit(decoded, i..i + len);
-                        self.entities.push(i..i + len);
+                        if self.need_constructs {
+                            self.entities.push(i..i + len);
+                        }
                         i += len;
                     }
                     None => {
-                        self.push_unit('&', i..i + 1);
+                        self.push_text(i..i + 1);
                         i += 1;
                     }
                 },
@@ -388,7 +417,7 @@ impl Parser<'_> {
                 b'*' | b'_' | b'~' => {
                     let len = self.run_len(i, byte);
                     if byte == b'~' && !(len == 2 || (len == 1 && self.single_tildes)) {
-                        self.push_literal(i..i + len);
+                        self.push_text(i..i + len);
                     } else {
                         let delim = self.delimiter(i, len);
                         self.items.push(Item::Delim(delim));
@@ -421,9 +450,12 @@ impl Parser<'_> {
                     None => i = self.angle(i),
                 },
                 _ => {
-                    let ch = self.char_at(i).expect("the scanner stays on character boundaries");
-                    self.push_unit(ch, i..i + ch.len_utf8());
-                    i += ch.len_utf8();
+                    let start = i;
+                    i += 1;
+                    while i < bytes.len() && !self.syntax.is_special_byte(bytes[i]) {
+                        i += 1;
+                    }
+                    self.push_text(start..i);
                 }
             }
         }
@@ -443,7 +475,7 @@ impl Parser<'_> {
             search = at + len;
         };
         let Some(close) = close else {
-            self.push_literal(start..start + fence);
+            self.push_text(start..start + fence);
             return start + fence;
         };
         let (mut from, mut to) = (start + fence, close);
@@ -463,7 +495,7 @@ impl Parser<'_> {
             value: MarkValue::On,
             open: start..from,
             close: to..close + fence,
-            children: vec![Node::Units(literal(self.src, from..to))],
+            children: vec![Node::Text(from..to)],
         }));
         close + fence
     }
@@ -496,7 +528,7 @@ impl Parser<'_> {
                 value: MarkValue::Attrs(BTreeMap::from([("href".to_owned(), href)])),
                 open: start..start + 1,
                 close: end - 1..end,
-                children: vec![Node::Units(literal(self.src, start + 1..end - 1))],
+                children: vec![Node::Text(start + 1..end - 1)],
             }));
             self.close_brackets();
             return end;
@@ -506,7 +538,7 @@ impl Parser<'_> {
             self.items.push(Item::Node(html_atom(self.src, start..end)));
             return end;
         }
-        self.push_unit('<', start..start + 1);
+        self.push_text(start..start + 1);
         start + 1
     }
 
@@ -613,7 +645,7 @@ impl Parser<'_> {
     /// Handle a `]` at `at`. Returns where to continue.
     fn close_bracket(&mut self, at: usize) -> usize {
         let literal_close = |parser: &mut Self| {
-            parser.push_unit(']', at..at + 1);
+            parser.push_text(at..at + 1);
             at + 1
         };
         let Some(index) = self.items.iter().rposition(|item| matches!(item, Item::Bracket(_))) else {
@@ -630,7 +662,7 @@ impl Parser<'_> {
         };
         let Some((href, title, end)) = tail else {
             // The bracket did not become a link, so it is text.
-            self.items[index] = Item::Node(Node::Units(literal(self.src, range)));
+            self.items[index] = Item::Node(Node::Text(range));
             return literal_close(self);
         };
 
@@ -639,7 +671,7 @@ impl Parser<'_> {
         let children = process_emphasis(self.src, inner);
         if image {
             let mut alt = String::new();
-            plain_text(&children, &mut alt);
+            plain_text(self.src, &children, &mut alt);
             let mut atom = Atom::new(atom::IMAGE).with("src", href);
             if !alt.is_empty() {
                 atom = atom.with("alt", alt);
@@ -919,11 +951,12 @@ fn html_tag(text: &str) -> Option<usize> {
     }
 }
 
-fn plain_text(nodes: &[Node], out: &mut String) {
+fn plain_text(src: &str, nodes: &[Node], out: &mut String) {
     for node in nodes {
         match node {
-            Node::Units(units) => out.extend(units.iter().map(|unit| unit.ch)),
-            Node::Marked { children, .. } => plain_text(children, out),
+            Node::Text(range) => out.push_str(&src[range.clone()]),
+            Node::Unit { ch, .. } => out.push(*ch),
+            Node::Marked { children, .. } => plain_text(src, children, out),
             Node::Atom { atom, .. } => {
                 let text = atom.attrs.get("label").or_else(|| atom.attrs.get("target"));
                 out.push_str(text.or_else(|| atom.attrs.get("alt")).map_or("", String::as_str));
@@ -939,7 +972,7 @@ fn process_emphasis(src: &str, mut items: Vec<Item>) -> Vec<Node> {
     // Brackets that found no partner are text, and tags are raw HTML.
     for item in &mut items {
         *item = Item::Node(match item {
-            Item::Bracket(bracket) => Node::Units(literal(src, bracket.range.clone())),
+            Item::Bracket(bracket) => Node::Text(bracket.range.clone()),
             Item::Tag(tag) => html_atom(src, tag.range.clone()),
             _ => continue,
         });
@@ -983,7 +1016,7 @@ fn process_emphasis(src: &str, mut items: Vec<Item>) -> Vec<Node> {
             if !closing.can_open {
                 // It can neither close anything nor open anything later.
                 let range = closing.range.clone();
-                items[closer] = Item::Node(Node::Units(literal(src, range)));
+                items[closer] = Item::Node(Node::Text(range));
             }
             closer += 1;
             continue;
@@ -1048,45 +1081,75 @@ fn breaks_rule_of_three(opening: &Delim, closing: &Delim) -> bool {
         && !(opening.orig.is_multiple_of(3) && closing.orig.is_multiple_of(3))
 }
 
-#[derive(Default)]
-struct Flattener {
+struct Flattener<'a> {
+    src: &'a str,
     content: Inline,
     units: Vec<UnitSpan>,
     constructs: Vec<Construct>,
     offset: u32,
+    need_map: bool,
+    need_constructs: bool,
 }
 
-impl Flattener {
+impl Flattener<'_> {
     fn walk(&mut self, nodes: &[Node], marks: &Marks) {
         for node in nodes {
             match node {
-                Node::Units(units) => {
-                    for unit in units {
-                        let len = unit.ch.len_utf8() as u32;
-                        self.content.push_char(unit.ch, marks);
-                        self.units.push(UnitSpan { content: self.offset, len, src: unit.src.clone() });
+                Node::Text(range) => {
+                    let text = &self.src[range.clone()];
+                    if text.is_empty() {
+                        continue;
+                    }
+                    self.content.push_text(text, marks);
+                    if self.need_map {
+                        let base = range.start;
+                        let mut offset = self.offset;
+                        for (rel, ch) in text.char_indices() {
+                            let len = ch.len_utf8() as u32;
+                            let start = base + rel;
+                            self.units.push(UnitSpan {
+                                content: offset,
+                                len,
+                                src: start..start + len as usize,
+                            });
+                            offset += len;
+                        }
+                        self.offset = offset;
+                    }
+                }
+                Node::Unit { ch, src } => {
+                    let len = ch.len_utf8() as u32;
+                    self.content.push_char(*ch, marks);
+                    if self.need_map {
+                        self.units.push(UnitSpan { content: self.offset, len, src: src.clone() });
                         self.offset += len;
                     }
                 }
                 Node::Marked { name, value, open, close, children } => {
-                    self.constructs.push(Construct {
-                        kind: ConstructKind::Mark(name.clone()),
-                        range: open.start..close.end,
-                        markers: vec![open.clone(), close.clone()],
-                    });
+                    if self.need_constructs {
+                        self.constructs.push(Construct {
+                            kind: ConstructKind::Mark(name.clone()),
+                            range: open.start..close.end,
+                            markers: vec![open.clone(), close.clone()],
+                        });
+                    }
                     let mut inner = marks.clone();
                     inner.insert(name.clone(), value.clone());
                     self.walk(children, &inner);
                 }
                 Node::Atom { atom, src } => {
-                    self.constructs.push(Construct {
-                        kind: ConstructKind::Atom(atom.kind.clone()),
-                        range: src.clone(),
-                        markers: vec![src.clone()],
-                    });
+                    if self.need_constructs {
+                        self.constructs.push(Construct {
+                            kind: ConstructKind::Atom(atom.kind.clone()),
+                            range: src.clone(),
+                            markers: vec![src.clone()],
+                        });
+                    }
                     self.content.push_atom(atom.clone(), marks);
-                    self.units.push(UnitSpan { content: self.offset, len: 1, src: src.clone() });
-                    self.offset += 1;
+                    if self.need_map {
+                        self.units.push(UnitSpan { content: self.offset, len: 1, src: src.clone() });
+                        self.offset += 1;
+                    }
                 }
             }
         }

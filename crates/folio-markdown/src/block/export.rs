@@ -92,7 +92,12 @@ const MAX_NUMBER: i64 = 999_999_999;
 pub fn canonical(blocks: &[Block]) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::with_capacity(blocks.len());
     for block in blocks {
-        let mut block = Block { children: canonical(&block.children), ..block.clone() };
+        let mut block = Block {
+            kind: block.kind.clone(),
+            attrs: block.attrs.clone(),
+            text: block.text.clone(),
+            children: canonical(&block.children),
+        };
         match block.kind.as_str() {
             kind::HEADING => {
                 block.attrs.insert(attr::LEVEL.to_owned(), AttrValue::Int(level(&block) as i64));
