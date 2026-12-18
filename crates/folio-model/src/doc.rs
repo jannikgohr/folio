@@ -18,10 +18,10 @@ use yrs::{
 use crate::block::Block;
 use crate::cache::{Cache, Changes};
 use crate::diff::{Op, diff};
-use crate::inline::{Atom, Inline, MarkValue, Marks, UnitKind, is_name};
+use crate::inline::{Atom, Inline, MarkValue, Marks, Span, UnitKind, is_name};
 use crate::position::{Affinity, Position, StickyPosition};
 use crate::schema::Schema;
-use crate::tree::{AttrValue, Attrs, BlockId, IdSet, RawBlock, RawDoc, Tree, repair};
+use crate::tree::{AttrValue, Attrs, BlockId, IdSet, Node, RawBlock, RawDoc, Tree, repair};
 
 const BLOCKS: &str = "blocks";
 const ROOT: &str = "root";
@@ -232,14 +232,13 @@ impl Doc {
     /// Read the whole stored state from Yrs.
     fn read_all(&self) -> RawDoc {
         let txn = self.ydoc.transact();
-        let blocks = self
-            .blocks
-            .iter(&txn)
-            .filter_map(|(id, value)| match value {
-                Out::YMap(map) => Some((BlockId::new(id), read_block(&txn, &map))),
-                _ => None,
-            })
-            .collect();
+        let mut blocks =
+            crate::tree::IdMap::with_capacity_and_hasher(self.blocks.len(&txn) as usize, Default::default());
+        for (id, value) in self.blocks.iter(&txn) {
+            if let Out::YMap(map) = value {
+                blocks.insert(BlockId::new(id), read_block(&txn, &map));
+            }
+        }
         RawDoc { root: read_ids(&txn, &self.root), blocks }
     }
 
@@ -300,38 +299,32 @@ impl Doc {
     #[doc(hidden)]
     pub fn cache_is_current(&self) -> bool {
         let fresh = self.read_all();
-        *self.tree() == repair(&fresh, &self.schema) && self.cache.borrow().raw == fresh
+        *self.tree() == repair(&fresh, &self.schema)
+            && self.cache.borrow().raw == fresh
+            && self.cache.borrow().locations_are_valid()
     }
 
     /// The stored inline content of one block.
     pub fn inline(&self, id: &BlockId) -> Option<Inline> {
-        let txn = self.ydoc.transact();
-        let text = block_text(&txn, &self.blocks, id)?;
-        Some(read_inline(&txn, &text))
+        self.refresh();
+        self.cache.borrow().raw.blocks.get(id).map(|block| block.text.clone())
     }
 
     /// The kind of one block.
     pub fn kind(&self, id: &BlockId) -> Option<String> {
-        let txn = self.ydoc.transact();
-        let Some(Out::YMap(map)) = self.blocks.get(&txn, id.as_str()) else { return None };
-        match map.get(&txn, KIND) {
-            Some(Out::Any(Any::String(kind))) => Some(kind.to_string()),
-            _ => None,
-        }
+        self.refresh();
+        self.cache.borrow().raw.blocks.get(id).map(|block| block.kind.clone())
     }
 
     /// One attribute of one block.
     pub fn attr(&self, id: &BlockId, key: &str) -> Option<AttrValue> {
-        let txn = self.ydoc.transact();
-        let Some(Out::YMap(map)) = self.blocks.get(&txn, id.as_str()) else { return None };
-        match map.get(&txn, &format!("{ATTR_PREFIX}{key}")) {
-            Some(Out::Any(any)) => attr_from_any(&any),
-            _ => None,
-        }
+        self.refresh();
+        self.cache.borrow().raw.blocks.get(id).and_then(|block| block.attrs.get(key).cloned())
     }
 
     pub fn contains(&self, id: &BlockId) -> bool {
-        self.blocks.contains_key(&self.ydoc.transact(), id.as_str())
+        self.refresh();
+        self.cache.borrow().raw.blocks.contains_key(id)
     }
 
     /// A number that grows with every change to the document: a local
@@ -532,28 +525,80 @@ impl Edit<'_> {
         }
     }
 
-    /// Create a block that no parent lists yet.
-    fn create(&mut self, kind: &str, attrs: &Attrs, text: &Inline) -> Result<BlockId> {
+    /// Create a block that no parent lists yet, returning its id and empty
+    /// child list.
+    fn create(&mut self, kind: &str, attrs: &Attrs, text: &Inline) -> Result<(BlockId, ArrayRef)> {
+        if !text.is_valid() {
+            return Err(ModelError::InvalidContent);
+        }
         let id = self.seed_ids.as_mut().map_or_else(BlockId::random, |next| next());
         let map =
             self.doc.blocks.insert(&mut self.txn, id.as_str(), MapPrelim::from([(KIND, Any::from(kind))]));
         for (key, value) in attrs {
             map.insert(&mut self.txn, format!("{ATTR_PREFIX}{key}"), attr_to_any(value));
         }
-        map.insert(&mut self.txn, TEXT, TextPrelim::new(""));
-        map.insert(&mut self.txn, CHILDREN, ArrayPrelim::default());
-        if !text.is_empty() {
-            self.set_inline(&id, text)?;
+        let plain = match text.spans() {
+            [Span::Text { text, marks }] if self.seed_ids.is_none() && marks.is_empty() => {
+                Some(text.as_str())
+            }
+            _ => None,
+        };
+        let text_ref = map.insert(&mut self.txn, TEXT, TextPrelim::new(plain.unwrap_or("")));
+        let children = map.insert(&mut self.txn, CHILDREN, ArrayPrelim::default());
+        if plain.is_none() && !text.is_empty() {
+            self.write_inline_empty(&text_ref, text);
         }
         self.touched.push(id.clone());
-        Ok(id)
+        Ok((id, children))
+    }
+
+    /// Write `target` directly into an empty `TextRef`.
+    fn write_inline_empty(&mut self, text_ref: &TextRef, target: &Inline) {
+        let mut offset = 0u32;
+        for span in target.spans() {
+            match span {
+                Span::Text { text, marks } if self.seed_ids.is_some() => {
+                    text_ref.insert_with_attributes(&mut self.txn, offset, text, YAttrs::new());
+                    if !marks.is_empty() {
+                        format_one_by_one(&mut self.txn, text_ref, offset, text.len() as u32, marks);
+                    }
+                    offset += text.len() as u32;
+                }
+                Span::Atom { atom, marks } if self.seed_ids.is_some() => {
+                    text_ref.insert_embed_with_attributes(
+                        &mut self.txn,
+                        offset,
+                        atom_to_any(atom),
+                        YAttrs::new(),
+                    );
+                    if !marks.is_empty() {
+                        format_one_by_one(&mut self.txn, text_ref, offset, 1, marks);
+                    }
+                    offset += 1;
+                }
+                Span::Text { text, marks } => {
+                    text_ref.insert_with_attributes(&mut self.txn, offset, text, marks_to_attrs(marks));
+                    offset += text.len() as u32;
+                }
+                Span::Atom { atom, marks } => {
+                    text_ref.insert_embed_with_attributes(
+                        &mut self.txn,
+                        offset,
+                        atom_to_any(atom),
+                        marks_to_attrs(marks),
+                    );
+                    offset += 1;
+                }
+            }
+        }
+        debug_assert_eq!(&read_inline(&self.txn, text_ref), target);
     }
 
     /// Insert a block at `index` among the parent's children. An index past
     /// the end appends.
     pub fn insert_block(&mut self, parent: Parent<'_>, index: u32, block: NewBlock) -> Result<BlockId> {
         let children = self.children(parent)?;
-        let id = self.create(&block.kind, &block.attrs, &block.text)?;
+        let (id, _) = self.create(&block.kind, &block.attrs, &block.text)?;
         let index = index.min(children.len(&self.txn));
         children.insert(&mut self.txn, index, id.as_str());
         self.touch(parent);
@@ -578,11 +623,10 @@ impl Edit<'_> {
     }
 
     fn create_tree(&mut self, block: &Block) -> Result<BlockId> {
-        let id = self.create(&block.kind, &block.attrs, &block.text)?;
+        let (id, children) = self.create(&block.kind, &block.attrs, &block.text)?;
         if !block.children.is_empty() {
             let below =
                 block.children.iter().map(|child| self.create_tree(child)).collect::<Result<Vec<_>>>()?;
-            let children = self.children(Parent::Block(&id))?;
             children.insert_range(&mut self.txn, 0, below.iter().map(BlockId::as_str));
         }
         Ok(id)
@@ -607,43 +651,64 @@ impl Edit<'_> {
     /// Delete several blocks and everything below them, in one go. For
     /// many blocks this is far cheaper than one call each.
     pub fn remove_blocks(&mut self, ids: &[BlockId]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
         for id in ids {
             self.block(id)?;
         }
         let tree = self.tree();
-        let mut doomed = IdSet::default();
-        for id in ids {
-            doomed.insert(id.clone());
-            if let Some(node) = tree.find(id) {
-                let below = Tree { blocks: node.children.clone() };
-                doomed.extend(below.iter().map(|node| node.id.clone()));
+        let mut doomed: IdSet = ids.iter().cloned().collect();
+        if let [only] = ids {
+            let cache = self.doc.cache.borrow();
+            if let Some(node) = cache.find_in_tree(&tree, only) {
+                collect_all_ids(&node.children, &mut doomed);
             }
+        } else {
+            collect_doomed(&tree.blocks, false, &mut doomed);
         }
         // Every list that names one of them lets go of it. The lists of
         // the blocks that go themselves need no care.
-        self.flush();
         let (in_root, parents) = {
             let cache = self.doc.cache.borrow();
-            let parents: Vec<BlockId> = cache
-                .raw
-                .blocks
-                .iter()
-                .filter(|(parent, block)| {
-                    // Most blocks have no children, and most calls remove
-                    // one block. Both are checked without hashing.
-                    let lists = match ids {
-                        [only] if doomed.len() == 1 => block.children.contains(only),
-                        _ => block.children.iter().any(|child| doomed.contains(child)),
-                    };
-                    lists && !doomed.contains(*parent)
-                })
-                .map(|(parent, _)| parent.clone())
-                .collect();
-            let in_root = match ids {
-                [only] if doomed.len() == 1 => cache.raw.root.contains(only),
-                _ => cache.raw.root.iter().any(|child| doomed.contains(child)),
-            };
-            (in_root, parents)
+            if cache.is_complete_mirror() {
+                let mut in_root = false;
+                let mut seen_parents = IdSet::default();
+                let mut parents = Vec::new();
+                for id in &doomed {
+                    match cache.parent_of(id) {
+                        Some(None) => in_root = true,
+                        Some(Some(parent))
+                            if !doomed.contains(parent) && seen_parents.insert(parent.clone()) =>
+                        {
+                            parents.push(parent.clone());
+                        }
+                        _ => {}
+                    }
+                }
+                (in_root, parents)
+            } else {
+                let parents: Vec<BlockId> = cache
+                    .raw
+                    .blocks
+                    .iter()
+                    .filter(|(parent, block)| {
+                        // Most blocks have no children, and most calls remove
+                        // one block. Both are checked without hashing.
+                        let lists = match ids {
+                            [only] if doomed.len() == 1 => block.children.contains(only),
+                            _ => block.children.iter().any(|child| doomed.contains(child)),
+                        };
+                        lists && !doomed.contains(*parent)
+                    })
+                    .map(|(parent, _)| parent.clone())
+                    .collect();
+                let in_root = match ids {
+                    [only] if doomed.len() == 1 => cache.raw.root.contains(only),
+                    _ => cache.raw.root.iter().any(|child| doomed.contains(child)),
+                };
+                (in_root, parents)
+            }
         };
         let mut arrays = Vec::new();
         if in_root {
@@ -729,8 +794,21 @@ impl Edit<'_> {
         }
         let text = block_text(&self.txn, &self.doc.blocks, id)
             .ok_or_else(|| ModelError::UnknownBlock(id.clone()))?;
+        if text.len(&self.txn) == 0 {
+            if target.is_empty() {
+                return Ok(());
+            }
+            self.write_inline_empty(&text, target);
+            self.touched.push(id.clone());
+            return Ok(());
+        }
         let current = read_inline(&self.txn, &text);
         if &current == target {
+            return Ok(());
+        }
+        if current.is_empty() {
+            self.write_inline_empty(&text, target);
+            self.touched.push(id.clone());
             return Ok(());
         }
         // Every step is its own Yrs call. `Text::apply_delta` would be one
@@ -777,14 +855,22 @@ impl Edit<'_> {
         self.flush();
         let (in_root, parents) = {
             let cache = self.doc.cache.borrow();
-            let parents: Vec<BlockId> = cache
-                .raw
-                .blocks
-                .iter()
-                .filter(|(_, block)| block.children.contains(id))
-                .map(|(parent, _)| parent.clone())
-                .collect();
-            (cache.raw.root.contains(id), parents)
+            if cache.is_complete_mirror() {
+                match cache.parent_of(id) {
+                    Some(None) => (true, Vec::new()),
+                    Some(Some(parent)) => (false, vec![parent.clone()]),
+                    None => (false, Vec::new()),
+                }
+            } else {
+                let parents: Vec<BlockId> = cache
+                    .raw
+                    .blocks
+                    .iter()
+                    .filter(|(_, block)| block.children.contains(id))
+                    .map(|(parent, _)| parent.clone())
+                    .collect();
+                (cache.raw.root.contains(id), parents)
+            }
         };
         let mut arrays = Vec::new();
         if in_root {
@@ -815,9 +901,37 @@ impl Edit<'_> {
             return true;
         }
         let tree = self.tree();
+        if let Some(found) = self.doc.cache.borrow().is_descendant(id, ancestor) {
+            return found;
+        }
         let Some(node) = tree.find(ancestor) else { return false };
-        Tree { blocks: node.children.clone() }.find(id).is_some()
+        contains_in_slice(&node.children, id)
     }
+}
+
+fn collect_all_ids(nodes: &[Node], out: &mut IdSet) {
+    for node in nodes {
+        out.insert(node.id.clone());
+        if !node.children.is_empty() {
+            collect_all_ids(&node.children, out);
+        }
+    }
+}
+
+fn collect_doomed(nodes: &[Node], inside: bool, doomed: &mut IdSet) {
+    for node in nodes {
+        let here = inside || doomed.contains(&node.id);
+        if here && inside {
+            doomed.insert(node.id.clone());
+        }
+        if !node.children.is_empty() {
+            collect_doomed(&node.children, here, doomed);
+        }
+    }
+}
+
+fn contains_in_slice(nodes: &[Node], id: &BlockId) -> bool {
+    nodes.iter().any(|node| &node.id == id || contains_in_slice(&node.children, id))
 }
 
 fn block_text<T: ReadTxn>(txn: &T, blocks: &MapRef, id: &BlockId) -> Option<TextRef> {
@@ -829,13 +943,17 @@ fn block_text<T: ReadTxn>(txn: &T, blocks: &MapRef, id: &BlockId) -> Option<Text
 }
 
 fn read_ids<T: ReadTxn>(txn: &T, array: &ArrayRef) -> Vec<BlockId> {
-    array
-        .iter(txn)
-        .filter_map(|value| match value {
-            Out::Any(Any::String(id)) => Some(BlockId::new(id)),
-            _ => None,
-        })
-        .collect()
+    let len = array.len(txn) as usize;
+    if len == 0 {
+        return Vec::new();
+    }
+    let mut ids = Vec::with_capacity(len);
+    for value in array.iter(txn) {
+        if let Out::Any(Any::String(id)) = value {
+            ids.push(BlockId::new(id));
+        }
+    }
+    ids
 }
 
 fn read_block<T: ReadTxn>(txn: &T, map: &MapRef) -> RawBlock {
@@ -860,6 +978,9 @@ fn read_block<T: ReadTxn>(txn: &T, map: &MapRef) -> RawBlock {
 }
 
 fn read_inline<T: ReadTxn>(txn: &T, text: &TextRef) -> Inline {
+    if text.len(txn) == 0 {
+        return Inline::new();
+    }
     let mut inline = Inline::new();
     for chunk in text.diff(txn, YChange::identity) {
         let marks = chunk.attributes.as_deref().map(marks_from_attrs).unwrap_or_default();
@@ -1002,15 +1123,17 @@ fn inline_steps(current: &Inline, target: &Inline) -> Vec<Step> {
         match op {
             Op::Keep => {
                 let len = old[i].kind.len();
-                let changes = mark_changes(old[i].marks, new[j].marks);
-                if !changes.is_empty() {
-                    match steps.last_mut() {
-                        Some(Step::Format { at, len: run, changes: last })
-                            if *at + *run == offset && *last == changes =>
-                        {
-                            *run += len;
+                if old[i].marks != new[j].marks {
+                    let changes = mark_changes(old[i].marks, new[j].marks);
+                    if !changes.is_empty() {
+                        match steps.last_mut() {
+                            Some(Step::Format { at, len: run, changes: last })
+                                if *at + *run == offset && *last == changes =>
+                            {
+                                *run += len;
+                            }
+                            _ => steps.push(Step::Format { at: offset, len, changes }),
                         }
-                        _ => steps.push(Step::Format { at: offset, len, changes }),
                     }
                 }
                 offset += len;

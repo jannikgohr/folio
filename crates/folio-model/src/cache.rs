@@ -11,10 +11,11 @@
 //! again. The repair function stays the one definition of what the tree
 //! is, and the tests hold this module to it.
 
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use crate::schema::{Children, Schema};
-use crate::tree::{BlockId, IdMap, IdSet, Node, RawBlock, RawDoc, Tree, repair, shown_text};
+use crate::tree::{BlockId, IdMap, IdSet, Node, RawBlock, RawDoc, Tree, repair_with_mirror, shown_text};
 
 #[derive(Default)]
 pub(crate) struct Cache {
@@ -23,6 +24,11 @@ pub(crate) struct Cache {
     tree: Option<Arc<Tree>>,
     /// The tree shows the stored state as it is, without any repair.
     mirror: bool,
+    /// When `mirror` is true and `tree` is `Some`, maps each block id in the
+    /// tree to `(parent, index_hint)` in its parent's child list (or `None`
+    /// for root). `parent` is exact; `index_hint` is verified and healed on
+    /// lookup.
+    locations: IdMap<(Option<BlockId>, usize)>,
     /// What a view has not been told yet.
     log: Changes,
 }
@@ -46,6 +52,8 @@ impl Cache {
         self.raw = raw;
         self.loaded = true;
         self.tree = None;
+        self.mirror = false;
+        self.locations.clear();
         self.log.shape += 1;
     }
 
@@ -56,63 +64,207 @@ impl Cache {
 
     pub fn tree(&mut self, schema: &Schema) -> Arc<Tree> {
         if self.tree.is_none() {
-            let tree = repair(&self.raw, schema);
-            self.mirror = mirrors(&self.raw, &tree);
+            let (tree, mirror, locations) = repair_with_mirror(&self.raw, schema);
+            self.mirror = mirror;
+            self.locations = locations;
             self.tree = Some(Arc::new(tree));
         }
         self.tree.clone().expect("the tree was just built")
     }
 
+    /// Whether the cached tree mirrors `raw` one-to-one and accounts for every
+    /// block in `raw.blocks` (no unlisted orphans).
+    pub fn is_complete_mirror(&self) -> bool {
+        self.tree.is_some() && self.mirror && self.raw.blocks.len() == self.locations.len()
+    }
+
+    /// The parent of `id` in the mirrored tree (`None` means root), or `None`
+    /// if the tree is not mirrored or `id` is not in it.
+    pub fn parent_of(&self, id: &BlockId) -> Option<&Option<BlockId>> {
+        if !self.mirror || self.tree.is_none() {
+            return None;
+        }
+        self.locations.get(id).map(|(parent, _)| parent)
+    }
+
+    /// Find a node in `tree` using the location hints when mirrored.
+    pub fn find_in_tree<'a>(&self, tree: &'a Tree, id: &BlockId) -> Option<&'a Node> {
+        if self.mirror && self.tree.is_some() {
+            find_with_hints(tree, &self.locations, id)
+        } else {
+            tree.find(id)
+        }
+    }
+
+    /// Whether `id` sits below `ancestor` in the mirrored tree. Returns `None`
+    /// when the tree is not mirrored so the caller can fall back to walking it.
+    pub fn is_descendant(&self, id: &BlockId, ancestor: &BlockId) -> Option<bool> {
+        if !self.mirror || self.tree.is_none() {
+            return None;
+        }
+        let mut cur = id;
+        while let Some((Some(parent), _)) = self.locations.get(cur) {
+            if parent == ancestor {
+                return Some(true);
+            }
+            cur = parent;
+        }
+        Some(false)
+    }
+
+    /// Verify that `locations` agrees with `tree` when mirrored. Used by tests.
+    pub fn locations_are_valid(&self) -> bool {
+        let Some(tree) = &self.tree else {
+            return !self.mirror && self.locations.is_empty();
+        };
+        if !self.mirror {
+            return self.locations.is_empty();
+        }
+        fn check(
+            nodes: &[Node],
+            parent: Option<&BlockId>,
+            locations: &IdMap<(Option<BlockId>, usize)>,
+            count: &mut usize,
+        ) -> bool {
+            for node in nodes {
+                *count += 1;
+                if !locations.get(&node.id).is_some_and(|(p, _)| p.as_ref() == parent) {
+                    return false;
+                }
+                if !check(&node.children, Some(&node.id), locations, count) {
+                    return false;
+                }
+            }
+            true
+        }
+        let mut count = 0;
+        check(&tree.blocks, None, &self.locations, &mut count) && count == self.locations.len()
+    }
+
     /// Take in a batch of changes: blocks that are new, different or gone,
     /// and the root's child list if it changed.
     pub fn update(&mut self, changes: Vec<Change>, root: Option<Vec<BlockId>>, schema: &Schema) {
+        if self.raw.blocks.len() < changes.len() {
+            self.raw.blocks.reserve(changes.len() - self.raw.blocks.len());
+        }
+        if self.tree.is_none() {
+            let mut any_structural = false;
+            for (id, new) in changes {
+                match new {
+                    Some(new_block) => match self.raw.blocks.entry(id) {
+                        Entry::Vacant(slot) => {
+                            slot.insert(new_block);
+                            any_structural = true;
+                        }
+                        Entry::Occupied(mut slot) => {
+                            let old = slot.insert(new_block);
+                            let cur = slot.get();
+                            if old.kind == cur.kind && old.children == cur.children {
+                                if old.attrs != cur.attrs {
+                                    self.log.shape += 1;
+                                } else if self.log.texts.len() < 4096 {
+                                    self.log.texts.push(slot.key().clone());
+                                } else {
+                                    self.log.texts.clear();
+                                    self.log.shape += 1;
+                                }
+                            } else {
+                                any_structural = true;
+                            }
+                        }
+                    },
+                    None => {
+                        if self.raw.blocks.remove(&id).is_some() {
+                            any_structural = true;
+                        }
+                    }
+                }
+            }
+            let root_changed = root.as_ref().is_some_and(|root| root != &self.raw.root);
+            if let Some(root) = root {
+                self.raw.root = root;
+            }
+            if any_structural || root_changed {
+                self.log.shape += 1;
+            }
+            return;
+        }
+
         let mut structural: Vec<BlockId> = Vec::new();
         let mut fresh = IdSet::default();
         let mut gone = IdSet::default();
+        let mut any_structural = false;
         for (id, new) in changes {
-            let old = match &new {
-                Some(block) => self.raw.blocks.insert(id.clone(), block.clone()),
-                None => self.raw.blocks.remove(&id),
-            };
-            match (old, new) {
-                (None, None) => {}
-                (None, Some(_)) => {
-                    fresh.insert(id);
-                }
-                (Some(_), None) => {
-                    gone.insert(id);
-                }
-                (Some(old), Some(new)) if old.kind == new.kind && old.children == new.children => {
-                    // Text or attributes only: write them into the tree.
-                    if old.attrs != new.attrs {
-                        self.log.shape += 1;
-                    } else if self.log.texts.len() < 4096 {
-                        self.log.texts.push(id.clone());
-                    } else {
-                        // Nobody is listening. Start over.
-                        self.log.texts.clear();
-                        self.log.shape += 1;
+            match new {
+                Some(new_block) => match self.raw.blocks.entry(id) {
+                    Entry::Vacant(slot) => {
+                        if self.mirror {
+                            fresh.insert(slot.key().clone());
+                        }
+                        any_structural = true;
+                        slot.insert(new_block);
                     }
-                    if let Some(tree) = &mut self.tree
-                        && let Some(node) = Arc::make_mut(tree).find_mut(&id)
-                    {
-                        node.text = shown_text(&new, schema.spec(&new.kind).text);
-                        node.attrs = new.attrs;
+                    Entry::Occupied(mut slot) => {
+                        let old = slot.insert(new_block);
+                        let cur = slot.get();
+                        if old.kind == cur.kind && old.children == cur.children {
+                            // Text or attributes only: write them into the tree.
+                            let attrs_changed = old.attrs != cur.attrs;
+                            if attrs_changed {
+                                self.log.shape += 1;
+                            } else if self.log.texts.len() < 4096 {
+                                self.log.texts.push(slot.key().clone());
+                            } else {
+                                // Nobody is listening. Start over.
+                                self.log.texts.clear();
+                                self.log.shape += 1;
+                            }
+                            if let Some(tree) = &mut self.tree
+                                && (!self.mirror || self.locations.contains_key(slot.key()))
+                            {
+                                let tree_mut = Arc::make_mut(tree);
+                                let node = if self.mirror {
+                                    find_mut_with_hints(tree_mut, &mut self.locations, slot.key())
+                                } else {
+                                    tree_mut.find_mut(slot.key())
+                                };
+                                if let Some(node) = node {
+                                    node.text = shown_text(cur, schema.spec(&cur.kind).text);
+                                    if attrs_changed {
+                                        node.attrs = cur.attrs.clone();
+                                    }
+                                }
+                            }
+                        } else {
+                            any_structural = true;
+                            if self.mirror {
+                                structural.push(slot.key().clone());
+                            }
+                        }
+                    }
+                },
+                None => {
+                    if self.raw.blocks.remove(&id).is_some() {
+                        any_structural = true;
+                        if self.mirror {
+                            gone.insert(id);
+                        }
                     }
                 }
-                (Some(_), Some(_)) => structural.push(id),
             }
         }
         let root_changed = root.as_ref().is_some_and(|root| root != &self.raw.root);
         if let Some(root) = root {
             self.raw.root = root;
         }
-        if structural.is_empty() && fresh.is_empty() && gone.is_empty() && !root_changed {
+        if !any_structural && !root_changed {
             return;
         }
         self.log.shape += 1;
         let Some(tree) = self.tree.as_mut().filter(|_| self.mirror) else {
             self.tree = None;
+            self.mirror = false;
+            self.locations.clear();
             return;
         };
         let step = Restructure {
@@ -121,26 +273,14 @@ impl Cache {
             fresh: &fresh,
             pool: IdMap::default(),
             built: IdSet::default(),
+            locations: &mut self.locations,
         };
         if !step.run(Arc::make_mut(tree), &structural, root_changed, &gone) {
             self.tree = None;
+            self.mirror = false;
+            self.locations.clear();
         }
     }
-}
-
-/// Whether the tree shows the stored state as it is: the same children in
-/// the same order under every block, and nothing moved by repair.
-fn mirrors(raw: &RawDoc, tree: &Tree) -> bool {
-    fn same(ids: &[BlockId], nodes: &[Node], raw: &RawDoc) -> bool {
-        ids.len() == nodes.len()
-            && ids.iter().zip(nodes).all(|(id, node)| {
-                id == &node.id
-                    && !node.hoisted
-                    && !node.misplaced
-                    && raw.blocks.get(id).is_some_and(|block| same(&block.children, &node.children, raw))
-            })
-    }
-    same(&raw.root, &tree.blocks, raw)
 }
 
 /// One structural step on a tree that mirrors the stored state.
@@ -154,6 +294,8 @@ struct Restructure<'a> {
     pool: IdMap<Node>,
     /// The new blocks that have a node already.
     built: IdSet,
+    /// Parent and index hints kept in sync with the tree.
+    locations: &'a mut IdMap<(Option<BlockId>, usize)>,
 }
 
 impl Restructure<'_> {
@@ -172,7 +314,7 @@ impl Restructure<'_> {
             let Some(block) = raw.blocks.get(id) else { return false };
             // The block may already wait in the pool, alone or below
             // another block, when its parent's list changed as well.
-            let Some(node) = locate(tree, &mut self.pool, id) else {
+            let Some(node) = locate(tree, &mut self.pool, self.locations, id) else {
                 // Not shown at all: a block no parent lists. Its children
                 // are not shown either, so a change to them shows nothing.
                 continue;
@@ -196,22 +338,39 @@ impl Restructure<'_> {
             let children = match &parent {
                 None => Some(&mut tree.blocks),
                 // The parent may itself wait in the pool for its new place.
-                Some(id) => locate(tree, &mut self.pool, id).map(|node| &mut node.children),
+                Some(id) => locate(tree, &mut self.pool, self.locations, id).map(|node| &mut node.children),
             };
             let Some(children) = children else { return false };
+            for (offset, node) in nodes.iter().enumerate() {
+                self.locations.insert(node.id.clone(), (parent.clone(), front + offset));
+            }
             children.splice(front..front, nodes);
+        }
+
+        // What is left in the pool has no parent any more; drop its subtrees
+        // from the location map so `locations` holds exactly the tree's nodes.
+        for node in self.pool.values() {
+            remove_subtree_locations(node, self.locations);
         }
 
         // A block that changed its kind stays where it is if its parent
         // and its children still go with it.
         for id in structural {
             let Some(block) = raw.blocks.get(id) else { return false };
-            let Some(rule) = parent_rule(tree, id, self.schema) else { continue };
-            let Some(node) = tree.find_mut(id) else { continue };
+            let Some((parent, _)) = self.locations.get(id) else { continue };
+            let rule = match parent {
+                None => schema.root(),
+                Some(parent_id) => {
+                    let Some(parent_block) = raw.blocks.get(parent_id) else { return false };
+                    &schema.spec(&parent_block.kind).children
+                }
+            };
             let spec = schema.spec(&block.kind);
-            let fits = schema.accepts(&rule, &block.kind)
-                && node.children.iter().all(|child| schema.accepts(&spec.children, &child.kind));
-            if !fits {
+            if !schema.accepts(rule, &block.kind) {
+                return false;
+            }
+            let Some(node) = find_mut_with_hints(tree, self.locations, id) else { return false };
+            if !node.children.iter().all(|child| schema.accepts(&spec.children, &child.kind)) {
                 return false;
             }
             node.kind = block.kind.clone();
@@ -220,9 +379,8 @@ impl Restructure<'_> {
             node.attrs = block.attrs.clone();
         }
 
-        // What is left in the pool has no parent any more. A block that is
-        // gone must not be in the tree either.
-        gone.is_empty() || tree.iter().all(|node| !gone.contains(&node.id))
+        // A block that is gone must not be in the tree either.
+        gone.iter().all(|id| !self.locations.contains_key(id))
     }
 
     /// The nodes for a stretch of a child list: from the pool when the
@@ -252,6 +410,9 @@ impl Restructure<'_> {
         let block = self.raw.blocks.get(id)?;
         let spec = self.schema.spec(&block.kind);
         let children = self.take(&block.children, &spec.children)?;
+        for (idx, child) in children.iter().enumerate() {
+            self.locations.insert(child.id.clone(), (Some(id.clone()), idx));
+        }
         Some(Node {
             id: id.clone(),
             kind: block.kind.clone(),
@@ -265,21 +426,125 @@ impl Restructure<'_> {
     }
 }
 
-/// The rule for the children of the parent of `id`, or `None` when the
-/// block is not in the tree.
-fn parent_rule(tree: &Tree, id: &BlockId, schema: &Schema) -> Option<Children> {
-    fn within(nodes: &[Node], rule: &Children, id: &BlockId, schema: &Schema) -> Option<Children> {
-        for node in nodes {
-            if &node.id == id {
-                return Some(rule.clone());
-            }
-            if let Some(found) = within(&node.children, &schema.spec(&node.kind).children, id, schema) {
-                return Some(found);
+fn remove_subtree_locations(node: &Node, locations: &mut IdMap<(Option<BlockId>, usize)>) {
+    locations.remove(&node.id);
+    for child in &node.children {
+        remove_subtree_locations(child, locations);
+    }
+}
+
+/// Find `id` in `children`, checking `hint` first and probing outward.
+fn find_index(children: &[Node], hint: usize, id: &BlockId) -> Option<usize> {
+    let len = children.len();
+    if len == 0 {
+        return None;
+    }
+    let start = hint.min(len - 1);
+    if &children[start].id == id {
+        return Some(start);
+    }
+    let max_dist = start.max(len - 1 - start);
+    for d in 1..=max_dist {
+        let right = start + d;
+        if right < len && &children[right].id == id {
+            return Some(right);
+        }
+        if let Some(left) = start.checked_sub(d)
+            && &children[left].id == id
+        {
+            return Some(left);
+        }
+    }
+    None
+}
+
+fn find_with_hints<'a>(
+    tree: &'a Tree,
+    locations: &IdMap<(Option<BlockId>, usize)>,
+    id: &BlockId,
+) -> Option<&'a Node> {
+    let (parent, hint) = locations.get(id)?;
+    if parent.is_none() {
+        let idx = find_index(&tree.blocks, *hint, id)?;
+        return Some(&tree.blocks[idx]);
+    }
+    let mut chain: Vec<(&BlockId, usize)> = Vec::with_capacity(4);
+    let mut cur = id;
+    while let Some((p, h)) = locations.get(cur) {
+        chain.push((cur, *h));
+        match p {
+            None => break,
+            Some(next) => {
+                if chain.iter().any(|(seen, _)| *seen == next) {
+                    return None;
+                }
+                cur = next;
             }
         }
-        None
     }
-    within(&tree.blocks, schema.root(), id, schema)
+    if locations.get(chain.last()?.0)?.0.is_some() {
+        return None;
+    }
+    let mut iter = chain.into_iter().rev();
+    let (first_id, first_hint) = iter.next()?;
+    let first_idx = find_index(&tree.blocks, first_hint, first_id)?;
+    let mut node = &tree.blocks[first_idx];
+    for (child_id, child_hint) in iter {
+        let idx = find_index(&node.children, child_hint, child_id)?;
+        node = &node.children[idx];
+    }
+    Some(node)
+}
+
+fn find_mut_with_hints<'a>(
+    tree: &'a mut Tree,
+    locations: &mut IdMap<(Option<BlockId>, usize)>,
+    id: &BlockId,
+) -> Option<&'a mut Node> {
+    let (parent, hint) = locations.get(id)?;
+    if parent.is_none() {
+        let idx = find_index(&tree.blocks, *hint, id)?;
+        if idx != *hint {
+            locations.get_mut(id).expect("present").1 = idx;
+        }
+        return Some(&mut tree.blocks[idx]);
+    }
+    let mut chain: Vec<(BlockId, usize)> = Vec::with_capacity(4);
+    let mut cur = id;
+    while let Some((p, h)) = locations.get(cur) {
+        chain.push((cur.clone(), *h));
+        match p {
+            None => break,
+            Some(next) => {
+                if chain.iter().any(|(seen, _)| seen == next) {
+                    return None;
+                }
+                cur = next;
+            }
+        }
+    }
+    if locations.get(&chain.last()?.0)?.0.is_some() {
+        return None;
+    }
+    let mut iter = chain.into_iter().rev();
+    let (first_id, first_hint) = iter.next()?;
+    let first_idx = find_index(&tree.blocks, first_hint, &first_id)?;
+    if first_idx != first_hint
+        && let Some(entry) = locations.get_mut(&first_id)
+    {
+        entry.1 = first_idx;
+    }
+    let mut node = &mut tree.blocks[first_idx];
+    for (child_id, child_hint) in iter {
+        let idx = find_index(&node.children, child_hint, &child_id)?;
+        if idx != child_hint
+            && let Some(entry) = locations.get_mut(&child_id)
+        {
+            entry.1 = idx;
+        }
+        node = &mut node.children[idx];
+    }
+    Some(node)
 }
 
 /// Take the nodes of `children` that are not at the same place in `ids`
@@ -299,22 +564,68 @@ fn split(children: &mut Vec<Node>, ids: &[BlockId]) -> (usize, usize, Vec<Node>)
     (front, back, children.drain(front..end).collect())
 }
 
-fn find_in<'a>(nodes: impl Iterator<Item = &'a mut Node>, id: &BlockId) -> Option<&'a mut Node> {
-    for node in nodes {
-        if &node.id == id {
-            return Some(node);
-        }
-        if let Some(found) = find_in(node.children.iter_mut(), id) {
-            return Some(found);
-        }
-    }
-    None
-}
-
 /// A node in the tree or in the pool, at any depth.
-fn locate<'a>(tree: &'a mut Tree, pool: &'a mut IdMap<Node>, id: &BlockId) -> Option<&'a mut Node> {
-    if tree.find(id).is_some() {
-        return tree.find_mut(id);
+fn locate<'a>(
+    tree: &'a mut Tree,
+    pool: &'a mut IdMap<Node>,
+    locations: &mut IdMap<(Option<BlockId>, usize)>,
+    id: &BlockId,
+) -> Option<&'a mut Node> {
+    if pool.contains_key(id) {
+        return pool.get_mut(id);
     }
-    find_in(pool.values_mut(), id)
+    let (parent, hint) = locations.get(id)?;
+    if parent.is_none() {
+        let idx = find_index(&tree.blocks, *hint, id)?;
+        if idx != *hint {
+            locations.get_mut(id).expect("present").1 = idx;
+        }
+        return Some(&mut tree.blocks[idx]);
+    }
+    let mut chain: Vec<(BlockId, usize)> = Vec::with_capacity(4);
+    let mut cur = id;
+    let mut pool_root: Option<BlockId> = None;
+    while let Some((p, h)) = locations.get(cur) {
+        chain.push((cur.clone(), *h));
+        match p {
+            None => break,
+            Some(next) => {
+                if pool.contains_key(next) {
+                    pool_root = Some(next.clone());
+                    break;
+                }
+                if chain.iter().any(|(seen, _)| seen == next) {
+                    return None;
+                }
+                cur = next;
+            }
+        }
+    }
+    if pool_root.is_none() && locations.get(&chain.last()?.0)?.0.is_some() {
+        return None;
+    }
+    let mut iter = chain.into_iter().rev();
+    let mut node = match pool_root {
+        Some(root_id) => pool.get_mut(&root_id)?,
+        None => {
+            let (first_id, first_hint) = iter.next()?;
+            let first_idx = find_index(&tree.blocks, first_hint, &first_id)?;
+            if first_idx != first_hint
+                && let Some(entry) = locations.get_mut(&first_id)
+            {
+                entry.1 = first_idx;
+            }
+            &mut tree.blocks[first_idx]
+        }
+    };
+    for (child_id, child_hint) in iter {
+        let idx = find_index(&node.children, child_hint, &child_id)?;
+        if idx != child_hint
+            && let Some(entry) = locations.get_mut(&child_id)
+        {
+            entry.1 = idx;
+        }
+        node = &mut node.children[idx];
+    }
+    Some(node)
 }

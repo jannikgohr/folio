@@ -189,21 +189,54 @@ impl Inline {
     /// The content between two offsets. An offset inside a character moves
     /// to the character's start.
     pub fn slice(&self, range: std::ops::Range<u32>) -> Inline {
+        if range.start >= range.end || self.spans.is_empty() {
+            return Inline::new();
+        }
         let mut out = Inline::new();
-        let mut offset = 0;
-        for unit in self.units() {
-            if offset >= range.start && offset < range.end {
-                out.push_unit(unit);
+        let mut offset = 0u32;
+        for span in self.spans.iter() {
+            let len = span.len();
+            let span_end = offset + len;
+            if offset >= range.end {
+                break;
             }
-            offset += unit.kind.len();
+            if span_end > range.start {
+                match span {
+                    Span::Text { text, marks } => {
+                        let rel_start = range.start.saturating_sub(offset) as usize;
+                        let rel_end = (range.end - offset).min(len) as usize;
+                        let lo = ceil_char_boundary(text, rel_start);
+                        let hi = ceil_char_boundary(text, rel_end);
+                        if lo < hi {
+                            out.push_text(&text[lo..hi], marks);
+                        }
+                    }
+                    Span::Atom { atom, marks } => {
+                        if offset >= range.start && offset < range.end {
+                            out.push_atom(atom.clone(), marks);
+                        }
+                    }
+                }
+            }
+            offset = span_end;
         }
         out
     }
 
     /// Add `other` to the end.
     pub fn append(&mut self, other: &Inline) {
-        for unit in other.units() {
-            self.push_unit(unit);
+        if other.is_empty() {
+            return;
+        }
+        if self.is_empty() {
+            *self = other.clone();
+            return;
+        }
+        for span in other.spans.iter() {
+            match span {
+                Span::Text { text, marks } => self.push_text(text, marks),
+                Span::Atom { atom, marks } => self.push_atom(atom.clone(), marks),
+            }
         }
     }
 
@@ -237,11 +270,80 @@ impl Inline {
 
     /// The same characters and atoms with all marks removed.
     pub fn without_marks(&self) -> Inline {
+        if self.spans.iter().all(|span| span.marks().is_empty()) {
+            return self.clone();
+        }
         let empty = Marks::new();
         let mut out = Inline::new();
-        for unit in self.units() {
-            out.push_unit(Unit { kind: unit.kind, marks: &empty });
+        for span in self.spans.iter() {
+            match span {
+                Span::Text { text, .. } => out.push_text(text, &empty),
+                Span::Atom { atom, .. } => out.push_atom(atom.clone(), &empty),
+            }
         }
         out
+    }
+}
+
+fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
+    let len = s.len();
+    if index >= len {
+        return len;
+    }
+    while index < len && !s.is_char_boundary(index) {
+        index += 1;
+    }
+    index
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slice_matches_unit_semantics_across_utf8_and_atoms() {
+        let mut inline = Inline::new();
+        let bold = Marks::from([(mark::STRONG.to_owned(), MarkValue::On)]);
+        inline.push_text("aé", &Marks::new());
+        inline.push_text("👋漢", &bold);
+        inline.push_atom(Atom::new("wikilink").with("target", "Note"), &bold);
+        inline.push_text("z", &Marks::new());
+
+        let total = inline.len();
+        for start in 0..=total + 2 {
+            for end in 0..=total + 2 {
+                let mut expected = Inline::new();
+                let mut offset = 0;
+                for unit in inline.units() {
+                    if offset >= start && offset < end {
+                        expected.push_unit(unit);
+                    }
+                    offset += unit.kind.len();
+                }
+                assert_eq!(inline.slice(start..end), expected, "mismatch for {start}..{end}");
+            }
+        }
+    }
+
+    #[test]
+    fn without_marks_and_append_preserve_canonical_spans() {
+        let plain = Inline::plain("hello");
+        assert_eq!(plain.without_marks(), plain);
+
+        let mut marked = Inline::new();
+        let bold = Marks::from([(mark::STRONG.to_owned(), MarkValue::On)]);
+        marked.push_text("ab", &bold);
+        marked.push_text("cd", &Marks::new());
+        marked.push_atom(Atom::new("math"), &bold);
+        marked.push_text("ef", &bold);
+
+        let stripped = marked.without_marks();
+        assert_eq!(stripped.spans().len(), 3);
+        assert_eq!(stripped.plain_text(), "abcd\u{FFFC}ef");
+
+        let mut combined = Inline::plain("xy");
+        combined.append(&Inline::plain("z"));
+        assert_eq!(combined.spans().len(), 1);
+        assert_eq!(combined.plain_text(), "xyz");
     }
 }
