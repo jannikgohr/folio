@@ -105,3 +105,7 @@ ANDROID_HOME=~/Android/Sdk ANDROID_NDK_ROOT=~/Android/Sdk/ndk/<version> cargo ap
 That builds a debug APK, installs it on the phone that `adb` sees and starts it. For an emulator add `--target x86_64-linux-android`. A tap in the text brings up the keyboard, a drag scrolls, and a finger that rests on a word selects it and shows handles to drag. The demo opens the sample document. Ctrl+S on a keyboard that is plugged in saves it to the folder of the app, and the next start opens it from there.
 
 The Java side of the keyboard bridge is checked in as `crates/folio-android/src/classes.dex`. After a change to the Java source, `crates/folio-android/java/build.sh` builds it again. That takes a JDK.
+
+## License
+
+Folio is licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option. The copy of `ui-events-winit` in `vendor/` keeps its own license files.

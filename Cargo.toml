@@ -7,6 +7,7 @@ exclude = ["vendor", "fuzz"]
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.90"
+license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
