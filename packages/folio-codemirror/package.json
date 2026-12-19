@@ -2,6 +2,7 @@
   "name": "folio-codemirror",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT OR Apache-2.0",
   "description": "The Folio editor in CodeMirror 6: the core decides, CodeMirror shows and takes input",
   "type": "module",
   "exports": {

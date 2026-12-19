@@ -4,6 +4,7 @@ description = "The Folio editor as a Masonry widget, with a demo that opens and 
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]
