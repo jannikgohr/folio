@@ -2,6 +2,18 @@
 
 The Folio editor in CodeMirror 6. The core, built to Wasm from `crates/folio-web`, owns the note and decides every edit. This package shows the core's text in one CodeMirror view, hands it what the user does and applies the answer. No TypeScript here changes the document.
 
+## Install
+
+The package isn't on npm. Each tag `v<version>` attaches `folio-codemirror-<version>.tgz` to its GitHub Release, with the Wasm built in:
+
+```sh
+pnpm add https://github.com/jannikgohr/folio/releases/download/v0.1.0/folio-codemirror-0.1.0.tgz
+```
+
+It ships TypeScript source, not JavaScript: `exports` points at `src/index.ts`, so the host's bundler has to compile it. Vite does. The CodeMirror and Lezer packages under `peerDependencies` come from the host.
+
+To release, set the version in `package.json` and in `[workspace.package]` of the root `Cargo.toml`, merge, and push the tag. The release fails when the tag and `package.json` disagree.
+
 ## Use
 
 ```ts
