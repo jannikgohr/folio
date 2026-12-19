@@ -1,10 +1,19 @@
 {
   "name": "folio-codemirror",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "license": "MIT OR Apache-2.0",
   "description": "The Folio editor in CodeMirror 6: the core decides, CodeMirror shows and takes input",
   "type": "module",
+  "files": [
+    "src",
+    "!src/**/*.test.ts",
+    "!src/test",
+    "wasm",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
   "exports": {
     ".": "./src/index.ts",
     "./wasm": "./wasm/folio_web.js"
@@ -14,7 +23,8 @@
     "demo": "vite demo",
     "build:demo": "vite build demo --base ./ --outDir ../dist --emptyOutDir",
     "test": "vitest run",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "prepack": "cp ../../LICENSE-MIT ../../LICENSE-APACHE ."
   },
   "peerDependencies": {
     "@codemirror/language": "^6.12.3",

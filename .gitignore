@@ -1,1 +1,3 @@
 /target
+# Copied in from the root when the package is packed.
+packages/folio-codemirror/LICENSE-*
