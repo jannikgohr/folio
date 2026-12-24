@@ -82,9 +82,15 @@ fn finish(raw: Raw, refs: &LinkRefs, syntax: &Syntax) -> Block {
 }
 
 pub(crate) fn import_raw(markdown: &str) -> (Vec<Raw>, LinkRefs) {
+    // A last line without a line ending ends like any other, so that a
+    // task box there is a task: pulldown-cmark wants a blank behind it.
     let normalized;
-    let src = if markdown.contains('\r') {
-        normalized = markdown.replace("\r\n", "\n").replace('\r', "\n");
+    let src = if markdown.contains('\r') || !markdown.is_empty() && !markdown.ends_with('\n') {
+        let mut text = markdown.replace("\r\n", "\n").replace('\r', "\n");
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        normalized = text;
         &normalized
     } else {
         markdown
@@ -117,8 +123,10 @@ fn frontmatter(src: &str) -> Option<(&str, &str)> {
 
 fn read(src: &str) -> (Vec<Raw>, LinkRefs) {
     // Footnote definitions are on so that `[^1]: word` is not taken for a
-    // link reference definition.
-    let parser = Parser::new_ext(src, Options::ENABLE_FOOTNOTES | Options::ENABLE_TABLES);
+    // link reference definition. Task lists are on because a box alone on
+    // the first line of an item ends the item at the next blank line.
+    let parser =
+        Parser::new_ext(src, Options::ENABLE_FOOTNOTES | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS);
     let mut refs = LinkRefs::new();
     for (label, def) in parser.reference_definitions().iter() {
         refs.insert(label, def.dest.to_string(), def.title.as_ref().map(|title| title.to_string()));
@@ -338,6 +346,11 @@ impl<'a> Reader<'a> {
         while let Some((event, range)) = self.events.get(self.at) {
             match event {
                 Event::Rule => break,
+                // The item that holds the paragraph has the box.
+                Event::TaskListMarker(_) => {
+                    self.at += 1;
+                    continue;
+                }
                 Event::Start(tag) if is_block(tag) => break,
                 Event::Start(_) => depth += 1,
                 Event::End(_) if depth == 0 => break,
@@ -477,6 +490,22 @@ impl<'a> Reader<'a> {
         text
     }
 
+    /// Whether the item whose start event was just read is a task, and
+    /// whether its box is ticked. A tight item has the box first, a loose
+    /// one in its first paragraph.
+    fn task_marker(&mut self) -> Option<bool> {
+        match &self.events[self.at..] {
+            [(Event::TaskListMarker(checked), range), ..] => {
+                let checked = *checked;
+                self.boundary = range.end;
+                self.at += 1;
+                Some(checked)
+            }
+            [(Event::Start(Tag::Paragraph), _), (Event::TaskListMarker(checked), _), ..] => Some(*checked),
+            _ => None,
+        }
+    }
+
     fn list(&mut self, start: Option<u64>, out: &mut Vec<Raw>) {
         let mut first = true;
         while let Some((Event::Start(Tag::Item), range)) = self.events.get(self.at).cloned() {
@@ -498,6 +527,7 @@ impl<'a> Reader<'a> {
             };
             let outer = self.indent;
             self.indent += item.len() - marker.len() + marker_len + gap;
+            let checked = self.task_marker();
             let mut children = self.blocks(range.end);
             self.indent = outer;
             self.boundary = range.end;
@@ -512,15 +542,14 @@ impl<'a> Reader<'a> {
                     item = item.attr(attr::START, number as i64);
                 }
             }
+            if let Some(checked) = checked {
+                item = item.attr(attr::CHECKED, checked);
+            }
             // The first paragraph of an item is the item's own text.
             if children.first().is_some_and(|child| child.kind == kind::PARAGRAPH)
                 && let RawText::Source(source) = children.remove(0).text
             {
-                let (checked, rest) = task(&source);
-                if let Some(checked) = checked {
-                    item = item.attr(attr::CHECKED, checked);
-                }
-                item.text = RawText::Source(if rest == EMPTY { String::new() } else { rest.to_owned() });
+                item.text = RawText::Source(if source == EMPTY { String::new() } else { source });
             }
             item.children = children;
             out.push(item);
@@ -708,15 +737,4 @@ fn math_block(source: &str) -> Option<&str> {
 /// code, so it is one before the inline parser sees it.
 fn cell_source(raw: &str) -> String {
     raw.trim_matches(blank).replace("\\|", "|")
-}
-
-/// Split a task marker off the text of a list item: `[ ]` or `[x]` with a
-/// blank or nothing behind it.
-fn task(source: &str) -> (Option<bool>, &str) {
-    let checked = match source.as_bytes() {
-        [b'[', b' ', b']'] | [b'[', b' ', b']', b' ' | b'\t', ..] => false,
-        [b'[', b'x' | b'X', b']'] | [b'[', b'x' | b'X', b']', b' ' | b'\t', ..] => true,
-        _ => return (None, source),
-    };
-    (Some(checked), source[3..].trim_start_matches(blank))
 }

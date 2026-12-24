@@ -196,7 +196,7 @@ Saving normalizes to one output style. A file may change once when first saved.
 
 - The first paragraph of a list item is the item's text. Its other blocks are children.
 - A numbered item carries `start` when it begins a list that does not start at 1, or that follows another numbered list directly. On export the second of two such lists uses `)` after its numbers, which is how CommonMark tells them apart.
-- `[ ]` and `[x]` at the start of an item make it a task. A task without text is written `- [ ] <br>`.
+- `[ ]` and `[x]` at the start of an item make it a task. A box alone on its line ends the item at the next blank line, as an item that starts blank does in pulldown-cmark, so `- [x]`, a blank line and an indented code block is a task and a code block below it. A task without text is written `- [ ] <br>`, which keeps the blocks after it inside the item.
 - Link reference definitions are resolved. `[text][label]` comes out as `[text](url)` and the definition is gone. That also holds inside a footnote, whose source changes to the inline link.
 - The first row of a table is its head. A cell holds inline content on one line. In a file every pipe in a cell is written `\|`, also inside code, as GFM reads it. Rows that are shorter than the widest one are filled up with empty cells.
 - A list item without text is written `- <br>`.
