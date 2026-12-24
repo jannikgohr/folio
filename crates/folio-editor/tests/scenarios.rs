@@ -2,8 +2,8 @@
 //! blocks. A scenario is a Markdown document with `|` for the caret and
 //! `«` for the anchor of a selection.
 
-use folio_editor::Editor;
 use folio_editor::scenario::{load, show};
+use folio_editor::{Editor, Tool};
 use folio_markdown::attr;
 use folio_model::{Attrs, kind, mark};
 
@@ -997,6 +997,68 @@ fn a_block_turns_into_another_kind() {
     assert_eq!(show(&editor), "## a|\n\n- b\n");
     editor.undo();
     assert_eq!(show(&editor), "- a|\n  - b\n");
+}
+
+/// Milkdown saves an empty ticked task before a code block in a broken
+/// form, so mindstream checks that Folio does not.
+#[test]
+fn code_goes_below_and_inside_an_empty_ticked_task() {
+    struct NoNotes;
+    impl folio_editor::CompletionSource for NoNotes {
+        fn items(&self, _: folio_editor::TriggerKind, _: &str) -> Vec<folio_editor::CompletionItem> {
+            Vec::new()
+        }
+    }
+    let slash = |editor: &mut Editor, query: &str| {
+        let mut menu = folio_editor::CompletionMenu::default();
+        for c in format!("/{query}").chars() {
+            editor.insert(&c.to_string()).unwrap();
+            menu.update(editor, &NoNotes);
+        }
+        assert!(menu.commit(editor).unwrap());
+    };
+    let ticked = || {
+        let mut editor = load("|");
+        editor.run_tool(Tool::TaskList).unwrap();
+        let task = editor.doc().tree().iter().next().unwrap().id.clone();
+        editor.toggle_task(&task).unwrap();
+        assert_eq!(show(&editor), "- [x] |\n");
+        editor
+    };
+    let saved = |mut editor: Editor| {
+        press(&mut editor, Type("let a = 1;"));
+        let blocks = editor.doc().tree().to_blocks();
+        let saved = folio_markdown::export_checked(&blocks).unwrap();
+        assert_eq!(folio_markdown::import(&saved), blocks);
+        saved
+    };
+    const BELOW: &str = "- [x] <br>\n\n```\nlet a = 1;\n```\n";
+    const INSIDE: &str = "- [x] <br>\n\n  ```\n  let a = 1;\n  ```\n";
+
+    // The tool keeps the task, which is not an empty paragraph.
+    let mut editor = ticked();
+    editor.run_tool(Tool::CodeBlock).unwrap();
+    assert_eq!(saved(editor), BELOW);
+    // The slash command turns the block it is typed in, so it goes on the
+    // line below the task.
+    let mut editor = ticked();
+    press(&mut editor, CtrlEnter);
+    slash(&mut editor, "code");
+    assert_eq!(saved(editor), BELOW);
+    let mut editor = ticked();
+    let task = editor.doc().tree().iter().next().unwrap().id.clone();
+    editor.add_below(&task).unwrap();
+    press(&mut editor, Backspace);
+    slash(&mut editor, "code");
+    assert_eq!(saved(editor), BELOW);
+
+    // In a paragraph inside the task.
+    let mut editor = load("- [x] <br>\n\n  |");
+    editor.run_tool(Tool::CodeBlock).unwrap();
+    assert_eq!(saved(editor), INSIDE);
+    let mut editor = load("- [x] <br>\n\n  |");
+    slash(&mut editor, "code");
+    assert_eq!(saved(editor), INSIDE);
 }
 
 mod random {
