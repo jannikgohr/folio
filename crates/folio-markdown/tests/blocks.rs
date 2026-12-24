@@ -101,6 +101,12 @@ fn files_and_blocks_match() {
         ("- a\n\n  2. b\n", vec![item("a").child(numbered("b").attr(attr::START, 2i64))]),
         ("- a\n\n  - <br>\n", vec![item("a").child(item(""))]),
         ("10. a\n    - b\n", vec![numbered("a").attr(attr::START, 10i64).child(item("b"))]),
+        // pulldown-cmark reads a nested item's first line of dashes, colons
+        // and pipes, marker included, as the line below a table's head.
+        ("- )|~\n\n  - |:\n    ~\n", vec![item(")|~").child(item("|:\n~"))]),
+        ("- a|b\n\n  - |-\n    c\n", vec![item("a|b").child(item("|-\nc"))]),
+        ("> - a|b\n>\n>   - |:\n>     c\n", vec![quote(vec![item("a|b").child(item("|:\nc"))])]),
+        ("- a|b\n  - c\n    |-\n", vec![item("a|b").child(item("c\n|-"))]),
         ("> a\n> b\n>\n> - c\n>   d\n", vec![quote(vec![p("a\nb"), item("c\nd")])]),
         (">\n", vec![quote(vec![])]),
         ("> > a\n", vec![quote(vec![quote(vec![p("a")])])]),
