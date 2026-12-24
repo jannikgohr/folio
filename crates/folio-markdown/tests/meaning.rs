@@ -21,6 +21,21 @@ fn an_html_block_at_the_items_indent_keeps_its_meaning() {
     assert_eq!(html(markdown), html(&saved));
     assert!(!known_loss(markdown, &saved));
 }
+#[test]
+fn an_empty_task_item_before_a_code_block_keeps_its_meaning() {
+    for box_ in ["[x]", "[ ]"] {
+        for markdown in [
+            format!("- {box_}\n\n```js\nlet a = 1;\n```\n"),
+            format!("- {box_}\n\n  ```js\n  let a = 1;\n  ```\n"),
+            format!("- {box_}\n  ```js\n  let a = 1;\n  ```\n"),
+        ] {
+            let saved = export(&import(&markdown));
+            assert_eq!(html(&markdown), html(&saved), "{markdown:?} saved as {saved:?}");
+            assert!(!html(&saved).contains(box_), "{saved:?}");
+        }
+    }
+}
+
 use proptest::prelude::*;
 
 proptest! {

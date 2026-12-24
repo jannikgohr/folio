@@ -382,6 +382,31 @@ fn an_empty_task_item_is_a_task() {
     }
 }
 
+/// Milkdown writes an empty task before a code block in a broken form,
+/// so mindstream checks that Folio does not.
+#[test]
+fn an_empty_task_item_before_a_code_block() {
+    let task = |checked: bool| item("").attr(attr::CHECKED, checked);
+    let code = || code("js", "let a = 1;");
+    for (checked, box_) in [(true, "[x]"), (false, "[ ]")] {
+        // A box alone on its line, then a blank line, ends the item, as it
+        // does in pulldown-cmark and on GitHub: the code is not the item's
+        // even when it is indented.
+        for indent in ["", "  "] {
+            let file = format!("- {box_}\n\n{indent}```js\n{indent}let a = 1;\n{indent}```\n");
+            assert_eq!(import(&file), [task(checked), code()], "{file:?}");
+        }
+        let after = format!("- {box_} <br>\n\n```js\nlet a = 1;\n```\n");
+        assert_eq!(export_checked(&[task(checked), code()]).unwrap(), after);
+        // Inside the item.
+        let inside = format!("- {box_} <br>\n\n  ```js\n  let a = 1;\n  ```\n");
+        assert_eq!(export_checked(&[task(checked).child(code())]).unwrap(), inside);
+        assert_eq!(import(&inside), [task(checked).child(code())]);
+        let tight = format!("- {box_}\n  ```js\n  let a = 1;\n  ```\n");
+        assert_eq!(import(&tight), [task(checked).child(code())]);
+    }
+}
+
 /// A block Markdown has no syntax for is written between two tags, with
 /// Markdown inside.
 #[test]
