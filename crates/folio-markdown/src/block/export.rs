@@ -448,8 +448,11 @@ fn write_item(block: &Block, numbering: Option<&Numbering>, syntax: &Syntax, out
     // A list may follow the item's text directly when its first item can
     // interrupt a paragraph: it has text and is a bullet or number 1.
     // After text with a pipe, a line of dashes, colons and pipes is the
-    // second line of a table, also behind a list marker.
-    let table = own.contains('|') && first.text.plain_text().chars().all(|c| "-:| \t".contains(c));
+    // second line of a table, also behind a list marker and with more
+    // lines below.
+    let first_text = first.text.plain_text();
+    let first_line = first_text.split('\n').next().unwrap_or_default();
+    let table = own.contains('|') && first_line.chars().all(|c| "-:| \t".contains(c));
     let tight = !block.text.is_empty()
         && !table
         && first.kind == kind::LIST_ITEM
